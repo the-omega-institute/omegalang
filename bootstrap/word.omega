@@ -100,21 +100,23 @@ fn inspection(tag:U64) -> Reg[3]
     return [query,low,select(tag<=2,1,select(tag<=5,0,1))];
 }
 
-// Only exact body subtractions and calls may request an indirect path.
-// Premises and enabled guards contribute edges.
+// Read both goal endpoints in proof order. Exact subtraction reverses
+// its operands. Input bounds and call checks keep their source order.
 fn order_pair(tag:U64,at:U64,prefix:U64,paired:U64,looped:U64,
-    a:Reg[2],b:Reg[2],size:U64) -> U64
+    a:Reg[2],b:Reg[2],size:U64) -> Reg[3]
     witness(tag=3,at=1,prefix=1,paired=1,looped=0,a=[0,2],b=[0,0],size=3)
     requires tag<=10 && paired<=1 && looped<=1 && a[0]<=2 && b[0]<=2
-    ensures result==select(looped<=0,select(a[0]<=0,select(b[0]<=0,
+    ensures result==[select(looped<=0,select(a[0]<=0,select(b[0]<=0,
         select(size<=a[1],0,select(size<=b[1],0,
             select(tag==3,select(prefix<=at,1,0),select(tag==7,1,
-                select(tag==9,1,select(tag==10,paired,0)))))),0),0),0)
+                select(tag==9,1,select(tag==10,paired,0)))))),0),0),0),
+        select(tag==3,1,0),select(tag==3,0,1)]
 {
     let edge=select(tag==9,1,select(tag==10,paired,0));
     let action=select(tag==3,select(prefix<=at,1,0),select(tag==7,1,edge));
     let valid=select(size<=a[1],0,select(size<=b[1],0,action));
-    return select(looped<=0,select(a[0]<=0,select(b[0]<=0,valid,0),0),0);
+    let admitted=select(looped<=0,select(a[0]<=0,select(b[0]<=0,valid,0),0),0);
+    return [admitted,select(tag==3,1,0),select(tag==3,0,1)];
 }
 
 // Follow an unused parameter edge from the current end of the chain.
@@ -139,24 +141,6 @@ fn covered(a:Reg[2],b:Reg[2],top:U64,bottom:U64,carry:U64) -> U64
         select(carry==1,select(bottom<=top,0,1),0))
 {
     return select(carry==0,select(top<=bottom,1,same_key(a,b)),select(carry==1,select(bottom<=top,0,1),0));
-}
-
-// After the interval and identity check, a known zero carry allows two
-// direct lookups. A miss can request a path or a matching zero borrow.
-// 0 reject, 1 accept, 2 premise, 3 guard, 4 path, 5 premise borrow,
-// 6 guard borrow. The reply names the request just completed.
-fn evidence(query:U64,phase:U64,found:U64,carry:U64) -> U64
-    witness(query=2,phase=5,found=0,carry=1)
-    requires query<=4 && phase<=6 && found<=1
-    ensures result==select(query==0,0,select(found==1,1,select(phase==0,
-        select(carry==0,2,select(query==2,5,select(query==1,4,select(query==4,4,0)))),
-        select(phase==2,3,select(phase==3,select(query==2,5,
-            select(query==1,4,select(query==4,4,0))),select(phase==5,6,0))))))
-{
-    let fallback=select(query==2,5,select(query==1,4,select(query==4,4,0)));
-    let first=select(carry==0,2,fallback);
-    let miss=select(phase==0,first,select(phase==2,3,select(phase==3,fallback,select(phase==5,6,0))));
-    return select(query==0,0,select(found==1,1,miss));
 }
 
 // Only an exact sum in the checked prefix can supply the other addend.

@@ -215,6 +215,26 @@ fn wire_access(kind:U64,x:U64,y:U64,t:Reg[4],checks:U64,nodes:U64,
     return select(kind<=3,edge,select(kind==4,4,select(kind==5,node,state)));
 }
 
+// Return the action, selected table and reply position together. The
+// actions are reject, accept, direct lookup, path and zero-borrow lookup.
+fn evidence(query:U64,phase:U64,found:U64,carry:U64) -> Reg[3]
+    witness(query=2,phase=5,found=0,carry=1)
+    requires query<=4 && phase<=6 && found<=1
+    ensures result[2]==select(query==0,0,select(found==1,1,select(phase==0,
+        select(carry==0,2,select(query==2,5,select(query==1,4,select(query==4,4,0)))),
+        select(phase==2,3,select(phase==3,select(query==2,5,
+            select(query==1,4,select(query==4,4,0))),select(phase==5,6,0))))))
+        && result[0]==select(result[2]<=2,result[2],select(result[2]==3,2,select(result[2]==4,3,4)))
+        && result[1]==select(result[2]==3,1,select(result[2]==6,1,0))
+{
+    let fallback=select(query==2,5,select(query==1,4,select(query==4,4,0)));
+    let first=select(carry==0,2,fallback);
+    let miss=select(phase==0,first,select(phase==2,3,select(phase==3,fallback,select(phase==5,6,0))));
+    let next=select(query==0,0,select(found==1,1,miss));
+    let kind=select(next<=2,next,select(next==3,2,select(next==4,3,4)));
+    return [kind,select(next==3,1,select(next==6,1,0)),next];
+}
+
 // Invert via NAND. Either save the fallback flag or conjoin the
 // missing failure with its enable wire and report it as a fault.
 fn guard_route(step:U64) -> Reg[2]

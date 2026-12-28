@@ -2382,12 +2382,12 @@ values follow the SSA operations and the supplied comparisons hold.
 [Rust](src/proof.rs) supplies preconditions and adds guards only on the
 success path. The finite circuit still checks the actual result and carry.
 
-[evidence](bootstrap/word.omega) uses one request loop for arithmetic and
+[evidence](bootstrap/delivery.omega) supplies the operation, bound table and reply position for arithmetic and
 local checks. It tests intervals and identity first, requests a premise only
 for a zero carry and requests an active guard after a premise miss. An exact
 subtraction or call precondition can then ask for an ordered path. A low subtraction word can
 search for its matching zero borrow, first in the premises, then in the
-active guards. Rust supplies the selected table and the lookup result.
+active guards. [borrow_reference](bootstrap/validation.omega) reads a definition only for a bound that sets an earlier temporary to zero. Rust supplies the selected table and the lookup result.
 Verus connects every accepted reply to the exact operands and scope.
 
 [The shared operand plan](bootstrap/word.omega) resolves the whole live

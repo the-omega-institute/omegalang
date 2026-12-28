@@ -199,6 +199,15 @@ fn definition(enabled:U64,src:U64,idx:U64,n:U64) -> U64
     return select(enabled==1,select(src==2,select(n<=idx,0,1),0),0);
 }
 
+// Only a zero ceiling can name an earlier borrow definition.
+fn borrow_reference(a:Reg[2],ceiling:Reg[2],size:U64) -> Reg[2]
+    witness(a=[2,0],ceiling=[1,0],size=1) requires a[0]<=2 && ceiling[0]<=2
+    ensures result==[definition(select(ceiling[0]==1,select(ceiling[1]==0,1,0),0),a[0],a[1],size),a[1]]
+{
+    let zero=select(ceiling[0]==1,select(ceiling[1]==0,1,0),0);
+    return [definition(zero,a[0],a[1],size),a[1]];
+}
+
 // Only a missing representative permits one more lookup at this index.
 // The common SSA cursor provides the next index after acceptance.
 fn verdict(ok:U64,needs:U64,retried:U64) -> U64
