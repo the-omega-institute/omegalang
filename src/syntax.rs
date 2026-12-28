@@ -12133,38 +12133,39 @@ impl Pair<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), 1 <= op <= 3, done <= self.count,
-        ensures r.is_none() == (done == self.count), r.is_some() ==> {
-            let r = r.unwrap();
+        requires self.valid(), 1 <= op <= 3, done < self.count,
+        ensures
+        {
             let pos = done as int;
             let a = word_at(*self.left,pos);
             let b = word_at(*self.right,pos);
             let le = op == 1;
-            r.4 == 5 && r.3 == (done > 0) as usize && if op == 3 {
+            &&& r.2 == (done > 0) as usize && r.3 == 5
+            &&& r.4 == if r.0 == 1 { 1usize } else if r.0 == 4 && done+1 == self.count { 2usize } else { 0usize }
+            &&& if op == 3 {
                 r.0 == (if !self.left.reg && self.bits == 64 && before == body { 3int } else { 2 })
                     && r.1 == (a,b)
-                    && r.2 == 0
             } else if self.bits <= 64 {
-                r.0 == 1 && r.1 == (if le { (a,b) } else { (b,a) }) && r.2 == 0
+                r.0 == 1 && r.1 == (if le { (a,b) } else { (b,a) })
             } else if !input_word(self.left,pos) || !input_word(self.right,pos) {
-                r.0 == 0 && r.2 == 0
+                r.0 == 0
             } else {
                 r.0 == 4 && r.1 == (if le { (b,a) } else { (a,b) })
-                    && r.2 == (if done + 1 == self.count { 5int } else { 0 })
             }
         },
     ))]
     fn relation(&self, op: u64, before: usize, body: usize, done: usize)
-        -> Option<(u64, (Atom, Atom), u64, usize, u64)> {
-        let mut request = [op, self.left.reg as u64, self.bits as u64, (before == body) as u64,
-            (self.count - done) as u64, self.count as u64, 3, 0];
-        if generated_body::omega_row(request).1[0] == 5 { return None; }
+        -> (u64, (Atom, Atom), usize, u64, usize)
+    {
         let (a,b) = self.at(done);
-        request[6] = key(a).0;
-        request[7] = key(b).0;
-        let [first, finish, left, right, incoming, tag] = generated_body::omega_row(request).1;
+        let [action,bound,left,right,incoming,tag] =
+            generated_body::omega_row([
+                op,self.left.reg as u64,self.bits as u64,(before == body) as u64,
+                (self.count-done) as u64,self.count as u64,key(a).0,key(b).0,
+            ]).1;
         let source = [a,b];
-        Some((first, (source[left as usize],source[right as usize]), finish, incoming as usize, tag))
+        (action,(source[left as usize],source[right as usize]),incoming as usize,tag,
+            bound as usize)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -12213,13 +12214,14 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
-            let Some((first, pair, finish, incoming, tag)) = self.relation(op, before, body, done)
+            let Some((pos,next)) = operand_step(self.count,done,Walk::Compare)
                 else { return Ok(()); };
+            let (action,pair,incoming,tag,bound) = self.relation(op,before,body,pos);
             let zero = Atom::Const(0);
-            match first {
+            match action {
                 0 => return Err(RelationError::Computed),
-                1 => ordered.push(pair),
-                2 | 3 => equal.push(host.equation(pair, first == 3)),
+                1 => {}
+                2 | 3 => equal.push(host.equation(pair,action == 3)),
                 4 => {
                     let carry = [zero,prior][incoming];
                     let high = decode_node(tag, pair.0, pair.1, carry, zero);
@@ -12241,12 +12243,10 @@ impl Pair<'_> {
                 }
                 _ => unreachable!(),
             }
-            match finish {
-                0 => {}
-                5 => ordered.push((prior, zero)),
-                _ => unreachable!(),
+            if bound != 0 {
+                ordered.push([pair,pair,(prior,zero)][bound]);
             }
-            done += 1;
+            done = next;
         }
     }
 }
