@@ -567,6 +567,38 @@ pub fn omega_definition(x: [u64; 4]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2u64 && x[2] <= 2u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (0u64 as int) <= (x[3] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[3] as int) <= (0u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (1u64 as int) <= (x[2] as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[2] as int) <= (1u64 as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (x[4] as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
+                let t5 = if (2u64 as int) <= (x[0] as int) { t4 as int } else { 0u64 as int };
+                let t6 = if (x[0] as int) <= (2u64 as int) { t5 as int } else { 0u64 as int };
+                let t7 = if (1u64 as int) <= (t3 as int) { t6 as int } else { 0u64 as int };
+                let t8 = if (t3 as int) <= (1u64 as int) { t7 as int } else { 0u64 as int };
+                r.1[0] == t8 && r.1[1] == x[1]
+            },
+))]
+pub fn omega_borrow_reference(x: [u64; 5]) -> (bool, [u64; 2]) {
+    assert!(x[0] <= 2u64 && x[2] <= 2u64);
+    let t0 = 1u64;
+    let t1 = if x[3] <= 0u64 { t0 } else { 0u64 };
+    let t2 = if 1u64 <= x[2] { t1 } else { 0u64 };
+    let t3 = if x[2] <= 1u64 { t2 } else { 0u64 };
+    let t4 = if x[4] <= x[1] { 0u64 } else { 1u64 };
+    let t5 = if 2u64 <= x[0] { t4 } else { 0u64 };
+    let t6 = if x[0] <= 2u64 { t5 } else { 0u64 };
+    let t7 = if 1u64 <= t3 { t6 } else { 0u64 };
+    let t8 = if t3 <= 1u64 { t7 } else { 0u64 };
+    assert!(x[0] <= 2u64);
+    assert!(t3 <= 1u64);
+    (true, [t8, x[1]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

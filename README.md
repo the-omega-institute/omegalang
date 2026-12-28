@@ -1695,12 +1695,11 @@ remain possible. An error restores both buffers to their contents before
 this trace.
 The proof of each pair starts with the supplied label and cells.
 
-[`proof_row`](bootstrap/delivery.omega) adds the batch start to the row offset
-and returns the name form and the action to take after naming. A carried
-row keeps its recorded cells. For a fresh row, the same request checks
-the program shape before arity and chooses the definition witness or
-the replay input. Rust supplies the input width and runs the selected
-action. A function named `replay256` may
+A definition supplies its witness. A replay supplies an input row and the
+absolute label of its current cursor. [`proof_record`](bootstrap/delivery.omega)
+selects the input, checks shape before arity and retains any row already
+recorded for the next part. A replay cursor advances its label and input
+together when a row commits. A function named `replay256` may
 add 1 and 2 in its witness, while
 replay row 256 adds 13 and 28. Both labels match, but the results must be
 3 and 41 respectively. An empty row still counts as a supplied row and
@@ -2383,12 +2382,12 @@ values follow the SSA operations and the supplied comparisons hold.
 [Rust](src/proof.rs) supplies preconditions and adds guards only on the
 success path. The finite circuit still checks the actual result and carry.
 
-[evidence](bootstrap/word.omega) uses one request loop for arithmetic and
+[evidence](bootstrap/delivery.omega) supplies the operation, bound table and reply position for arithmetic and
 local checks. It tests intervals and identity first, requests a premise only
 for a zero carry and requests an active guard after a premise miss. An exact
 subtraction or call precondition can then ask for an ordered path. A low subtraction word can
 search for its matching zero borrow, first in the premises, then in the
-active guards. Rust supplies the selected table and the lookup result.
+active guards. [borrow_reference](bootstrap/validation.omega) reads a definition only for a bound that sets an earlier temporary to zero. Rust supplies the selected table and the lookup result.
 Verus connects every accepted reply to the exact operands and scope.
 
 [The shared operand plan](bootstrap/word.omega) resolves the whole live

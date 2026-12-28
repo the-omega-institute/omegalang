@@ -113,6 +113,11 @@ pub struct TraceProgram<'a> {
     pub post: &'a [(Atom, Atom)],
 }
 
+enum ProofInput<'a> {
+    Witness,
+    Replay(usize, &'a [u64]),
+}
+
 #[derive(Debug)]
 enum RecordError {
     Label(PairError),
@@ -303,50 +308,51 @@ impl TraceProgram<'_> {
         }
     }
 
-    // A zero-length batch denotes the definition. A batch containing an
-    // empty vector still supplies a replay input and must pass the arity check.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.ready(), start + rows.len() <= usize::MAX,
-            if rows.len() == 0 { pos == 0 } else { pos < rows.len() },
-        ensures
-            r.is_ok() && (rows.len() == 0 || old(cells).len() == 0) ==>
-                self.prefix <= self.nodes.len(),
-            rows.len() == 0 ==> {
+        requires self.ready(),
+        ensures match source {
+            ProofInput::Witness => {
                 &&& !(r is Err && r.unwrap_err() is Label)
+                &&& match r { Err(RecordError::Row(e)) => e != RowError::Arity, _ => true }
                 &&& final(name)@ == self.name@
-                &&& r.is_ok() ==> self.row_for(self.witness@,final(cells)@)
+                &&& r.is_ok() ==> self.prefix <= self.nodes.len()
+                    && self.row_for(self.witness@,final(cells)@)
             },
-            rows.len() > 0 ==> {
+            ProofInput::Replay(index,row) => {
                 &&& !(r is Err && r.unwrap_err() is Label) ==>
-                    replay_label(t@,start + pos,final(name)@)
+                    replay_label(t@,index as int,final(name)@)
                 &&& old(cells).len() > 0 ==> final(cells)@ == old(cells)@
-                &&& old(cells).len() == 0 && r.is_ok() ==>
-                    self.row_for(rows[pos as int]@,final(cells)@)
+                &&& old(cells).len() == 0 && r.is_ok() ==> self.prefix <= self.nodes.len()
+                    && self.row_for(row@,final(cells)@)
+                &&& !(r is Err && r.unwrap_err() is Label) ==> (
+                    (match r { Err(RecordError::Row(e)) => e == RowError::Arity, _ => false })
+                    == (old(cells).len() == 0 && self.prefix <= self.nodes.len()
+                        && row.len() != self.witness.len()))
             },
-            !(r is Err && r.unwrap_err() is Label) ==> (
-                (match r { Err(RecordError::Row(e)) => e == RowError::Arity, _ => false })
-                == (rows.len() > 0 && old(cells).len() == 0 && self.prefix <= self.nodes.len()
-                    && rows[pos as int].len() != self.witness.len())),
+        },
     ))]
-    fn record(&self, t: &ProofTemplates, rows: &[Vec<u64>], start: usize, pos: usize,
+    fn record(&self, t: &ProofTemplates, source: ProofInput<'_>,
               name: &mut Vec<u8>, temps: &mut Vec<u64>, cells: &mut Vec<Cell>)
         -> Result<(), RecordError>
     {
-        let width = if rows.is_empty() { self.witness.len() } else { rows[pos].len() };
-        let (label,replay,action) = proof_row_plan(start,pos,rows.len(),cells.len(),
-            self.prefix,self.nodes.len(),[self.witness.len(),width]);
+        let (replay,index,row): (bool,usize,&[u64]) = match source {
+            ProofInput::Witness => (false,0,&[]),
+            ProofInput::Replay(index,row) => (true,index,row),
+        };
+        let (label,action) = proof_row_plan(replay,index,cells.len(),
+            self.prefix,self.nodes.len(),[self.witness.len(),row.len()]);
         if replay {
             if let Err(e) = replay_name(t,label,name) { return Err(RecordError::Label(e)); }
         } else {
             name.clear();
             name.extend_from_slice(self.name);
         }
+        let inputs = [self.witness,row];
         let input = match action {
             0 => return Ok(()),
             1 => return Err(RecordError::Row(RowError::Shape)),
             2 => return Err(RecordError::Row(RowError::Arity)),
-            3 => self.witness,
-            4 => rows[pos].as_slice(),
+            3 | 4 => inputs[(action - 3) as usize],
             _ => unreachable!(),
         };
         temps.clear();
@@ -1433,7 +1439,7 @@ fn proof_definition(t: &ProofTemplates, block: &mut ProofBlock, i: usize, f: &Co
             },
             2 => {
                 let program = loaded.as_ref().unwrap();
-                match program.record(t, &[], 0, 0, name, temps, cells) {
+                match program.record(t, ProofInput::Witness, name, temps, cells) {
                     Ok(_) => {}
                     Err(RecordError::Row(e)) => return Err(UnitError::Row(i,e)),
                     Err(RecordError::Label(e)) => return Err(UnitError::Pair(e)),
@@ -1751,6 +1757,7 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
             verus_proof_expr!(program.ready()),
             verus_proof_expr!(*old(next) <= *next <= rows.len() && *old(next) < rows.len()),
             verus_proof_expr!(start + rows.len() <= usize::MAX),
+            verus_proof_expr!(cursor.label == start + *next),
             verus_proof_expr!(cursor.retain == (*next < rows.len())),
             verus_proof_expr!(cursor.read ==> cursor.retain),
             verus_proof_expr!(if *next == *old(next) {
@@ -1768,7 +1775,7 @@ fn replay_part(t: &ProofTemplates, genesis: &[u8], tactic: &[u8], program: &Trac
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((rows.len() - *next, cursor.read as u64));
-        match program.record(t, rows, start, *next, &mut name, &mut temps, pending) {
+        match program.record(t, ProofInput::Replay(cursor.label, &rows[*next]), &mut name, &mut temps, pending) {
             Ok(()) => {}
             Err(RecordError::Label(e)) => return Err(ReplayError::Pair(e)),
             Err(RecordError::Row(e)) => return Err(ReplayError::Row(name,e)),
@@ -1877,15 +1884,15 @@ pub fn order_pair(source: OrderSource, size: usize, prefix: usize, paired: bool,
         OrderSource::Guard((a,b)) => (10, 0, a, b),
     };
     let (x, y) = (key(a), key(b));
-    if generated_word::omega_order_pair([
+    let [admitted,low,high] = generated_word::omega_order_pair([
         tag, at as u64, prefix as u64, paired as u64, looped as u64,
         x.0, x.1, y.0, y.1, size as u64,
-    ]).1[0] == 0 {
+    ]).1;
+    if admitted == 0 {
         return None;
     }
-    let plan = comparison(tag);
     let words = [a,b];
-    Some((words[plan.low],words[plan.high]))
+    Some((words[low as usize],words[high as usize]))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2857,7 +2864,7 @@ fn interval_covers_order(small: (Atom,Interval), large: (Atom,Interval), carry: 
     requires query <= 4, phase <= 6,
     ensures {
         let fallback = match query { 1 | 4 => 4int, 2 => 5, _ => 0 };
-        &&& r == if query == 0 { 0int } else if found { 1 } else {
+        let next = if query == 0 { 0int } else if found { 1 } else {
             match phase {
                 0 => if carry == 0 { 2int } else { fallback },
                 2 => 3,
@@ -2865,12 +2872,15 @@ fn interval_covers_order(small: (Atom,Interval), large: (Atom,Interval), carry: 
                 5 => 6,
                 _ => 0,
             }
-        }
-        &&& r <= 6 && (r > 1 ==> phase < r)
+        };
+        &&& r.0 as int == (if next <= 2 { next } else if next == 3 { 2int } else if next == 4 { 3 } else { 4 })
+        &&& r.1 == (next == 3 || next == 6) as usize
+        &&& r.2 == next && r.2 <= 6 && (r.2 > 1 ==> phase < r.2)
     },
 ))]
-fn order_request(query: u64, phase: u64, found: bool, carry: u64) -> u64 {
-    generated_word::omega_evidence([query,phase,found as u64,carry]).1[0]
+fn order_request(query: u64, phase: u64, found: bool, carry: u64) -> (u64,usize,u64) {
+    let [action,table,next] = generated_delivery::omega_evidence([query,phase,found as u64,carry]).1;
+    (action,table as usize,next)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3297,24 +3307,24 @@ impl ValidationScope<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(6-phase);
-            let action = order_request(plan.query,phase,found,carry.hi);
+            let (action,table,next) = order_request(plan.query,phase,found,carry.hi);
             #[cfg(verus_keep_ghost)]
             proof! {
                 reveal(ValidationScope::direct);
-                if action >= 4 && phase < 4 { assert(!direct@); }
+                if next >= 4 && phase < 4 { assert(!direct@); }
             }
             match action {
                 1 => return true,
-                2 | 3 => found = has_bound(tables[(action-2) as usize],pair),
-                4 => found = self.validation_chain(size,source),
-                5 | 6 => {
+                2 => found = has_bound(tables[table],pair),
+                3 => found = self.validation_chain(size,source),
+                4 => {
                     let OrderSource::Node(_,node) = source else { unreachable!() };
                     let (_,x,y,c,_) = node.ordered();
-                    found = cleared_borrow(prefix,tables[(action-5) as usize],x,y,c);
+                    found = cleared_borrow(prefix,tables[table],x,y,c);
                 }
                 _ => return false,
             }
-            phase = action;
+            phase = next;
         }
     }
 
@@ -11790,6 +11800,22 @@ verus! {
     }
 }
 
+// Check the bound before loading its definition. The definition then
+// has to match all three operands of the low subtraction.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match atom {
+        Atom::Temp(i) if i < size && ceiling == Atom::Const(0) => Some(i),
+        _ => None,
+    },
+))]
+fn borrow_reference(atom: Atom, ceiling: Atom, size: usize) -> Option<usize> {
+    let (a,b) = (key(atom),key(ceiling));
+    let [read,slot] = generated_validation::omega_borrow_reference([
+        a.0,a.1,b.0,b.1,size as u64,
+    ]).1;
+    if read == 1 { Some(slot as usize) } else { None }
+}
+
 /// A comparison can discharge a limb bound only for the same subtraction,
 /// including its incoming borrow. The caller supplies the active premises.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11812,7 +11838,7 @@ pub fn cleared_borrow(prefix: &[Node], bounds: &[(Atom, Atom)], x: Atom, y: Atom
         verus_builtin::decreases((bounds.len() - i,));
         let Some((row,_,_,next)) = node_step(0,i,bounds.len(),0) else { return false; };
         let (a, ceiling) = bounds[row];
-        if let Some(j) = definition_index(a, true, prefix.len()) {
+        if let Some(j) = borrow_reference(a, ceiling, prefix.len()) {
             let (tag, left, right, c, _) = prefix[j].ordered();
             let (end, l, r, bit) = (key(ceiling), key(left), key(right), key(c));
             let (u, v, incoming) = (key(x), key(y), key(carry));
