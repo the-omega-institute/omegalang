@@ -209,3 +209,21 @@ fn charge_step(total:U64,unit:U64,odd:U64) -> Reg[2]
 {
     return [total+select(odd==1,unit,0),unit+unit];
 }
+
+// 1 checks the index, 2 checks literals and 3 reads the last lane.
+// Text skips setup (0) and starts at zero. Read the remaining lanes
+// backwards: 4 binds a text byte, 5 also checks the bound register word.
+// 6 finishes. Return action, remaining count and next phase. For a
+// binding, the remaining count is also its zero-based lane number.
+fn lookup_step(reg:U64,phase:U64,left:U64) -> Reg[3]
+    witness(reg=1,phase=3,left=2)
+    requires reg<=1 && phase<=3 && left<=128
+    ensures result==[select(phase<=2,select(reg==1,phase+1,0),select(left<=0,6,4+reg)),
+        select(phase<=2,left,select(left<=1,1,left)-1),select(phase<=2,select(reg==1,phase+1,3),3)]
+{
+    let bind=select(left<=0,6,4+reg);
+    let setup=select(reg==1,phase+1,0);
+    let pos=select(phase<=2,left,select(left<=1,1,left)-1);
+    let next=select(phase<=2,select(reg==1,phase+1,3),3);
+    return [select(phase<=2,setup,bind),pos,next];
+}

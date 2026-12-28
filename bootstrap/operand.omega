@@ -100,18 +100,17 @@ fn index(reg:U64,bits:U64,slots:U64,source:U64,lane:U64,num:U64,value:U64,limit:
     return [action,pos,select(bits<=64,bits,64),span];
 }
 
-// Test count, index check or shape rejection, width, literal check,
-// and initial word read. Text has zero setup actions.
-fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[5]
+// Number of selections, table kind or shape rejection, and result width.
+fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[3]
     witness(reg=1,n=3,width=0,fallback=8)
     requires reg<=1 && fallback<=4096
     ensures result==[select(reg==1,select(n<=0,1,n)-1,n),
         select(reg==1,select(n<=0,3,select(n<=64,select(width<=64,1,3),3)),select(n<=128,0,2)),
-        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64),reg+reg,reg+reg+reg]
+        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64)]
 {
     let checked=select(n<=0,3,select(n<=64,select(width<=64,1,3),3));
     return [select(reg==1,select(n<=0,1,n)-1,n),select(reg==1,checked,select(n<=128,0,2)),
-        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64),reg+reg,reg+reg+reg];
+        select(reg==1,select(width<=0,select(fallback<=64,fallback,64),width),64)];
 }
 
 

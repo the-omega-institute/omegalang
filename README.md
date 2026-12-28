@@ -905,8 +905,12 @@ takes priority over a missing `]`, then a fixed index outside the register.
 the remaining tokens. A failed reference leaves the cursor just after
 the name. Rust supplies the scope, expansion index, token marks, host
 index limit and branch mode. It supplies spelling matches and decoded
-numbers on request, then reads
-the selected value or builds the dynamic selection in SSA.
+numbers on request. For a dynamic register index or `byte(i, text)`, the
+[table-lowering rule](bootstrap/expr.omega) starts with the last register
+slot or a zero byte and requests each remaining slot in descending order.
+Rust binds each selection in SSA and checks its width when the rule
+requests it. Verus checks the resulting selection chain, including the
+zero result past the end of the text.
 
 The function name uses the same binder as the parameter names. The
 [signature window](bootstrap/tokens.omega) supplies the field offsets and
