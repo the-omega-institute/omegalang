@@ -27,20 +27,44 @@ fn group_commit(named:U64,used:U64,size:U64,extra:U64,base:U64,added:U64,next:U6
     return [action,total,base+added,consume];
 }
 
-// Request one effect of the statement. Match the opening tokens (1),
-// evaluate (2), install the local (3), or match the closing tokens
-// and finish (4). A loop here is an error (0).
-fn statement_effect(kind:U64,phase:U64,first_end:U64,last_end:U64) -> Reg[4]
-    witness(kind=1,phase=2,first_end=6,last_end=8)
-    requires kind<=2 && phase<=3 && 4<=first_end && first_end<=7 && 8<=last_end && last_end<=10
-    ensures result==select(phase==0,select(kind==0,[0,0,0,0],[1,3,first_end,1]),
-        select(phase==1,[2,0,0,2],
-            select(phase==2,select(kind==1,[3,0,0,3],[4,7,last_end,0]),[4,7,last_end,0])))
+// A statement reads an opening, evaluates one expression, optionally
+// installs the local, then reads its closing tokens. Zero rejects a loop.
+fn statement_effect(kind:U64,first_end:U64,last_end:U64) -> Reg[6]
+    witness(kind=1,first_end=6,last_end=8)
+    requires kind<=2 && 4<=first_end && first_end<=7 && 8<=last_end && last_end<=10
+    ensures result==select(kind==0,[0,0,0,0,0,0],[1,3,first_end,select(kind==1,1,0),7,last_end])
 {
-    let close=[4,7,last_end,0];
-    let after=select(phase==2,select(kind==1,[3,0,0,3],close),close);
-    return select(phase==0,select(kind==0,[0,0,0,0],[1,3,first_end,1]),
-        select(phase==1,[2,0,0,2],after));
+    return select(kind==0,[0,0,0,0,0,0],[1,3,first_end,select(kind==1,1,0),7,last_end]);
+}
+
+// Bind the success value (5) before asking for the next marker (6).
+// 1 reads the success equality, 2 exchanges the result and reads the
+// complement, 3 reads the fallback equality, 4 finishes, and 0 rejects.
+// Marker modes are finish (0), fallback equality (1), ordinary equality
+// (2), guarded equality (3), complement (4), and unread (5).
+// The guard route requests no guard (0), the prior guard (1), or the
+// prior guard and an equality check on the resulting guard (2).
+fn contract_effect(bound:U64,pair:U64,done:U64,mode:U64) -> Reg[5]
+    witness(bound=1,pair=1,done=1,mode=4)
+    requires bound<=1 && pair<=1 && done<=3 && mode<=5
+    ensures result[0]==select(bound==0,5,select(mode==5,6,
+            select(done==0,select(mode==2+pair,1,0),
+                select(done==1,select(pair==1,select(mode==4,2,0),select(mode==0,4,0)),
+                    select(pair==1,select(done==2,select(mode==1,3,0),select(mode==0,4,0)),0)))))
+        && result[1]==select(result[0]==1,2,select(result[0]==2,1,0))
+        && result[2]==select(result[0]==1,1,select(result[0]==2,1,0))
+        && result[3]==select(result[0]==4,1+pair,0)
+        && result[4]==select(result[0]==4,pair,0)
+{
+    let finish=select(mode==0,4,0);
+    let begin=select(mode==2+pair,1,0);
+    let swap=select(pair==1,select(mode==4,2,0),finish);
+    let rest=select(pair==1,select(done==2,select(mode==1,3,0),finish),0);
+    let clause=select(done==0,begin,select(done==1,swap,rest));
+    let action=select(bound==0,5,select(mode==5,6,clause));
+    let guard=select(action==1,2,select(action==2,1,0));
+    return [action,guard,select(action==1,1,select(action==2,1,0)),
+        select(action==4,1+pair,0),select(action==4,pair,0)];
 }
 
 // Reply 0 begins the part, 1 commits an appended row, and 2 defers it.

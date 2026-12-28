@@ -735,40 +735,6 @@ pub fn omega_sum_index(x: [u64; 4]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 4u64 && x[1] <= 1u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (2u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
-                let t1 = if (x[0] as int) <= (2u64 as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { t1 as int };
-                let t3 = if (x[0] as int) <= (1u64 as int) { t2 as int } else { t1 as int };
-                let t4 = (1u64 as int) + (x[1] as int);
-                let t5 = if (4u64 as int) <= (x[0] as int) { t4 as int } else { 0u64 as int };
-                let t6 = if (x[0] as int) <= (4u64 as int) { t5 as int } else { 0u64 as int };
-                let t7 = if (4u64 as int) <= (x[0] as int) { x[1] as int } else { 0u64 as int };
-                let t8 = if (x[0] as int) <= (4u64 as int) { t7 as int } else { 0u64 as int };
-                let t9 = if (3u64 as int) <= (x[0] as int) { 0u64 as int } else { 1u64 as int };
-                let t10 = if (x[0] as int) <= (3u64 as int) { t9 as int } else { 1u64 as int };
-                r.1[0] == t1 && r.1[1] == t3 && r.1[2] == t6 && r.1[3] == t8 && r.1[4] == t10
-            },
-))]
-pub fn omega_contract(x: [u64; 2]) -> (bool, [u64; 5]) {
-    assert!(x[0] <= 4u64 && x[1] <= 1u64);
-    let t0 = if 2u64 <= x[0] { 1u64 } else { 0u64 };
-    let t1 = if x[0] <= 2u64 { t0 } else { 0u64 };
-    let t2 = if 1u64 <= x[0] { 1u64 } else { t1 };
-    let t3 = if x[0] <= 1u64 { t2 } else { t1 };
-    let t4 = 1u64.checked_add(x[1]).unwrap();
-    let t5 = if 4u64 <= x[0] { t4 } else { 0u64 };
-    let t6 = if x[0] <= 4u64 { t5 } else { 0u64 };
-    let t7 = if 4u64 <= x[0] { x[1] } else { 0u64 };
-    let t8 = if x[0] <= 4u64 { t7 } else { 0u64 };
-    let t9 = if 3u64 <= x[0] { 0u64 } else { 1u64 };
-    let t10 = if x[0] <= 3u64 { t9 } else { 1u64 };
-    (true, [t1, t3, t6, t8, t10])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= x[1] && x[1] <= 4096u64 && x[2] <= 2u64 && x[3] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

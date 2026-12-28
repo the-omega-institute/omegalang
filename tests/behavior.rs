@@ -597,6 +597,8 @@ fn contract_reads_keep_formals_and_switch_to_a_distinct_fallback() {
     }
     assert_eq!(error("result.1==y","result.1==y+1"),
         "PROOF_GAP: fallback contract requires inputs or constants");
+    assert_eq!(error("result.1==y","result.1==y;"),
+        "PROOF_GAP: unsupported contract or unmatched expression");
 }
 
 #[test]
@@ -8068,6 +8070,8 @@ fn swapped_call_binds_the_comparison_and_both_arms_in_both_tracks() {
 fn wiring_rejects_computation_without_a_branch_path() {
     let arithmetic = CLIPPED.replace("return (false,0)", "let ignored=x+1; return (false,0)");
     assert_eq!(front::parse(&arithmetic).unwrap_err(), "PROOF_GAP: fallback arithmetic has no execution path");
+    let reused = CLIPPED.replace("return (false,0)", "let ignored=x-y; return (false,0)");
+    assert_eq!(front::parse(&reused).unwrap_err(), "PROOF_GAP: fallback arithmetic has no execution path");
     let guard = CLIPPED.replace("if x>=y", "if x+1>=y");
     assert_eq!(front::parse(&guard).unwrap_err(), "PROOF_GAP: computed predicate operand");
     let misplaced = CLIPPED.replace("result.1==0", "result.1==x-y");
