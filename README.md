@@ -1998,14 +1998,19 @@ the operands and next position for each comparison node. A tie keeps the
 previous decision. For example, with the low word first, `[0,1]` exceeds
 `[MAX,0]` but precedes `[1,1]`. The low word of `<=` needs only one test.
 Equality and all higher words also need the reverse test.
+The same plan serves cache lookup and a fresh comparison. Lookup only
+requests the existing node. A fresh step requests binding the node and
+checking the returned word's width before advancing the comparison.
 [seed](bootstrap/wiring.omega) selects a scalar arm directly or shares a
 single Boolean result across the words of a wide scalar or register.
 On a complete projection hit it skips the comparison nodes and requests
 a width check for every reused word, including a single scalar.
-[The output plan](bootstrap/word.omega) requests the source and the
-width check before committing each lane. A failed bind or check stops
-the plan at that lane. The scalar path publishes the comparison result
-once, and the cached path checks each existing lane in order.
+[The output plan](bootstrap/body.omega) supplies an ordered list of
+actions for each lane. The host reads the selected source, checks its
+width when requested, and appends the same word when requested. A failed
+bind or check stops the plan at that lane. The scalar path appends the
+comparison result once. The cached path checks each existing lane in
+order without adding new nodes or lanes.
 
 [select_word](bootstrap/wiring.omega) supplies the same true and false
 values (1 and 0) when building the comparison and matching the contract.
