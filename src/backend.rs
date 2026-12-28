@@ -10784,16 +10784,44 @@ verus! {
     }
 }
 
-// The row selects both the length and the order, even for empty arguments.
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn frame_slots(row: int) -> Seq<u64> {
+        if row == 6 { seq![1u64,0] }
+        else if row == 16 { seq![0u64,1,2] }
+        else if row == 9 || 20 <= row <= 21 { seq![1u64,2] }
+        else if row <= 7 || row == 11 || row == 15 || row == 18 { Seq::empty() }
+        else { seq![1u64] }
+    }
+
+    pub open spec fn frame_decimal_count(row: int) -> u64 {
+        if row == 16 || row == 20 { 2 }
+        else if row == 6 || row == 10 || row == 19 { 1 } else { 0 }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires row < 23,
+    ensures r[0] <= 3, ext_equal(r@.subrange(1,1+r[0]),frame_slots(row as int)),
+        r[4] == frame_decimal_count(row as int),
+))]
+fn frame_arguments(row: usize) -> [u64;5] {
+    let order = generated_rust::omega_arguments([row as u64]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(order@.subrange(1,1+order[0]),frame_slots(row as int))); }
+    order
+}
+
+// Textual and decimal values follow the same generated source order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row < 23, order[0] <= 3,
+        ext_equal(order@.subrange(1,1+order[0]),frame_slots(row as int)),
     ensures r.is_ok() ==> row_text(t@, row as int,
         row_args(row as int, name.spec_bytes(), first@, second@), old(out)@, final(out)@),
         r.is_err() ==> final(out)@ == old(out)@,
 ))]
 fn write_frame(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
-               name: &str, first: &[u8], second: &[u8]) -> LayoutResult {
-    let order = generated_rust::omega_arguments([row as u64]).1;
+               name: &str, first: &[u8], second: &[u8], order: [u64;5]) -> LayoutResult {
     let sources = [name.as_bytes(), first, second];
     let args = Fields::Parts(&sources,&order[1..1 + order[0] as usize]);
     #[cfg(verus_keep_ghost)]
@@ -10802,6 +10830,17 @@ fn write_frame(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
         reveal(row_text);
     }
     render_row(out, &t[row], args)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires row < 23, frame_decimal_count(row as int) == 0,
+    ensures r.is_ok() ==> row_text(t@, row as int,
+        row_args(row as int, Seq::empty(), first@, second@), old(out)@, final(out)@),
+        r.is_err() ==> final(out)@ == old(out)@,
+))]
+fn write_text_frame(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
+                    first: &[u8], second: &[u8]) -> LayoutResult {
+    write_frame(out,t,row,"",first,second,frame_arguments(row))
 }
 
 #[cfg(verus_keep_ghost)]
@@ -10827,23 +10866,19 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires row == 6 || row == 10 || row == 16 || row == 19 || row == 20,
-        second_number.is_some() == (row == 16 || row == 20),
-    ensures r.is_ok() ==> numeric_row(t@, row as int, name.spec_bytes(), a as int, (if second_number.is_some() { second_number.unwrap() as int } else { 0 }),
+    ensures r.is_ok() ==> numeric_row(t@, row as int, name.spec_bytes(), a as int, b as int,
                                       old(out)@, final(out)@),
         r.is_err() ==> final(out)@ == old(out)@,
 ))]
 fn write_numbers(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
-                 name: &str, a: u64, second_number: Option<u64>) -> LayoutResult {
+                 name: &str, a: u64, b: u64) -> LayoutResult {
+    let order = frame_arguments(row);
     let (x,i) = decimal(a as u128, false);
-    let (y,j) = match second_number {
-        Some(b) => decimal(b as u128, false),
-        None => ([0u8;40],40usize),
-    };
+    let (y,j) = if order[4] == 2 { decimal(b as u128, false) } else { ([0u8;40],40usize) };
     let first = &x[i..];
     let second = &y[j..];
     #[cfg(verus_keep_ghost)]
     proof! {
-        let b = if second_number.is_some() { second_number.unwrap() } else { 0u64 };
         assert(ext_equal(first@.subrange(0,first@.len() as int), x@.subrange(i as int,40)));
         assert(first@[0] == x[i as int]);
         assert(spells(first@, (3,a as int)));
@@ -10855,7 +10890,7 @@ fn write_numbers(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
         assert(numbers(row as int, name.spec_bytes(), a as int, b as int,
             row_args(row as int, name.spec_bytes(), first@, second@)));
     }
-    write_frame(out, t, row, name, first, second)
+    write_frame(out, t, row, name, first, second, order)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -10967,8 +11002,8 @@ impl Compiled {
         match action {
             ListAction::Wrap(k) => {
                 let mut wrapped = Vec::new();
-                write_frame(&mut wrapped, t, k, "", prefix, &text)?;
-                write_frame(out, t, row, "", &wrapped, &[])?;
+                write_text_frame(&mut wrapped, t, k, prefix, &text)?;
+                write_text_frame(out, t, row, &wrapped, &[])?;
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(one_value(t@, row as int, wrapped@, old(out)@, out@)); }
             }
@@ -10976,10 +11011,10 @@ impl Compiled {
                 let (other, _) = self.list_text(id, false, pre).unwrap();
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(self.list_ok(17, false, pre@, Some(other))); }
-                write_frame(out, t, row, "", &text, &other)?;
+                write_text_frame(out, t, row, &text, &other)?;
             }
             ListAction::Plain => {
-                write_frame(out, t, row, "", &text, &[])?;
+                write_text_frame(out, t, row, &text, &[])?;
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(one_value(t@, row as int, text@, old(out)@, out@)); }
             }
@@ -11039,10 +11074,10 @@ impl Compiled {
                     i: usize, prefix: &[u8]) -> LayoutResult {
         let (row, fields) = self.function_fields(action, i);
         match fields {
-            FunctionFields::Fixed => write_frame(out, t, row, "", &[], &[]),
-            FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, Some(y)),
-            FunctionFields::Number(x) => write_numbers(out, t, row, "", x, None),
-            FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, Some(y)),
+            FunctionFields::Fixed => write_text_frame(out, t, row, &[], &[]),
+            FunctionFields::Signature(name, x, y) => write_numbers(out, t, row, name, x, y),
+            FunctionFields::Number(x) => write_numbers(out, t, row, "", x, 0),
+            FunctionFields::Pair(x,y) => write_numbers(out, t, row, "", x, y),
             FunctionFields::Check(field, native, check) => {
                 let bounds = [check];
                 self.write_list_row(out, t, row, field, native, prefix, &bounds)?;
@@ -11144,9 +11179,9 @@ fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[Compiled],
                mode: RustFile, action: u64, i: usize) -> LayoutResult {
     let (row, fields) = file_fields(action, mode, i, fs);
     match fields {
-        FileFields::Fixed => write_frame(out, t, row, "", &[], &[]),
+        FileFields::Fixed => write_text_frame(out, t, row, &[], &[]),
         FileFields::Define(module, f) => f.definition(out, t, module),
-        FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.name.as_str(), number as u64, None),
+        FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.name.as_str(), number as u64, 0),
     }
 }
 
