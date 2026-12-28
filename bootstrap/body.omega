@@ -215,19 +215,21 @@ fn child(a:U64) -> Reg[2]
     return [select(a<=3,a,select(a<=6,4,select(a<=11,a,high))),select(a==15,1,select(a==7,0,a))];
 }
 
-// Requests 0..2 finish with a rejection, read or inline call.
-// Arithmetic prepares both operands before constructing a node.
-// A selection prepares both pairs, probes the cache, then lowers the choice.
-fn request_route(n:U64,flag:U64,aligned:U64) -> Reg[4]
-    witness(n=4,flag=1,aligned=1)
-    requires n<=4 && flag<=1 && aligned<=1
+// Read, inline, add, subtract, ordered select, equality select. Decide
+// the host operation and both operand pairs before touching SSA storage.
+// A nonzero comparison width requests the test before the result pair.
+fn expression_request(kind:U64,width:U64,aligned:U64) -> Reg[8]
+    witness(kind=5,width=8,aligned=1)
+    requires kind<=5 && 1<=width && width<=4096 && aligned<=1
     ensures result==[
-        select(n==0,select(flag==0,1,select(aligned==1,2,0)),select(n==2,3,select(n==4,3,0))),
-        select(n==2,4,select(n==4,5,0)),select(n==4,6,0),flag]
+        select(kind==0,1,select(kind==1,select(aligned==1,2,0),select(4<=kind,4,3))),
+        select(kind==3,1,select(kind==5,1,0)),select(4<=kind,64,0),0,1,
+        select(4<=kind,2,0),select(4<=kind,3,1),width]
 {
-    let empty=select(flag==0,1,select(aligned==1,2,0));
-    return [select(n==0,empty,select(n==2,3,select(n==4,3,0))),
-        select(n==2,4,select(n==4,5,0)),select(n==4,6,0),flag];
+    let action=select(kind==0,1,select(kind==1,select(aligned==1,2,0),select(4<=kind,4,3)));
+    let alternate=select(kind==3,1,select(kind==5,1,0));
+    return [action,alternate,select(4<=kind,64,0),0,1,
+        select(4<=kind,2,0),select(4<=kind,3,1),width];
 }
 
 // A main block seals its own nodes. A fallback opens and restores an

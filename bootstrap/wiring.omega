@@ -54,16 +54,6 @@ fn pair_width(width:U64,shape:Reg[3]) -> U64
     return select(shape[0]<=64,select(shape[1]<=4096,select(shape[2]<=4096,width,0),0),0);
 }
 
-// Requests keep source order. Check the comparison before the arms,
-// using 64 bits as the default only for the comparison.
-fn pair_order(size:U64,done:U64,width:U64) -> Reg[4]
-    witness(size=4,done=0,width=8) requires size<=4 && done<=1 && width<=4096
-    ensures result==select(size==4,
-        select(done==0,[0,1,64,1],[2,3,width,0]),[0,1,width,0])
-{
-    return select(size==4,select(done==0,[0,1,64,1],[2,3,width,0]),[0,1,width,0]);
-}
-
 // Choose once for the whole result. Use the scalar directly (1), check
 // every cached word (2), or project every word with the same flag (3).
 fn seed(reg:U64,bits:U64,hit:U64) -> Reg[4]
