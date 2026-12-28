@@ -12135,39 +12135,45 @@ impl Pair<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), 1 <= op <= 3, done < self.count,
+        requires self.valid(), 1 <= op <= 3, done <= self.count,
         ensures
-        {
+        r.is_none() == (done == self.count),
+        r.is_some() ==> {
+            let (actions,pair,incoming,next,tag) = r.unwrap();
             let pos = done as int;
             let a = word_at(*self.left,pos);
             let b = word_at(*self.right,pos);
             let le = op == 1;
-            &&& r.2 == (done > 0) as usize && r.3 == 5
-            &&& r.4 == if r.0 == 1 { 1usize } else if r.0 == 4 && done+1 == self.count { 2usize } else { 0usize }
+            &&& next == done + 1 && next <= self.count
+            &&& incoming == (done > 0) as usize && tag == 5
+            &&& actions[1] == (if actions[0] == 4 && done + 1 == self.count { 6int } else { 0 })
             &&& if op == 3 {
-                r.0 == (if !self.left.reg && self.bits == 64 && before == body { 3int } else { 2 })
-                    && r.1 == (a,b)
+                actions[0] == (if !self.left.reg && self.bits == 64 && before == body { 3int } else { 2 })
+                    && pair == (a,b)
             } else if self.bits <= 64 {
-                r.0 == 1 && r.1 == (if le { (a,b) } else { (b,a) })
+                actions[0] == 5 && pair == (if le { (a,b) } else { (b,a) })
             } else if !input_word(self.left,pos) || !input_word(self.right,pos) {
-                r.0 == 0
+                actions[0] == 0
             } else {
-                r.0 == 4 && r.1 == (if le { (b,a) } else { (a,b) })
+                actions[0] == 4 && pair == (if le { (b,a) } else { (a,b) })
             }
         },
     ))]
     fn relation(&self, op: u64, before: usize, body: usize, done: usize)
-        -> (u64, (Atom, Atom), usize, u64, usize)
+        -> Option<([u64;2], (Atom, Atom), usize, usize, u64)>
     {
-        let (a,b) = self.at(done);
-        let [action,bound,left,right,incoming,tag] =
-            generated_body::omega_row([
-                op,self.left.reg as u64,self.bits as u64,(before == body) as u64,
-                (self.count-done) as u64,self.count as u64,key(a).0,key(b).0,
-            ]).1;
-        let source = [a,b];
-        (action,(source[left as usize],source[right as usize]),incoming as usize,tag,
-            bound as usize)
+        let mut input = [op, self.left.reg as u64, self.bits as u64,
+            (before == body) as u64, done as u64, self.count as u64, 0, 0];
+        let read = generated_body::omega_relation(input).1[0];
+        if read == 0 { return None; }
+        let (a, b) = self.at(done);
+        input[6] = key(a).0;
+        input[7] = key(b).0;
+        let [_, action, publish, left, right, incoming, next, tag] =
+            generated_body::omega_relation(input).1;
+        let source = [a, b];
+        Some(([action, publish], (source[left as usize], source[right as usize]),
+            incoming as usize, next as usize, tag))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -12216,14 +12222,13 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
-            let Some((pos,next)) = operand_step(self.count,done,Walk::Compare)
+            let Some(([action, publish], pair, incoming, next, tag)) =
+                self.relation(op, before, body, done)
                 else { return Ok(()); };
-            let (action,pair,incoming,tag,bound) = self.relation(op,before,body,pos);
             let zero = Atom::Const(0);
             match action {
                 0 => return Err(RelationError::Computed),
-                1 => {}
-                2 | 3 => equal.push(host.equation(pair,action == 3)),
+                2 | 3 => equal.push(host.equation(pair, action == 3)),
                 4 => {
                     let carry = [zero,prior][incoming];
                     let high = decode_node(tag, pair.0, pair.1, carry, zero);
@@ -12243,10 +12248,13 @@ impl Pair<'_> {
                     }
                     prior = word;
                 }
+                5 => ordered.push(pair),
                 _ => unreachable!(),
             }
-            if bound != 0 {
-                ordered.push([pair,pair,(prior,zero)][bound]);
+            match publish {
+                0 => {}
+                6 => ordered.push((prior, zero)),
+                _ => unreachable!(),
             }
             done = next;
         }
