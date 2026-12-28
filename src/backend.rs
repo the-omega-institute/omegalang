@@ -708,7 +708,7 @@ pub fn row_space(replay: bool, used: usize, count: usize) -> (u64, usize, usize)
 type ProofLine = (u64,usize,u64,usize,usize);
 
 struct ProofOutput {
-    value: i128,
+    value: [u64;2],
     words: [u64; 28],
     numbers: [u128;3],
     carry: u64,
@@ -719,6 +719,10 @@ struct ProofOutput {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn absolute(n: int) -> int { if n < 0 { -n } else { n } }
+
+    pub open spec fn signed_words(words: [u64;2]) -> i128 {
+        ((words[1] as i128) << 64) | words[0] as i128
+    }
 
     impl ProofOutput {
         spec fn name_ordered(self) -> bool {
@@ -757,12 +761,12 @@ fn row_number(low: u64, high: u64) -> u128 {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot <= 2,
-    ensures ordered_pair(r.words,r.value), proof_lines(r.lines,r.value),
+    ensures ordered_pair(r.words,signed_words(r.value)), proof_lines(r.lines,signed_words(r.value)),
         r.name_ordered(), r.words[25] == slot, r.carry == 0,
-        r.value == conversion(c.op,c.x as int,c.y as int,0),
+        signed_words(r.value) == conversion(c.op,c.x as int,c.y as int,0),
         forall|j:int| 0 <= j < 3 ==> #[trigger] r.numbers[j] == row_value(r.words,j),
         r.numbers[0] == c.x, r.numbers[1] == c.y,
-        r.numbers[2] == absolute(r.value as int),
+        r.numbers[2] == absolute(signed_words(r.value) as int),
 ))]
 fn row_output(slot: u64, c: Cell) -> ProofOutput {
     let (_, input) = generated_rewrite::omega_row_input([
@@ -772,9 +776,27 @@ fn row_output(slot: u64, c: Cell) -> ProofOutput {
     let [x,hx,y,hy,z,hz,negative,carry,name,start,end,
          file_a,form_a,budget_a,from_a,to_a,
          file_b,form_b,budget_b,from_b,to_b] = generated_program::omega_proof_read(words).1;
+    let value = generated_emit::omega_proof_value([z,hz,negative]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let signed = signed_words(value);
+        let lo = value[0];
+        let hi = value[1];
+        if negative == 1 {
+            assert(hz == 0);
+            assert(signed == -(z as i128)) by(bit_vector)
+                requires signed == ((hi as i128) << 64) | lo as i128,
+                    lo == if z == 0 { 0u64 } else { (u64::MAX - (z - 1)) as u64 },
+                    hi == if z == 0 { 0u64 } else { u64::MAX };
+        } else {
+            assert(signed == z as i128 + (if hz == 1 { 18446744073709551616i128 } else { 0 })) by(bit_vector)
+                requires signed == ((hi as i128) << 64) | lo as i128,
+                    lo == z, hi == hz, hz <= 1;
+        }
+    }
     let magnitude = row_number(z,hz);
     ProofOutput {
-        value: if negative == 1 { -(magnitude as i128) } else { magnitude as i128 },
+        value,
         numbers: [row_number(x,hx),row_number(y,hy),magnitude],
         carry,
         name: (name as usize,start as usize,end as usize),
@@ -1061,8 +1083,8 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            part <= 2, verus_proof_expr!(proof_lines(plan.lines,n)),
-            verus_proof_expr!(ordered_pair(*words,n)),
+            part <= 2, verus_proof_expr!(proof_lines(plan.lines,signed_words(n))),
+            verus_proof_expr!(ordered_pair(*words,signed_words(n))),
             verus_proof_expr!(sources[3]@ == name@ && sources[4]@ == expected@ &&
                 sources[5]@ == actual@ && sources[6]@ == tag@),
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
@@ -1071,7 +1093,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
             verus_proof_expr!(part >= 1 ==> target.len() <= 8388608 &&
                 row_text(t@,5,seq![name@,expected@,actual@],old(target)@,target@)),
             verus_proof_expr!(part == 2 ==> proof.len()+3 <= 8388608 &&
-                row_text(t@,if n < 0 { 3int } else { 6 },
+                row_text(t@,if signed_words(n) < 0 { 3int } else { 6 },
                     seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@],old(proof)@,proof@)),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -1079,7 +1101,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
             verus_proof_expr!(target.len() <= 8388608 && proof.len()+3 <= 8388608),
             verus_proof_expr!(row_text(t@,5,seq![name@,expected@,actual@],old(target)@,target@)),
-            verus_proof_expr!(row_text(t@,if n < 0 { 3int } else { 6 },
+            verus_proof_expr!(row_text(t@,if signed_words(n) < 0 { 3int } else { 6 },
                 seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@],old(proof)@,proof@)),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -1105,7 +1127,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
         let k = conversion(c.op,c.x as int,c.y as int,0);
         let sign = if c.op == Op::Sub { b's' } else { b'a' };
         let (u,v,w) = (sources[0]@,sources[1]@,sources[2]@);
-        assert(k == n);
+        assert(k == signed_words(n));
         assert(ext_equal(tag@,seq![sign]));
         assert(ext_equal(sources[6]@,tag@));
         assert(digits(u,c.x as int));
@@ -4031,7 +4053,7 @@ pub fn select_interval(args: [Term;4]) -> Interval {
 }
 
 pub enum BitStep {
-    More { frame: TermFrame, digit: u64, child: (u64, u64, u64, i128) },
+    More { frame: TermFrame, digit: u64, child: (u64, u64, u64, [u64;2]) },
     End { tag: u8, tail: [u8; 9], len: usize },
 }
 
@@ -4039,7 +4061,7 @@ pub enum BitStep {
 /// A terminal supplies the same unpadded suffix to both expressions.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires c <= 1,
-    ensures match r {
+    ensures { let n = signed_words(value); match r {
         Err(TermError::Digit) => (x > 0 || y > 0) && n % 2 != conversion(op,x as int,y as int,c as int) % 2,
         Err(TermError::Terminal) => x == 0 && y == 0 && n != conversion(op,0,0,c as int),
         Ok(BitStep::End { tag, tail, len }) => {
@@ -4052,7 +4074,7 @@ pub enum BitStep {
             let (bits,cell,cut,split) = frame;
             let name = [if op == Op::Sub { b's' } else { b'a' },
                 (48 + x%2) as u8, (48 + y%2) as u8, (48 + c) as u8];
-            a == x / 2 && b == y / 2 && n == digit + 2 * rest &&
+            a == x / 2 && b == y / 2 && n == digit + 2 * signed_words(rest) &&
             (x > 0 || y > 0) && next <= 1 && digit <= 1 &&
             bits == [b'(',b' ',b'b',(48 + digit) as u8,b' ',b' ',b')'] &&
             cell == (if next == 0 {
@@ -4068,9 +4090,9 @@ pub enum BitStep {
                 && x + y + c == digit + 2 * (x / 2 + y / 2 + next)
             })
         },
-    },
+    } },
 ))]
-pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, TermError> {
+pub fn bit_step(op: Op, x: u64, y: u64, c: u64, value: [u64;2]) -> Result<BitStep, TermError> {
     let sub = match op { Op::Sub => 1u64, Op::Add => 0 };
     let [end, tag, left, right, incoming, sum, threshold] =
         generated::omega_bit_route([sub, x, y, x % 2, y % 2, c]).1;
@@ -4086,20 +4108,44 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, Term
             assert(x % 2 + y % 2 + c == digit + (if high { 2int } else { 0int }));
         }
     }
-    let (seen, rest, lo, hi) = signed_half(n);
+    let [lo,hi] = value;
+    let lo_half = lo >> 1;
+    let hi_half = hi >> 1;
+    let seen = lo & 1;
+    let cross = hi & 1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let n = signed_words(value);
+        let half = n >> 1;
+        assert((n == -1) == (lo == u64::MAX && hi == u64::MAX) &&
+            (n == 0) == (lo == 0 && hi == 0) &&
+            (n == 1) == (lo == 1 && hi == 0)) by(bit_vector)
+            requires n == ((hi as i128) << 64) | lo as i128;
+        assert(lo_half <= 9223372036854775807 && hi_half <= 9223372036854775807 &&
+            seen <= 1 && cross <= 1) by(bit_vector)
+            requires lo_half == lo >> 1, hi_half == hi >> 1, seen == lo & 1, cross == hi & 1;
+        assert(n == ((half + half) as i128 + seen as i128) as i128 &&
+            half <= 85070591730234615865843651857942052863i128 &&
+            half >= -85070591730234615865843651857942052864i128) by(bit_vector)
+            requires half == n >> 1, n == ((hi as i128) << 64) | lo as i128, seen == lo & 1;
+    }
     let [action, tag, a, b, next, qlo, qhi, u0,u1,u2,u3,u4,u5,u6,
          v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13, cut, split] =
         generated_emit::omega_bit_check([
-            end, sub, high as u64, digit, seen, lo, hi, x / 2, y / 2, rest as u64, (rest >> 64) as u64,
+            end, sub, high as u64, digit, seen, cross, lo, hi, x / 2, y / 2, lo_half, hi_half,
             tag, left, right, incoming,
         ]).1;
-    let q = ((qhi as i128) << 64) | qlo as i128;
     #[cfg(verus_keep_ghost)]
     proof! {
         if action == 1 {
-            assert(q == rest) by(bit_vector)
-                requires qlo == rest as u64, qhi == (rest >> 64) as u64,
-                         q == ((qhi as i128) << 64) | qlo as i128;
+            let n = signed_words(value);
+            let q = signed_words([qlo,qhi]);
+            assert(q == n >> 1) by(bit_vector)
+                requires n == ((hi as i128) << 64) | lo as i128,
+                    lo_half == lo >> 1, hi_half == hi >> 1, cross == hi & 1,
+                    qlo == (lo_half + if cross == 1 { 9223372036854775808u64 } else { 0 }) as u64,
+                    qhi == (hi_half + if 9223372036854775808u64 <= hi { 9223372036854775808u64 } else { 0 }) as u64,
+                    q == ((qhi as i128) << 64) | qlo as i128;
         }
     }
     match action {
@@ -4111,7 +4157,7 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64, n: i128) -> Result<BitStep, Term
                  v7 as u8,v8 as u8,v9 as u8,v10 as u8,v11 as u8,v12 as u8,v13 as u8],
                 cut as usize, split as usize,
             ),
-            digit, child: (a,b,next,q),
+            digit, child: (a,b,next,[qlo,qhi]),
         }),
         2 => Ok(BitStep::End {
             tag: tag as u8,
@@ -4212,32 +4258,6 @@ verus! {
     }
 }
 
-// The low bit and arithmetic shift are defined even for i128::MIN.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 <= 1, n == r.0 + 2 * r.1,
-        (n == -1) == (r.2 == u64::MAX && r.3 == u64::MAX),
-        (n == 0) == (r.2 == 0 && r.3 == 0),
-        (n == 1) == (r.2 == 1 && r.3 == 0),
-))]
-fn signed_half(n: i128) -> (u64, i128, u64, u64) {
-    let q = n >> 1;
-    let bit = (n & 1) as u64;
-    let lo = n as u64;
-    let hi = (n >> 64) as u64;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert((n == -1) == (lo == u64::MAX && hi == u64::MAX) &&
-            (n == 0) == (lo == 0 && hi == 0) &&
-            (n == 1) == (lo == 1 && hi == 0)) by(bit_vector)
-            requires lo == n as u64, hi == (n >> 64) as u64;
-        assert(bit <= 1 && q <= 85070591730234615865843651857942052863i128 &&
-            q >= -85070591730234615865843651857942052864i128 &&
-            n == ((q+q) as i128 + bit as i128) as i128) by(bit_vector)
-            requires q == n >> 1, bit == (n & 1) as u64;
-    }
-    (bit, q, lo, hi)
-}
-
 #[derive(Debug)]
 pub enum TermError { Digit, Terminal }
 
@@ -4312,12 +4332,12 @@ fn close_terms(stack: &[TermFrame; 64], depth: usize, expected: &mut Vec<u8>, ac
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires carry <= 1,
     ensures
-        r.is_ok() == (n == conversion(op, x as int, y as int, carry as int)),
+        r.is_ok() == (signed_words(n) == conversion(op, x as int, y as int, carry as int)),
         r.is_ok() ==> r == Ok(if op == Op::Sub { b's' } else { b'a' }),
         r.is_ok() ==> final(expected)@ == old(expected)@ + mm0_term(op, x as int, y as int, carry as int, true),
         r.is_ok() ==> final(actual)@ == old(actual)@ + mm0_term(op, x as int, y as int, carry as int, false),
 ))]
-pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
+pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: [u64;2],
     expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<u8, TermError>
 {
     let mut stack: [TermFrame; 64] = [([0;7], [0;14], 0, 0);64];
@@ -4334,8 +4354,8 @@ pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: i128,
             d <= 64, state.2 <= 1,
             verus_proof_expr!(fits_depth(state.0,d as u64) && fits_depth(state.1,d as u64)),
             verus_proof_expr!(forall|j:int| 0 <= j < d ==> stack@[j].2 <= 7 && stack@[j].3 <= 14),
-            verus_proof_expr!((state.3 == conversion(op,state.0 as int,state.1 as int,state.2 as int))
-                == (n == conversion(op,x as int,y as int,carry as int))),
+            verus_proof_expr!((signed_words(state.3) == conversion(op,state.0 as int,state.1 as int,state.2 as int))
+                == (signed_words(n) == conversion(op,x as int,y as int,carry as int))),
             verus_proof_expr!(expected@ + mm0_term(op,state.0 as int,state.1 as int,state.2 as int,true)
                 + endings(stack@.take(d as int),true) == old(expected)@ + mm0_term(op,x as int,y as int,carry as int,true)),
             verus_proof_expr!(actual@ + mm0_term(op,state.0 as int,state.1 as int,state.2 as int,false)
