@@ -3009,31 +3009,62 @@ fn procedure_instruction(range: (usize,usize,usize), op: u64,
     generated_tokens::omega_procedure_step([input[0],input[1],input[2],op,1,mark]).1
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn binder_status(ts: Seq<Token<'_>>, binding: Option<(&[u8],u64)>) -> u64 {
+        if ts.len() < 2 { 3 }
+        else if names_width(ts[1].raw.spec_bytes(),binding) { 2 }
+        else if well_named(ts[1],binding) { 1 }
+        else { 0 }
+    }
+
+    spec fn statement_event(ts: Seq<Token<'_>>, code: Seq<u64>, i: int, name: u64) -> u64 {
+        if !(0 <= i < code.len()) || code[i] == 0 { 0 }
+        else if code[i] == 40 {
+            if name == 1 { 0 } else if name == 4 { 4 } else { (10 + name) as u64 }
+        } else if i < ts.len() && ts[i].body == code[i] { 0 } else { 1 }
+    }
+
+    proof fn matched_statement_slot(ts: Seq<Token<'_>>, code: Seq<u64>, i: int,
+        name: u64, binding: Option<(&[u8],u64)>)
+        requires 0 <= i < code.len(), 1 <= code[i] <= 40, code[i] == 40 ==> i == 1,
+            name == 4 || name == binder_status(ts,binding),
+            statement_event(ts,code,i,name) == 0,
+        ensures i < ts.len() && statement_match(ts[i],code[i],binding),
+    {}
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires i <= ts.len(), i <= 4, want <= 40,
-        i < ts.len() ==> ts[i as int].operand <= 20 && ts[i as int].body <= 33,
-    ensures {
-        let event = if want == 0 { 0u64 } else if want == 40 {
-            if i == ts.len() { 13u64 } else if names_width(ts[i as int].raw.spec_bytes(),binding) { 12 }
-            else if well_named(ts[i as int],binding) { 11 } else { 10 }
-        } else if i < ts.len() && ts[i as int].body == want { 2 } else { 1 };
-        &&& r.0 == event
-        &&& r.1 == if event == 2 || event == 11 { i + 1 } else { i as int }
-        &&& r.2 == if want == 0 || i == ts.len() { "" } else { ts[i as int].raw }
-    },
+    requires name <= 4,
+    ensures r == statement_event(ts@,code@,i as int,name),
 ))]
-fn statement_slot<'a>(ts: &[Token<'a>], i: usize, want: u64, binding: Option<(&[u8],u64)>)
-    -> (u64, usize, &'a str)
-{
-    let [request,next] = generated_tokens::omega_statement_prefix([i as u64,want,0,0]).1;
-    let (seen,raw) = match request {
-        0 => return (request,next as usize,""),
-        3 => match ts.get(i) { Some(token) => (token.body,token.raw), None => (0,"") },
-        4 => binding_at(ts,i,binding),
-        _ => unreachable!(),
-    };
-    let [event,next] = generated_tokens::omega_statement_prefix([i as u64,want,1,seen]).1;
-    (event,next as usize,raw)
+fn statement_reply(ts: &[Token<'_>], code: &[u64], i: usize, name: u64) -> u64 {
+    let want = if i < code.len() { code[i] } else { 0 };
+    generated_tokens::omega_statement_mark([want,body_mark(ts,i),name]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires code.len() <= 4, name <= 4,
+    ensures
+        r.0 <= 4,
+        forall|j:int| #![trigger statement_event(ts@,code@,j,name)]
+            0 <= j < r.0 ==> statement_event(ts@,code@,j,name) == 0,
+        r.0 == 4 ==> r.1 == 0,
+        r.0 < 4 ==> r.1 != 0 && r.1 == statement_event(ts@,code@,r.0 as int,name),
+))]
+fn statement_span(ts: &[Token<'_>], code: &[u64], name: u64) -> (usize,u64) {
+    let replies = [
+        statement_reply(ts,code,0,name),statement_reply(ts,code,1,name),
+        statement_reply(ts,code,2,name),statement_reply(ts,code,3,name),
+    ];
+    let at = generated_decl::omega_first_mark(replies).1[0] as usize;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j:int| 0 <= j < at implies #[trigger] statement_event(ts@,code@,j,name) == 0 by {
+            assert(j == 0 || j == 1 || j == 2 || j == 3);
+        }
+    }
+    (at,if at == 4 { 0 } else { replies[at] })
 }
 
 impl<'a> Cursor<'a> {
@@ -3052,59 +3083,81 @@ impl<'a> Cursor<'a> {
             r.is_ok() ==> suffix_of(*old(self),*final(self)) && well_marked(*final(self))
                 && marked_types(*final(self)) && final(self).position == old(self).position + code.len(),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn statement_marks(&mut self, code: &[u64],
         binding: Option<(&[u8],u64)>) -> Result<Option<&'a str>,StatementError<'a>>
     {
         use StatementError::*;
         let ts = self.tokens;
-        let mut captured = None;
         let len = code.len();
-        let mut i = 0;
-        loop {
+        let (first,request) = statement_span(ts,code,4);
+        let (i,event,_name,captured) = if request == 4 {
             #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                verus_proof_expr!(*self == *old(self) && ts == self.tokens),
-                verus_proof_expr!(well_marked(*self) && marked_types(*self)),
-                len == code.len(), i <= ts.len(), i <= len, 1 <= len, len <= 4,
-                verus_proof_expr!(captured == if i > 1 && code[1] == 40 { Some(ts[1].raw) } else { None }),
-                verus_proof_expr!(forall|j:int| 0 <= j < code.len() ==>
-                    1 <= #[trigger] code[j] <= 40 && (code[j] == 40 ==> j == 1)),
-                verus_proof_expr!(forall|j:int| 0 <= j < i ==>
-                    statement_match(#[trigger] ts[j],code[j],binding)),
-            ]);
+            proof! { assert(first == 1 && first < len && code[first as int] == 40); }
+            let (name,raw) = binding_at(ts,first,binding);
+            let (i,event) = statement_span(ts,code,name);
+            (i,event,name,if name == 1 { Some(raw) } else { None })
+        } else {
+            (first,request,4,None)
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(_name == 4 || _name == binder_status(ts@,binding)); }
+        if event == 0 {
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(len - i);
-            let want = if i < len { code[i] } else { 0 };
-            let (event, next, raw) = statement_slot(ts,i,want,binding);
-            let error = match event {
-                0 => {
-                    self.take(i, Slot::Span).unwrap();
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        suffix_step(*old(self), *old(self), *self);
-                        type_suffix(*old(self), *old(self), *self);
-                    }
-                    return Ok(captured);
+            proof! {
+                assert(i == 4);
+                if ts.len() < len {
+                    let j = ts.len() as int;
+                    assert(statement_event(ts@,code@,j,_name) == 0);
+                    matched_statement_slot(ts@,code@,j,_name,binding);
                 }
-                1 => Some(Mark(want, raw)),
-                2 => None,
-                10 => Some(Invalid(raw)),
-                11 => { captured = Some(raw); None }
-                12 => Some(Shadow(raw)),
-                13 => Some(Eof),
-                _ => unreachable!(),
-            };
-            if let Some(e) = error {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(mark_error(ts@,i as int,want,binding,e));
-                    assert(first_bad_mark(ts@,code@,binding,e,i as int));
-                    assert(exists|k:int| #[trigger] first_bad_mark(ts@,code@,binding,e,k));
+                assert forall|j:int| 0 <= j < len implies
+                    statement_match(#[trigger] ts[j],code[j],binding) by {
+                    assert(statement_event(ts@,code@,j,_name) == 0);
+                    matched_statement_slot(ts@,code@,j,_name,binding);
                 }
-                return Err(e);
+                if len >= 2 && code[1] == 40 {
+                    assert(statement_event(ts@,code@,1,_name) == 0);
+                    assert(_name == 1);
+                }
             }
-            i = next;
+            self.take(len, Slot::Span).unwrap();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                suffix_step(*old(self), *old(self), *self);
+                type_suffix(*old(self), *old(self), *self);
+            }
+            return Ok(captured);
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(i < 4 && i < len);
+            if ts.len() < i {
+                let j = ts.len() as int;
+                assert(statement_event(ts@,code@,j,_name) == 0);
+                matched_statement_slot(ts@,code@,j,_name,binding);
+            }
+            assert forall|j:int| 0 <= j < i implies
+                statement_match(#[trigger] ts[j],code[j],binding) by {
+                assert(statement_event(ts@,code@,j,_name) == 0);
+                matched_statement_slot(ts@,code@,j,_name,binding);
+            }
+        }
+        let raw = if i < ts.len() { ts[i].raw } else { "" };
+        let e = match event {
+            1 => Mark(code[i],raw),
+            10 => Invalid(raw),
+            12 => Shadow(raw),
+            13 => Eof,
+            _ => unreachable!(),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(mark_error(ts@,i as int,code[i as int],binding,e));
+            assert(first_bad_mark(ts@,code@,binding,e,i as int));
+            assert(exists|k:int| #[trigger] first_bad_mark(ts@,code@,binding,e,k));
+        }
+        Err(e)
     }
 }
 
@@ -4644,6 +4697,29 @@ verus! {
         (request[3] == 0) as int + (request[5] == 0) as int + (request[16] == 21) as int
     }
 
+    // This reads the protocol fields directly. Keep the nested generated
+    // arithmetic out of the recursive token reader's proof.
+    spec fn index_action(q: [u64;17]) -> u64 {
+        let pos = if q[3] == 2 { q[4] } else { q[6] };
+        let close = if q[16] == 21 { 14u64 } else { 8 };
+        let fixed = if q[16] == 10 { if pos >= q[2] { 9u64 } else { 1 } } else { close };
+        if q[0] == 0 && q[1] <= 64 { 0 }
+        else if q[3] == 0 { 13 }
+        else if q[3] == 7 {
+            if q[0] == 0 || q[8] != 0 || q[9] > 64 { 4 }
+            else if q[11] == 0 && q[12] != 3 { 5 }
+            else if q[13] == 1 && q[15] == 14 { 7 }
+            else if q[16] != 10 { close }
+            else if q[10] != 1 { 4 }
+            else { 3 }
+        } else if q[3] == 2 { fixed }
+        else if q[14] <= 1 { 10 }
+        else if q[5] == 0 { 12 }
+        else if q[5] == 1 { 6 }
+        else if q[6] > q[7] { 11 }
+        else { fixed }
+    }
+
     spec fn index_failure<'a>(ts: Seq<Token<'a>>, names: Visible<'_>, v: Value,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, pair: bool, checked: bool)
         -> Option<ReferenceError<'a>>
@@ -4707,6 +4783,18 @@ verus! {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires q[0] <= 1, q[8] <= 1, q[13] <= 1, q[11] <= 1, q[5] <= 2,
+    ensures
+        r[0] == index_action(q),
+        r[1] == if q[3] == 2 { q[4] } else { q[6] },
+        r[2] == if q[1] <= 64 { q[1] } else { 64 },
+        r[3] == match r[0] { 1 | 3 | 14 => 3u64, 12 | 13 => 2, _ => 0 },
+))]
+fn index_plan(q: [u64;17]) -> [u64;4] {
+    generated_operand::omega_index(q).1
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), names.valid(),
@@ -4749,6 +4837,7 @@ impl<'a> Cursor<'a> {
                     probe.request[11] == 1 || probe.request[12] == 3,r.unwrap()),
         decreases remaining_index_reads(probe.request),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn index_reply<'v>(&mut self, names: &Visible<'v>, v: &'v Value,
         lane: Option<(&[u8],u64)>, binding: Option<(&[u8],u64)>, mut probe: IndexProbe<'a,'v>)
         -> Result<Operand<'a,'v>,ReferenceError<'a>>
@@ -4757,7 +4846,7 @@ impl<'a> Cursor<'a> {
         let ts = self.tokens;
         #[cfg(verus_keep_ghost)]
         proof! { reveal_strlit(""); }
-        let [action,i,width,span] = generated_operand::omega_index(probe.request).1;
+        let [action,i,width,span] = index_plan(probe.request);
         match action {
             13 => {
                 let token = requested_operand(ts,span as usize);

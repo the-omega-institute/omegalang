@@ -840,14 +840,14 @@ the third instance. The [operand rule](bootstrap/operand.omega) also keeps
 the unselected increment in range when a call has reached its last slot.
 
 [Omega](bootstrap/body.omega) specifies the tokens around each expression.
-[The statement rule](bootstrap/tokens.omega) requests a body mark or
-the result of a name lookup. It advances only after a matching mark or
-an accepted name. A shadowing, missing or invalid name keeps the failed
-slot and its diagnostic. In `let a+x`, the reader captures
-`a` and reports the missing `=` at `+`, leaving the cursor at the start
-of the prefix. A bare `let` at the end of input reports unexpected EOF.
-Verus checks the first failure and its diagnostic against the original
-tokens. Rust supplies the tokens, stores the captured name and formats errors.
+[The statement rule](bootstrap/tokens.omega) classifies up to four marks.
+[The declaration module](bootstrap/decl.omega) picks the first incomplete
+slot. If that slot requests a name, Rust looks it up and submits the reply.
+The cursor advances only when the whole span passes. In `let a+x`, the
+reader captures `a` and reports the missing `=` at `+`, leaving the cursor
+at the start of the prefix. A bare `let` at the end of input reports
+unexpected EOF. Verus checks the first failure, the captured name and
+the cursor against the original tokens.
 
 For a fixed token, the [procedure rule](bootstrap/tokens.omega) first
 requests the mark from the body or saved contract. At the end of a
