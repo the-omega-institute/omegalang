@@ -268,19 +268,6 @@ fn sum_index(op:U64,src:U64,idx:U64,n:U64) -> U64
     return definition(select(op==3,1,0),src,idx,n);
 }
 
-// Complete the clause request. Output sources are absent (0), live (1)
-// or saved (2). The fallback equality is read without the success guard.
-fn contract(next:U64,pair:U64) -> Reg[5]
-    witness(next=4,pair=1) requires next<=4 && pair<=1
-    ensures result==[select(next==2,1,0),
-        select(next==1,1,select(next==2,1,0)),select(next==4,1+pair,0),
-        select(next==4,pair,0),select(next==3,0,1)]
-{
-    let swap=select(next==2,1,0);
-    return [swap,select(next==1,1,swap),select(next==4,1+pair,0),
-        select(next==4,pair,0),select(next==3,0,1)];
-}
-
 // Commit only a checked sum match. Return the retained node count and
 // both output operand slots. A miss keeps the original pair and suffix.
 fn equation_commit(body:U64,size:U64,side:U64,hit:U64) -> Reg[3]

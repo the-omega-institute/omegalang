@@ -1003,11 +1003,13 @@ selects the first return error from the type, source and number of new
 operations. Verus checks the width and each output word, including zero
 extension. A fallback can use only inputs and constants.
 
-[Omega](bootstrap/tokens.omega) checks the return type, completed reads
-and next contract request. [The validation plan](bootstrap/validation.omega)
-selects the result binding, guard scope and when to record the shared SSA
-length. The commit rule consumes the guard match and actual counts to
-select a table write, result delivery or the first rejection. Two slots independently name the source of
+[The contract effect](bootstrap/delivery.omega) requests the initial
+success binding before reading the first contract marker. It selects
+the clause, the exchange to the fallback binding, the guard scope and
+when to compare the success guard or record the shared SSA length.
+[The commit rule](bootstrap/validation.omega) uses the guard match and
+actual counts to select a table write, result delivery or the first
+rejection. Two slots independently name the source of
 each output, with absent (0), live (1) or saved (2). Only a completed
 contract with no remaining tokens and unchanged
 shared SSA length can deliver either value. An ordinary

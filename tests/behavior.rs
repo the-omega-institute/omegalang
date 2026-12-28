@@ -597,6 +597,8 @@ fn contract_reads_keep_formals_and_switch_to_a_distinct_fallback() {
     }
     assert_eq!(error("result.1==y","result.1==y+1"),
         "PROOF_GAP: fallback contract requires inputs or constants");
+    assert_eq!(error("result.1==y","result.1==y;"),
+        "PROOF_GAP: unsupported contract or unmatched expression");
 }
 
 #[test]
