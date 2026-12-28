@@ -2237,20 +2237,13 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires step <= 3, mode <= 4, look <= 33, prior <= 3, empty ==> look == 0,
-    ensures r[2] <= 3, r[3] == step + 1, r[4] == 0, r[5] == 1,
-        step == 0 ==> r[0] == 1 && r[1] == 0 && r[2] == prior,
-        step == 1 ==> {
-            let e = comparison_error(mode,look,empty);
-            &&& r[2] == relation_code(mode,look)
-            &&& if e == 0 { !empty && r[0] == 2 && r[1] == 1 }
-                else { r[0] == 0 && r[1] == e }
-        },
-        step == 2 ==> r[0] == 1 && r[1] == 1 && r[2] == prior,
-        step == 3 ==> r[0] == (if prior == 0 { 3int } else { 4 }) && r[1] == 64 && r[2] == prior,
+    requires mode <= 4, look <= 33, empty ==> look == 0,
+    ensures r[0] == comparison_error(mode,look,empty), r[0] == 0 ==> !empty,
+        r[1] == if r[0] == 0 { 1int } else { 0 },
+        r[2] == relation_code(mode,look), r[2] <= 3, r[3] == 64,
 ))]
-fn comparison_step(step: u64, mode: u64, look: u64, empty: bool, prior: u64) -> [u64;6] {
-    generated_terminal::omega_comparison([step,mode,look,empty as u64,prior]).1
+fn comparison_route(mode: u64, look: u64, empty: bool) -> [u64;4] {
+    generated_terminal::omega_comparison([mode,look,empty as u64]).1
 }
 
 impl<'a> Cursor<'a> {
@@ -2286,72 +2279,50 @@ impl<'a> Cursor<'a> {
         #[cfg(verus_keep_ghost)] trace: &mut Ghost<(usize,Option<Payload>,Option<Payload>)>)
         -> Result<(Value,Value,u64,u16),ClauseError<'s>> where 'a: 's
     {
-        let mode = scope.env.mode;
-        let mut terms: [Option<Value>;2] = [None,None];
-        let (mut step,mut op) = (0u64,0u64);
         #[cfg(verus_keep_ghost)]
-        proof! { assert(suffix_of(*old(self),*self)); }
-        loop {
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([
-                step <= 3, mode == scope.env.mode, mode <= 4, op <= 3,
-                verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
-                verus_proof_expr!(scope.ready() && marked_types(*old(self)) && marked_types(*self)),
-                verus_proof_expr!(suffix_of(*old(self),*self) && well_marked(*old(self)) && well_marked(*self)),
-                verus_proof_expr!(step == 0 ==> self.position == old(self).position),
-                verus_proof_expr!(step > 0 ==> old(self).position < trace@.0 <= self.position
-                    && terms[0].is_some() && trace@.1 == Some((terms[0].unwrap().reg,
-                        terms[0].unwrap().bits,terms[0].unwrap().lanes@))),
-                verus_proof_expr!(step == 1 ==> trace@.0 == self.position),
-                verus_proof_expr!(step >= 2 ==> trace@.0 < self.position
-                    && comparison_error(mode,old(self).tokens[trace@.0 - old(self).position].body,false) == 0
-                    && op == relation_code(mode,old(self).tokens[trace@.0 - old(self).position].body)),
-                verus_proof_expr!(step == 2 ==> self.position == trace@.0 + 1),
-                verus_proof_expr!(step == 3 ==> self.position > trace@.0 + 1 && terms[1].is_some()
-                    && trace@.2 == Some((terms[1].unwrap().reg,terms[1].unwrap().bits,terms[1].unwrap().lanes@))),
-            ]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(3 - step);
-            #[cfg(verus_keep_ghost)]
-            let at = *self;
-            let empty = self.tokens.is_empty();
-            let look = if empty { 0 } else { self.tokens[0].body };
-            let [action,arg,relation,next,left,right] = comparison_step(step,mode,look,empty,op);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if !empty { assert(self.tokens[0] == old(self).tokens[self.position - old(self).position]); }
-            }
-            match action {
-                0 => return Err(if arg == 34 { ClauseError::Eof }
-                    else { ClauseError::Header(HeaderError::Body(arg)) }),
-                1 => {
-                    #[cfg(verus_keep_ghost)]
-                    let mut source = verus_exec_expr!(Ghost(None));
-                    let v = match evaluate_expression(self,host,scope,width,
-                        #[cfg(verus_keep_ghost)] &mut source) {
-                        Ok(v) => v,
-                        Err(e) => return Err(ClauseError::Expression(e)),
-                    };
-                    terms[arg as usize] = Some(v);
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        if step == 0 { trace@ = (self.position,source@,None); }
-                        else { trace@ = (trace@.0,trace@.1,source@); }
-                    }
-                }
-                2 => { self.take(arg as usize,Slot::Span).unwrap(); }
-                3 => return Err(ClauseError::Unsupported),
-                _ => {
-                    let a = terms[left as usize].take().unwrap();
-                    let b = terms[right as usize].take().unwrap();
-                    return Ok((a,b,relation,arg as u16));
-                }
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! { suffix_step(*old(self),at,*self); type_suffix(*old(self),at,*self); }
-            op = relation;
-            step = next;
+        let mut left = verus_exec_expr!(Ghost(None));
+        let a = match evaluate_expression(self,host,scope,width,#[cfg(verus_keep_ghost)] &mut left) {
+            Ok(value) => value,
+            Err(err) => return Err(ClauseError::Expression(err)),
+        };
+        #[cfg(verus_keep_ghost)]
+        let operator = *self;
+        #[cfg(verus_keep_ghost)]
+        proof! { trace@ = (operator.position,left@,None); }
+
+        let empty = self.tokens.is_empty();
+        let look = body_mark(self.tokens,0);
+        let [early,span,relation,bits] = comparison_route(scope.env.mode,look,empty);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(operator.position - old(self).position + operator.tokens.len() == old(self).tokens.len());
+            if !empty { assert(operator.tokens[0] == old(self).tokens[operator.position - old(self).position]); }
         }
+        if early != 0 {
+            return Err(if early == 34 { ClauseError::Eof }
+                else { ClauseError::Header(HeaderError::Body(early)) });
+        }
+        self.take(span as usize,Slot::Span).unwrap();
+        #[cfg(verus_keep_ghost)]
+        let right_start = *self;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),operator,*self);
+            type_suffix(*old(self),operator,*self);
+        }
+        #[cfg(verus_keep_ghost)]
+        let mut right = verus_exec_expr!(Ghost(None));
+        let b = match evaluate_expression(self,host,scope,width,#[cfg(verus_keep_ghost)] &mut right) {
+            Ok(value) => value,
+            Err(err) => return Err(ClauseError::Expression(err)),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            suffix_step(*old(self),right_start,*self);
+            trace@ = (operator.position,left@,right@);
+        }
+        if relation == 0 { return Err(ClauseError::Unsupported); }
+        Ok((a,b,relation,bits as u16))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2775,12 +2746,13 @@ impl<'a> Cursor<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        (r == 1) == (i < guards && actual == (if fail { 1usize } else { guards })),
-        (r == 2) == (!fail && i == guards && actual == guards),
-        r <= 2,
+        (r.0 == 1) == (i < guards && actual == (if fail { 1usize } else { guards })),
+        (r.0 == 2) == (!fail && i == guards && actual == guards),
+        r.0 <= 2, r.1 == if fail { 0usize } else { i },
 ))]
-fn guard_slot(fail: bool, guards: usize, actual: usize, i: usize) -> u64 {
-    generated_body::omega_slot([fail as u64, guards as u64, actual as u64, i as u64]).1[0]
+fn guard_read(fail: bool, guards: usize, actual: usize, i: usize) -> (u64,usize) {
+    let [action,slot] = generated_body::omega_guard_read([fail as u64,guards as u64,actual as u64,i as u64]).1;
+    (action,slot as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -2797,9 +2769,10 @@ pub fn success_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)]) -> bool {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((guard.len() - i,));
-        match guard_slot(false, guard.len(), actual.len(), i) {
+        let (action,slot) = guard_read(false,guard.len(),actual.len(),i);
+        match action {
             1 => {
-                if !same_bound(guard[i], actual[i]) { return false; }
+                if !same_bound(guard[i], actual[slot]) { return false; }
                 i += 1;
             }
             action => return action == 2,
@@ -2817,7 +2790,8 @@ pub fn success_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)]) -> bool {
                 !(read(guard@[i as int].0) <= read(guard@[i as int].1)),
 ))]
 pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) -> bool {
-    guard_slot(true, guard.len(), actual.len(), i) == 1 && same_bound(guard[i], actual[0])
+    let (action,slot) = guard_read(true,guard.len(),actual.len(),i);
+    action == 1 && same_bound(guard[i],actual[slot])
 }
 
 #[cfg(verus_keep_ghost)]

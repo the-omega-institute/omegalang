@@ -1069,11 +1069,16 @@ passes the clause mode directly to selection.
 
 [Omega](bootstrap/body.omega) chooses the quantifier, range frame and
 grouping for a condition. Every lane borrows the index name from the
-source and starts at the same token. A fixed operator must match before
-the reader requests the right operand. In an ordinary or successful
+source and starts at the same token. After the left term, the [comparison rule](bootstrap/terminal.omega)
+returns the early diagnostic, operator span, normalized relation and pair
+width. A fixed operator must match before the reader requests the right
+operand. In an ordinary or successful
 postcondition, the reader evaluates that operand before reporting an
 unsupported relation. For example, `result < missing` reports the unbound
-name. End of input has its own diagnostic.
+name. End of input has its own diagnostic. The [guard read](bootstrap/body.omega)
+selects the matching actual row in a successful contract or row zero of
+the single strict comparison for a failure lane. Verus checks the row
+selection and the complete identities of both operands.
 
 [Verus](src/syntax.rs) checks the range, replay order, both operand
 spans and the pair handed to the relation reader. The host must evaluate
