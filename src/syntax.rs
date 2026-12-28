@@ -5557,7 +5557,7 @@ pub(crate) enum ExprError<'s> {
 #[cfg(verus_keep_ghost)]
 verus! {
     spec fn bindable(raw: Value, ty: Type) -> bool {
-        (raw.bits == 0 || raw.bits == ty.bits) && constants_fit(raw,ty.bits) && has_storage(raw,ty)
+        (raw.bits == 0 || raw.bits == ty.bits) && constants_fit(&raw,ty.bits) && has_storage(raw,ty)
     }
 
     spec fn bound_value(raw: Value, ty: Type, v: Value) -> bool {
@@ -8355,35 +8355,6 @@ pub fn expression_type(left: Type, right: Type, fallback: u16) -> Type {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires target.slots <= 64, target.bits <= 4096,
-        target.bits == 0 || left.bits == 0 || left.bits == target.bits,
-        target.bits == 0 || right.bits == 0 || right.bits == target.bits,
-    ensures r.0 <= 5, r.1 == target.slots,
-        (r.0 == 0) == (target.bits == 0),
-        (r.0 == 1) == (target.bits != 0 && !fits),
-        r.0 == 2 ==> 1 <= target.bits <= 64 && fits,
-        r.0 == 3 ==> target.bits > 64 && fits,
-        r.0 == 4 ==> 1 <= target.bits <= 64 && fits,
-        r.0 == 5 ==> target.bits > 64 && fits && !target.reg,
-        (r.0 >= 4) == (fits && target.bits > 0 && target.slots > 0
-            && left.reg == target.reg && right.reg == target.reg
-            && (!target.reg || target.bits <= 64)
-            && left.slots == (if left.bits == 0 && !left.reg { 1usize } else { target.slots })
-            && right.slots == (if right.bits == 0 && !right.reg { 1usize } else { target.slots })),
-        r.0 >= 4 ==> r.2 == (if left.bits == 0 && !left.reg { 2int } else { 1int }),
-        r.0 >= 4 ==> r.3 == (if right.bits == 0 && !right.reg { 2int } else { 1int }),
-))]
-pub fn resolve(left: Type, right: Type, target: Type, fits: bool) -> (u64, usize, u64, u64) {
-    let (_, [path, slots, a, b]) = generated_expr::omega_resolve([
-        target.bits as u64, fits as u64,
-        left.reg as u64, left.bits as u64, left.slots as u64,
-        right.reg as u64, right.bits as u64, right.slots as u64,
-        target.reg as u64, target.slots as u64,
-    ]);
-    (path, slots as usize, a, b)
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires bits <= 4096,
     ensures r == (prior && (source != 0 || bits == 0 ||
         forall|j: int| 0 <= j < lanes@.len() ==> match #[trigger] lanes@[j] {
@@ -8413,7 +8384,7 @@ fn literals_fit(prior: bool, source: u16, bits: u16, lanes: &[Atom]) -> bool {
         verus_builtin::decreases(count - i);
         let Some((slot,_,_,next)) = node_step(0,i,count,0) else { return prior; };
         let (origin, value) = key(lanes[slot]);
-        let [advance] = generated_expr::omega_literal_next([origin, value, cap, next as u64]).1;
+        let [advance] = generated_layout::omega_literal_next([origin, value, cap, next as u64]).1;
         if advance == 0 { return false; }
         i = advance as usize;
     }
@@ -8425,7 +8396,7 @@ verus! {
         !v.reg && v.bits == 0
     }
 
-    pub open spec fn constants_fit(v: Value, bits: u16) -> bool {
+    pub open spec fn constants_fit(v: &Value, bits: u16) -> bool {
         v.bits != 0 || bits == 0 ||
             forall|j: int| 0 <= j < v.lanes.len() ==> match #[trigger] v.lanes@[j] {
                 Atom::Const(n) => n <= word_cap(if bits > 64 { 64u16 } else { bits }),
@@ -8444,6 +8415,84 @@ verus! {
     pub open spec fn bound_plan(v: Value, count: usize, plan: u64) -> bool {
         if scalar_literal(v) { plan == 2 && v.lanes.len() == 1 }
         else { plan == 1 && v.lanes.len() == count }
+    }
+
+    pub(crate) open spec fn fits_shape(a: Type, target: Type) -> bool {
+        a.reg == target.reg && a.slots == (if a.bits == 0 && !a.reg { 1usize } else { target.slots })
+    }
+
+    spec fn admission_error(left: &Value, right: Option<&Value>, target: Type) -> Option<u64> {
+        if target.bits == 0 { Some(0) }
+        else if !constants_fit(left,target.bits) || right.is_some() && !constants_fit(right.unwrap(),target.bits) {
+            Some(1)
+        } else if target.slots == 0 || target.reg && target.bits > 64 || !has_storage(*left,target)
+            || right.is_some() && !has_storage(*right.unwrap(),target) {
+            Some(if target.bits <= 64 { 2 } else { 3 })
+        } else { None }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires target.slots <= 64, target.bits <= 4096, reply[0] <= 2, reply[1] <= 2,
+    ensures
+        r[0] == if target.bits == 0 { 0int }
+            else if reply[0] == 2 || paired && reply[1] == 2 { 1 }
+            else if left.bits == 0 && reply[0] == 0 { 6 }
+            else if paired && right.bits == 0 && reply[1] == 0 { 7 }
+            else if target.slots == 0 || target.reg && target.bits > 64 || !fits_shape(left,target)
+                || paired && !fits_shape(right,target) { if target.bits <= 64 { 2int } else { 3 } }
+            else if target.bits <= 64 { 4 } else { 5 },
+        4 <= r[0] <= 5 ==> {
+            &&& r[1] == if left.bits == 0 && !left.reg { 2int } else { 1 }
+            &&& r[2] == if paired && right.bits == 0 && !right.reg { 2int } else { 1 }
+        },
+))]
+pub(crate) fn type_request(left: Type, right: Type, target: Type, paired: bool, reply: [u64;2]) -> [u64;3] {
+    generated_expr::omega_admission([
+        paired as u64, target.bits as u64,
+        left.reg as u64, left.bits as u64, left.slots as u64,
+        right.reg as u64, right.bits as u64, right.slots as u64,
+        target.reg as u64, target.slots as u64, reply[0], reply[1],
+    ]).1
+}
+
+// Complete all requested literal reads before accepting the storage plan.
+// The single-value path never requests the right slot.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires target.slots <= 64, target.bits <= 4096,
+    ensures (match r { Ok(_) => None, Err(code) => Some(code) }) == admission_error(left,right,target),
+        r.is_ok() ==> bound_plan(*left,target.slots,r.unwrap().0),
+        r.is_ok() && right.is_some() ==> bound_plan(*right.unwrap(),target.slots,r.unwrap().1),
+))]
+fn admit_type(left: &Value, right: Option<&Value>, target: Type) -> Result<(u64,u64),u64> {
+    let values = [left,right.unwrap_or(left)];
+    let a = values[0].ty();
+    let b = values[1].ty();
+    let paired = right.is_some();
+    let mut reply = [0u64;2];
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            verus_proof_expr!(reply[0] <= 2 && reply[1] <= 2 && paired == right.is_some()),
+            target.slots <= 64, target.bits <= 4096,
+            verus_proof_expr!(values[0] == left && values[1] == right.unwrap_or(left)),
+            verus_proof_expr!(a == Type { reg: left.reg, bits: left.bits, slots: left.lanes.len() }),
+            verus_proof_expr!(b == Type { reg: values[1].reg, bits: values[1].bits, slots: values[1].lanes.len() }),
+            verus_proof_expr!(reply[0] != 0 ==> (reply[0] == 1) == constants_fit(left,target.bits)),
+            verus_proof_expr!(reply[1] != 0 ==> (reply[1] == 1) == constants_fit(values[1],target.bits)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((verus_proof_expr!((reply[0] == 0) as int + (reply[1] == 0) as int),));
+        let [action,left_plan,right_plan] = type_request(a,b,target,paired,reply);
+        let i = match action {
+            0..=3 => return Err(action),
+            4 | 5 => return Ok((left_plan,right_plan)),
+            6 => 0,
+            _ => 1,
+        };
+        let value = values[i];
+        let fits = literals_fit(true,value.bits,target.bits,&value.lanes);
+        reply[i] = if fits { 1 } else { 2 };
     }
 }
 
@@ -8471,7 +8520,7 @@ impl Value {
         requires input_type(ty), self.bits <= 4096,
         ensures
             r.is_some() == ((self.bits == 0 || self.bits == ty.bits)
-                && constants_fit(self, ty.bits) && has_storage(self, ty)),
+                && constants_fit(&self, ty.bits) && has_storage(self, ty)),
             r.is_some() ==> {
                 let v = r.unwrap();
                 &&& v.reg == ty.reg && v.bits == ty.bits && v.lanes.len() == ty.slots
@@ -8480,12 +8529,8 @@ impl Value {
     ))]
     pub fn typed(self, ty: Type) -> Option<Self> {
         let count = ty.slots;
-        let fits = literals_fit(true, self.bits, ty.bits, &self.lanes);
-        let plan = generated_expr::omega_materialize([
-            self.bits as u64, self.reg as u64, self.lanes.len() as u64, ty.bits as u64,
-            ty.reg as u64, count as u64, fits as u64,
-        ]).1[0];
-        if plan == 0 { return None; }
+        let target = Type { bits: common_width(self.bits,ty.bits,ty.bits), ..ty };
+        let (plan,_) = admit_type(&self,None,target).ok()?;
         #[cfg(verus_keep_ghost)]
         let input: Ghost<Value> = verus_exec_expr!(Ghost(self));
         let mut lanes = self.lanes;
@@ -8540,7 +8585,7 @@ verus! {
     pub closed spec fn pair_error(left: &Value, right: &Value, default: u16) -> Option<u64> {
         let bits = if left.bits != 0 { left.bits } else if right.bits != 0 { right.bits } else { default };
         let conflict = left.bits != 0 && right.bits != 0 && left.bits != right.bits;
-        let fits = constants_fit(*left, bits) && constants_fit(*right, bits);
+        let fits = constants_fit(left, bits) && constants_fit(right, bits);
         let slots = if left.reg { left.lanes.len() as int } else { (bits + 63) / 64 };
         let ty = Type { reg: left.reg, bits, slots: slots as usize };
         let shape = slots > 0 && (!left.reg || bits <= 64)
@@ -8551,19 +8596,6 @@ verus! {
         else if !shape { Some(if bits <= 64 { 2 } else { 3 }) }
         else { None }
     }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires phase <= 7, reply <= 5,
-    ensures r == if phase == 0 {
-            if width == 0 { 0int } else if left == 0 { 5 } else if right == 0 { 6 } else { 7 }
-        } else if phase == 7 { if reply <= 3 { reply as int } else { 8 } }
-        else if reply == 0 { 1 } else if phase == 5 && right == 0 { 6 } else { 7 },
-))]
-fn pair_stage(width: u16, left: u16, right: u16, phase: u64, reply: u64) -> u64 {
-    generated_layout::omega_pair_stage([
-        width as u64,left as u64,right as u64,phase,reply,
-    ]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -8584,20 +8616,8 @@ pub(crate) fn pair<'a>(left: &'a Value, right: &'a Value, default: u16) -> Resul
     ]).1[0];
     if bits == 0 { return Err(2); }
     let target = expression_type(left.ty(), right.ty(), bits as u16);
-    let mut action = pair_stage(target.bits,left.bits,right.bits,0,0);
-    if action == 5 {
-        let fit = literals_fit(true,left.bits,target.bits,&left.lanes);
-        action = pair_stage(target.bits,left.bits,right.bits,action,fit as u64);
-    }
-    if action == 6 {
-        let fit = literals_fit(true,right.bits,target.bits,&right.lanes);
-        action = pair_stage(target.bits,left.bits,right.bits,action,fit as u64);
-    }
-    if action != 7 { return Err(action); }
-    let (path, count, a, b) = resolve(left.ty(), right.ty(), target, true);
-    let action = pair_stage(target.bits,left.bits,right.bits,action,path);
-    if action != 8 { return Err(action); }
-    Ok(Pair { left, right, plans: (a, b), bits: target.bits, count })
+    let plans = admit_type(left,Some(right),target)?;
+    Ok(Pair { left, right, plans, bits: target.bits, count: target.slots })
 }
 
 impl Pair<'_> {
@@ -8637,7 +8657,7 @@ pub(crate) enum ReturnError {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn fits_output(v: Value, ty: Type) -> bool {
-        (v.bits == 0 || v.bits == ty.bits) && constants_fit(v,ty.bits) && has_storage(v,ty)
+        (v.bits == 0 || v.bits == ty.bits) && constants_fit(&v,ty.bits) && has_storage(v,ty)
     }
 
     pub open spec fn output_words(v: Value, ty: Type, out: Value) -> bool {
