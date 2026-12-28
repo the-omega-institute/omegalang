@@ -4490,10 +4490,11 @@ fn rust_list_stops_at_the_last_representable_cursor() {
     for field in 10..=17 {
         let fetch = |pos| omega_list_fetch([field, pos, end]).1[0];
         assert_eq!(fetch(end - 1), if field <= 13 { 1 } else { 2 });
-        let [event, cursor] = omega_list_step([end - 1,end,end - 1,0,1,0,1,0]).1;
+        let [event, cursor, ..] = omega_list_step([field,end - 1,end,end - 1,0,1,0,1,0]).1;
         assert_eq!((event, cursor), (3, end));
         assert_eq!(fetch(cursor), 0);
-        assert_eq!(omega_list_step([cursor,end,cursor,0,1,0,1,0]).1, [0, end]);
+        let [action, next, ..] = omega_list_step([field,cursor,end,cursor,0,1,0,1,0]).1;
+        assert_eq!((action, next), (0, end));
     }
 }
 
@@ -4522,7 +4523,7 @@ fn rust_lists_keep_order_and_separate_only_retained_items() {
                 assert_eq!(f.list_text(12, native, &f.requires), wanted(if native { Append(17) } else { Plain }));
                 let mut next = || column::list_next(10, &bounds, &[], size, &mut cursor, native);
                 for (n, index) in (0..size).filter(|i| !native || mask & (1<<i) != 0).enumerate() {
-                    let ListRow::Item(i, sep, x, y) = next() else { panic!("missing item") };
+                    let ListRow::Item(i, sep, x, y, _) = next() else { panic!("missing item") };
                     assert_eq!((i, sep, (x,y)), (index, n != 0, bounds[index]));
                 }
                 assert!(matches!((next(), native && mask == 0),
@@ -13316,10 +13317,12 @@ fn expression_layout_reports_the_first_error_and_rejects_empty_storage() {
         assert_eq!(type_request(literal,literal,empty,true,[1,1])[0], if bits <= 64 { 2 } else { 3 });
     }
     let byte = Type { bits: 8, ..literal };
-    assert_eq!(type_request(literal,literal,byte,true,[0,0])[0], 6);
-    assert_eq!(type_request(literal,literal,byte,true,[1,0])[0], 7);
+    let left = type_request(literal,literal,byte,true,[0,0]);
+    let right = type_request(literal,literal,byte,true,[1,0]);
+    assert_eq!((left[0],left[3]), (6,0));
+    assert_eq!((right[0],right[3]), (7,1));
     assert_eq!(type_request(literal,literal,byte,true,[1,2])[0], 1);
-    assert_eq!(type_request(literal,literal,byte,false,[1,2]), [4,2,1]);
+    assert_eq!(type_request(literal,literal,byte,false,[1,2]), [4,2,1,0]);
     assert_eq!(type_request(literal,literal,literal,true,[2,2])[0], 0);
     for (expr, error) in [
         ("a+r", "incompatible bit widths"),

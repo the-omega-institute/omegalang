@@ -453,10 +453,12 @@ pub fn omega_binding(x: [u64; 6]) -> (bool, [u64; 1]) {
                 let t56 = if (x[10] as int) <= (2u64 as int) { t55 as int } else { t54 as int };
                 let t57 = if (0u64 as int) <= (x[1] as int) { 0u64 as int } else { t56 as int };
                 let t58 = if (x[1] as int) <= (0u64 as int) { t57 as int } else { t56 as int };
-                r.1[0] == t58 && r.1[1] == t15 && r.1[2] == t32
+                let t59 = if (7u64 as int) <= (t58 as int) { 1u64 as int } else { 0u64 as int };
+                let t60 = if (t58 as int) <= (7u64 as int) { t59 as int } else { 0u64 as int };
+                r.1[0] == t58 && r.1[1] == t15 && r.1[2] == t32 && r.1[3] == t60
             },
 ))]
-pub fn omega_admission(x: [u64; 12]) -> (bool, [u64; 3]) {
+pub fn omega_admission(x: [u64; 12]) -> (bool, [u64; 4]) {
     assert!(x[0] <= 1u64 && x[1] <= 4096u64 && x[2] <= 1u64 && x[5] <= 1u64 && x[8] <= 1u64 && x[9] <= 64u64 && x[10] <= 2u64 && x[11] <= 2u64);
     let t0 = if x[1] <= 64u64 { 0u64 } else { 1u64 };
     let t1 = if x[2] <= 0u64 { x[4] } else { 0u64 };
@@ -517,11 +519,13 @@ pub fn omega_admission(x: [u64; 12]) -> (bool, [u64; 3]) {
     let t56 = if x[10] <= 2u64 { t55 } else { t54 };
     let t57 = 0u64;
     let t58 = if x[1] <= 0u64 { t57 } else { t56 };
+    let t59 = if 7u64 <= t58 { 1u64 } else { 0u64 };
+    let t60 = if t58 <= 7u64 { t59 } else { 0u64 };
     assert!(x[2] <= 1u64);
     assert!(x[5] <= 1u64);
     assert!(x[8] <= 1u64);
     assert!(t0 <= 1u64);
-    (true, [t58, t15, t32])
+    (true, [t58, t15, t32, t60])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

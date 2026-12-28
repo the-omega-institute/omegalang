@@ -127,8 +127,10 @@ operations and all intermediate bounds remain in the verification.
 Arithmetic, comparisons, both pairs of `select` operands and typed
 bindings use the same [binding rule](bootstrap/expr.omega).
 Omega uses the word count from [the layout rule](bootstrap/layout.omega)
-and requests literal reads for a single value or a pair. It reports width
-conflicts first, oversized literals second and mismatched shapes third. A register constructor keeps the
+and requests literal reads for a single value or a pair. The request
+identifies the operand, and each literal reply rejects, finishes or
+names the next lane. It reports width conflicts first, oversized
+literals second and mismatched shapes third. A register constructor keeps the
 largest unsized constant until its lane width is known.
 
 For a return of type `Nat[8]`, `255` fits and `256` fails with
@@ -2531,7 +2533,7 @@ Rust passes the signature widths, countdown values, predicate length and node co
 
 `function_fields` uses one list path for contracts and executable checks. `list_fields` chooses whether to write a list alone, wrap it with the predicate prefix or attach a fallback to a failed guard. Rust takes each length and its operands from the same slice of the current definition. Verus checks the resulting bytes and the omission of empty conditions against that definition. For example, `transfer([1,2], [1,3], [5,6])` returns `(false, [1,2])` because the second balance is short. Replacing `6` with `101` exceeds the input limit of 100, so the assertion rejects the request before the guard runs.
 
-`list_item` binds each comparison to two operands, each result equality to its lane number and operand, and each array entry to one operand. It skips the separator for the first retained item, even after omitted comparisons. `list_fields` supplies the punctuation as two byte ranges and tells Rust whether to write a second field. For example, in ` && r.1[10] == t2` the first eight bytes end at the opening bracket. Rust writes `10`, copies the next five punctuation bytes `] == `, then writes `t2`. On the first item the first range starts at byte 4. For array elements the second range is empty and only one operand is written. Verus checks the complete sequence of bytes, including brackets, each retained entry and every gap in the input. The writer computes a predicate prefix once when the plan requests it and includes it in the verified wrapper.
+`list_step` returns the retained item's field keys together with its next cursor. A comparison gets two operands, a result equality gets its lane number and operand, and an array entry gets one operand. The same step supplies the separator offset, so the first retained item skips the separator even after omitted comparisons. `list_fields` supplies the punctuation and the wrapping action. For example, in ` && r.1[10] == t2` the first eight bytes end at the opening bracket. Rust writes `10`, copies the next five punctuation bytes `] == `, then writes `t2`. On the first item the first range starts at byte 4. For array elements the second range is empty and only one operand is written. Verus checks the complete sequence of bytes, including brackets, each retained entry and every gap in the input. The writer computes a predicate prefix once when the plan requests it and includes it in the verified wrapper.
 
 Input preconditions and local checks share the comparison list (field 10) and the `assert!(@)` template (row 17). The fifth output of `function_fields` enables native comparison filtering for input assertions (13), guards (17) and local checks (19). For example, the executable can omit `0u64 <= x[0]`. The Verus contract retains the comparison. A failed guard returns the fallback before any local check runs. Action 19 selects each width or call check in order. Adding two pairs of 8-bit values still checks `t0 <= 255u64` and then `t1 <= 255u64` in separate assertions.
 
