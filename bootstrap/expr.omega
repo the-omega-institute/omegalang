@@ -100,7 +100,7 @@ fn binding(bits:U64,width:U64,reg:U64,target:U64,slots:U64,count:U64) -> U64
 // absent (0), valid (1), or invalid (2). Requests 6 and 7 read the left
 // or right literal. Width conflicts precede reads, and shape errors come
 // after reads. A single value uses only the left operand.
-fn admission(pair:U64,width:U64,left:Reg[3],right:Reg[3],target:Reg[2],reply:Reg[2]) -> Reg[3]
+fn admission(pair:U64,width:U64,left:Reg[3],right:Reg[3],target:Reg[2],reply:Reg[2]) -> Reg[4]
     witness(pair=1,width=65,left=[0,65,2],right=[0,0,1],target=[0,2],reply=[0,0])
     requires pair<=1 && width<=4096 && left[0]<=1 && right[0]<=1 && target[0]<=1 &&
         target[1]<=64 && reply[0]<=2 && reply[1]<=2
@@ -109,7 +109,8 @@ fn admission(pair:U64,width:U64,left:Reg[3],right:Reg[3],target:Reg[2],reply:Reg
         result[0]==select(width==0,0,select(reply[0]==2,1,
         select(select(pair==1,reply[1],0)==2,1,select(select(left[1]==0,reply[0],1)==0,6,
         select(select(pair==1,select(right[1]==0,reply[1],1),1)==0,7,
-        select(width<=64,2,3)+select(target[1]==0,0,select(result[1]==0,0,select(result[2]==0,0,2))))))))
+        select(width<=64,2,3)+select(target[1]==0,0,select(result[1]==0,0,select(result[2]==0,0,2)))))))) &&
+        result[3]==select(result[0]==7,1,0)
 {
     let a=binding(left[1],width,left[0],target[0],left[2],target[1]);
     let b=select(pair==0,1,binding(right[1],width,right[0],target[0],right[2],target[1]));
@@ -118,7 +119,8 @@ fn admission(pair:U64,width:U64,left:Reg[3],right:Reg[3],target:Reg[2],reply:Reg
     let pending=select(right_reply==0,7,shape);
     let read=select(select(left[1]==0,reply[0],1)==0,6,pending);
     let check=select(reply[0]==2,1,select(select(pair==1,reply[1],0)==2,1,read));
-    return [select(width==0,0,check),a,b];
+    let action=select(width==0,0,check);
+    return [action,a,b,select(action==7,1,0)];
 }
 
 // 3 is plain subtraction, 4 and 5 are the low word and the borrow.

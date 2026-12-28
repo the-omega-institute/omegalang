@@ -8204,25 +8204,24 @@ pub fn expression_type(left: Type, right: Type, fallback: u16) -> Type {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires bits <= 4096,
-    ensures r == (prior && (source != 0 || bits == 0 ||
+    ensures r == (source != 0 || bits == 0 ||
         forall|j: int| 0 <= j < lanes@.len() ==> match #[trigger] lanes@[j] {
             Atom::Const(n) => n <= word_cap(if bits > 64 { 64u16 } else { bits }),
             _ => false,
-        })),
+        }),
 ))]
-fn literals_fit(prior: bool, source: u16, bits: u16, lanes: &[Atom]) -> bool {
+fn literals_fit(source: u16, bits: u16, lanes: &[Atom]) -> bool {
     let [width, count] = generated_operand::omega_literal_scan([
-        prior as u64, source as u64, bits as u64, lanes.len() as u64,
+        1, source as u64, bits as u64, lanes.len() as u64,
     ]).1;
     let count = count as usize;
-    if count == 0 { return prior; }
+    if count == 0 { return true; }
     let cap = limit(width as u16);
     let mut i = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= count, count <= lanes.len(),
-            verus_proof_expr!(count == if prior && source == 0 && bits > 0 { lanes.len() } else { 0usize }),
+            i < count, count == lanes.len(), source == 0, bits > 0,
             verus_proof_expr!(cap == word_cap(if bits > 64 { 64u16 } else { bits })),
             verus_proof_expr!(forall|j: int| 0 <= j < i ==> match #[trigger] lanes@[j] {
                 Atom::Const(n) => n <= cap, _ => false,
@@ -8230,11 +8229,12 @@ fn literals_fit(prior: bool, source: u16, bits: u16, lanes: &[Atom]) -> bool {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(count - i);
-        let Some((slot,_,_,next)) = node_step(0,i,count,0) else { return prior; };
-        let (origin, value) = key(lanes[slot]);
-        let [advance] = generated_layout::omega_literal_next([origin, value, cap, next as u64]).1;
-        if advance == 0 { return false; }
-        i = advance as usize;
+        let (origin, value) = key(lanes[i]);
+        let [action,next] =
+            generated_layout::omega_literal_step([count as u64,i as u64,cap,origin,value]).1;
+        if action == 0 { return false; }
+        if action == 1 { return true; }
+        i = next as usize;
     }
 }
 
@@ -8294,8 +8294,9 @@ verus! {
             &&& r[1] == if left.bits == 0 && !left.reg { 2int } else { 1 }
             &&& r[2] == if paired && right.bits == 0 && !right.reg { 2int } else { 1 }
         },
+        r[3] == if r[0] == 7 { 1int } else { 0 },
 ))]
-pub(crate) fn type_request(left: Type, right: Type, target: Type, paired: bool, reply: [u64;2]) -> [u64;3] {
+pub(crate) fn type_request(left: Type, right: Type, target: Type, paired: bool, reply: [u64;2]) -> [u64;4] {
     generated_expr::omega_admission([
         paired as u64, target.bits as u64,
         left.reg as u64, left.bits as u64, left.slots as u64,
@@ -8331,15 +8332,15 @@ fn admit_type(left: &Value, right: Option<&Value>, target: Type) -> Result<(u64,
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((verus_proof_expr!((reply[0] == 0) as int + (reply[1] == 0) as int),));
-        let [action,left_plan,right_plan] = type_request(a,b,target,paired,reply);
-        let i = match action {
+        let [action,left_plan,right_plan,source] = type_request(a,b,target,paired,reply);
+        match action {
             0..=3 => return Err(action),
             4 | 5 => return Ok((left_plan,right_plan)),
-            6 => 0,
-            _ => 1,
-        };
+            _ => (),
+        }
+        let i = source as usize;
         let value = values[i];
-        let fits = literals_fit(true,value.bits,target.bits,&value.lanes);
+        let fits = literals_fit(value.bits,target.bits,&value.lanes);
         reply[i] = if fits { 1 } else { 2 };
     }
 }
@@ -11234,7 +11235,7 @@ impl Table<'_> {
                 }
                 2 => {
                     let Self::Register(lanes, source) = self else { unreachable!() };
-                    if !literals_fit(true, source, bits, lanes) { return Err(TableError::Literal); }
+                    if !literals_fit(source, bits, lanes) { return Err(TableError::Literal); }
                 }
                 _ => word = self.at(count),
             }

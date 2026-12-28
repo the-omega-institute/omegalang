@@ -127,8 +127,10 @@ operations and all intermediate bounds remain in the verification.
 Arithmetic, comparisons, both pairs of `select` operands and typed
 bindings use the same [binding rule](bootstrap/expr.omega).
 Omega uses the word count from [the layout rule](bootstrap/layout.omega)
-and requests literal reads for a single value or a pair. It reports width
-conflicts first, oversized literals second and mismatched shapes third. A register constructor keeps the
+and requests literal reads for a single value or a pair. The request
+identifies the operand, and each literal reply rejects, finishes or
+names the next lane. It reports width conflicts first, oversized
+literals second and mismatched shapes third. A register constructor keeps the
 largest unsized constant until its lane width is known.
 
 For a return of type `Nat[8]`, `255` fits and `256` fails with

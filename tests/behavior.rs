@@ -13316,10 +13316,12 @@ fn expression_layout_reports_the_first_error_and_rejects_empty_storage() {
         assert_eq!(type_request(literal,literal,empty,true,[1,1])[0], if bits <= 64 { 2 } else { 3 });
     }
     let byte = Type { bits: 8, ..literal };
-    assert_eq!(type_request(literal,literal,byte,true,[0,0])[0], 6);
-    assert_eq!(type_request(literal,literal,byte,true,[1,0])[0], 7);
+    let left = type_request(literal,literal,byte,true,[0,0]);
+    let right = type_request(literal,literal,byte,true,[1,0]);
+    assert_eq!((left[0],left[3]), (6,0));
+    assert_eq!((right[0],right[3]), (7,1));
     assert_eq!(type_request(literal,literal,byte,true,[1,2])[0], 1);
-    assert_eq!(type_request(literal,literal,byte,false,[1,2]), [4,2,1]);
+    assert_eq!(type_request(literal,literal,byte,false,[1,2]), [4,2,1,0]);
     assert_eq!(type_request(literal,literal,literal,true,[2,2])[0], 0);
     for (expr, error) in [
         ("a+r", "incompatible bit widths"),

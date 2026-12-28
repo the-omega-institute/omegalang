@@ -264,12 +264,15 @@ fn lane_width(reg:U64,bits:U64,words:U64,pos:U64)->U64
 }
 
 // Only an in-range constant may advance the cursor. Zero rejects.
-fn literal_next(origin:U64,value:U64,cap:U64,next:U64) -> U64
-    witness(origin=1,value=255,cap=255,next=1)
-    requires origin<=2
-    ensures result==select(origin==1,select(value<=cap,next,0),0)
+// Reject an invalid literal (0), finish (1), or request the next lane (2).
+fn literal_step(count:U64,at:U64,cap:U64,origin:U64,value:U64) -> Reg[2]
+    witness(count=2,at=0,cap=255,origin=1,value=255)
+    requires at<=18446744073709551614 && origin<=2
+    ensures result==select(origin==1,select(value<=cap,
+        [select(at+1==count,1,2),at+1],[0,at]),[0,at])
 {
-    return select(origin==1,select(value<=cap,next,0),0);
+    return select(origin==1,select(value<=cap,
+        [select(at+1==count,1,2),at+1],[0,at]),[0,at]);
 }
 
 // Request the left token (3 at 0), or the shift amount (3 at 2)
