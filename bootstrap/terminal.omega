@@ -55,18 +55,22 @@ fn binding(present:U64,kind:U64,mark:U64,shadow:U64) -> U64
     return select(present==0,3,name);
 }
 
-// Empty slots never consume a token. A mismatch (0) or short stream
-// (2) keeps both the input and its absolute position.
-fn consume(pos:U64,left:U64,span:U64,want:U64,seen:U64) -> Reg[3]
-    witness(pos=7,left=5,span=5,want=1,seen=1)
-    requires pos<=4096 && left<=4096 && span<=4096
-    ensures result==[select(want<=0,1,select(span<=left,select(want==seen,1,0),2)),
-        select(want<=0,0,select(span<=left,select(want==seen,span,0),0)),
-        pos+result[1]]
+// A padded slot, a short span or an unchecked span needs no mark.
+// A remaining checked span requests its table (3) before testing the reply.
+// Rejecting or requesting a mark leaves the absolute position unchanged.
+fn consume(pos:U64,left:U64,span:U64,table:U64,want:U64,ready:U64,seen:U64) -> Reg[4]
+    witness(pos=7,left=5,span=5,table=1,want=9,ready=0,seen=0)
+    requires pos<=4096 && left<=4096 && span<=4096 && table<=2 && ready<=1
+    ensures result[0]==select(want==0,1,select(span<=left,select(table==0,1,
+        select(ready==0,3,select(seen==want,1,0))),2))
+        && result[1]==select(want==0,0,select(result[0]==1,span,0))
+        && result[2]==pos+result[1]
+        && result[3]==select(result[0]==3,table,0)
 {
-    let event=select(want<=0,1,select(span<=left,select(want==seen,1,0),2));
-    let step=select(want<=0,0,select(span<=left,select(want==seen,span,0),0));
-    return [event,step,pos+step];
+    let match_mark=select(ready==0,3,select(seen==want,1,0));
+    let event=select(want==0,1,select(span<=left,select(table==0,1,match_mark),2));
+    let step=select(want==0,0,select(event==1,span,0));
+    return [event,step,pos+step,select(event==3,table,0)];
 }
 
 // Signature diagnostics and the reserved result binding.
