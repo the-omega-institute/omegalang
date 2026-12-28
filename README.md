@@ -125,15 +125,15 @@ operations and all intermediate bounds remain in the verification.
 Arithmetic, comparisons, both pairs of `select` operands and typed
 bindings use the same [binding rule](bootstrap/expr.omega).
 Omega uses the word count from [the layout rule](bootstrap/layout.omega)
-to plan both sources in one call. It reports width conflicts first, oversized literals
-second and mismatched shapes third. A register constructor keeps the
+and requests literal reads for a single value or a pair. It reports width
+conflicts first, oversized literals second and mismatched shapes third. A register constructor keeps the
 largest unsized constant until its lane width is known.
 
 For a return of type `Nat[8]`, `255` fits and `256` fails with
 `TYPE_ERROR: return shape`. [Omega](bootstrap/operand.omega) selects the
 low word width and how many lanes to check. A typed value, a width
 conflict or a failed left operand skips the scan. Only an in-range
-constant can [advance](bootstrap/expr.omega) the [shared cursor](bootstrap/ssa.omega).
+constant can [advance](bootstrap/layout.omega) the [shared cursor](bootstrap/ssa.omega).
 The same cursor visits the missing high words for zero extension.
 
 Adding `[1,0]` to `[18446744073709551615,0]` gives `[0,1]` for
@@ -1107,11 +1107,10 @@ In a precondition, `x == missing` fails at `==`. In an ordinary or
 successful postcondition, `result < missing` reports the unknown name
 before the unsupported comparison.
 
-The [pair rule](bootstrap/layout.omega) reports a width conflict before
-requesting literals. It asks for each unsized operand in source order
-and stops at the first out-of-range value. After both operands pass,
-the same rule requests storage resolution, then commits the pair or
-returns the storage error. The
+The [type admission rule](bootstrap/expr.omega) checks the agreed width
+before requesting a literal read. It asks for each active unsized operand
+in source order and stops at the first out-of-range value. After the reads,
+it returns a storage plan for each operand or reports a shape error. The
 [return rule](bootstrap/body.omega) rejects computations in the detached
 fallback before asking for the declared shape. Once a fallback value
 has that shape, it checks each resulting word's source. Words added to

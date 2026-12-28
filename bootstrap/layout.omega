@@ -257,18 +257,13 @@ fn lane_width(reg:U64,bits:U64,words:U64,pos:U64)->U64
     return select(reg==1,bits,select(pos+1==words,last_word(bits),64));
 }
 
-// Request left and right literal reads (5, 6), then shape resolution (7).
-// A terminal reply commits (8) or reports
-// the original width, literal or shape error (0 through 3).
-fn pair_stage(width:U64,a:U64,b:U64,p:U64,r:U64)->U64
-    witness(width=8,a=0,b=0,p=0,r=0)
-    requires p<=7 && r<=5
-    ensures result==select(p==0,select(width==0,0,select(a==0,5,select(b==0,6,7))),
-        select(p==7,select(r<=3,r,8),select(r==0,1,select(p==5,select(b==0,6,7),7))))
+// Only an in-range constant may advance the cursor. Zero rejects.
+fn literal_next(origin:U64,value:U64,cap:U64,next:U64) -> U64
+    witness(origin=1,value=255,cap=255,next=1)
+    requires origin<=2
+    ensures result==select(origin==1,select(value<=cap,next,0),0)
 {
-    let right=select(b==0,6,7);
-    let scan=select(r==0,1,select(p==5,right,7));
-    return select(p==0,select(width==0,0,select(a==0,5,right)),select(p==7,select(r<=3,r,8),scan));
+    return select(origin==1,select(value<=cap,next,0),0);
 }
 
 // Request the left token (3 at 0), or the shift amount (3 at 2)
