@@ -4325,6 +4325,31 @@ pub enum TermError { Digit, Terminal }
 // Both suffixes belong to the same digit and close together.
 pub type TermFrame = ([u8; 7], [u8; 14], usize, usize);
 
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires frame.2 <= 7, frame.3 <= 14,
+    ensures final(expected)@ == old(expected)@ +
+            (if closing { frame.0@.skip(frame.2 as int) } else { frame.0@.take(frame.2 as int) }),
+        final(actual)@ == old(actual)@ +
+            (if closing { frame.1@.skip(frame.3 as int) } else { frame.1@.take(frame.3 as int) }),
+))]
+fn write_term_frame(frame: TermFrame, closing: bool, expected: &mut Vec<u8>, actual: &mut Vec<u8>) {
+    let (bits, cell, cut, split) = frame;
+    let [first, end, start, last] = generated_proof_bits::omega_bit_slices([
+        closing as u64, cut as u64, split as u64,
+    ]).1;
+    let number = &bits[first as usize..end as usize];
+    let term = &cell[start as usize..last as usize];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(number@,
+            if closing { bits@.skip(cut as int) } else { bits@.take(cut as int) }));
+        assert(ext_equal(term@,
+            if closing { cell@.skip(split as int) } else { cell@.take(split as int) }));
+    }
+    expected.extend_from_slice(number);
+    actual.extend_from_slice(term);
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     #[verifier::opaque]
@@ -4376,15 +4401,14 @@ fn close_terms(stack: &[TermFrame; 64], depth: usize, expected: &mut Vec<u8>, ac
         proof! { reveal(endings); }
         if more == 0 { return; }
         let i = index as usize;
-        let (bits, cell, cut, split) = stack[i];
+        let frame = stack[i];
         #[cfg(verus_keep_ghost)]
         proof! {
             let s = stack@.take(d as int);
             assert(s.last() == stack@[i as int]);
             assert(ext_equal(s.drop_last(),stack@.take(i as int)));
         }
-        expected.extend_from_slice(&bits[cut..]);
-        actual.extend_from_slice(&cell[split..]);
+        write_term_frame(frame, true, expected, actual);
         d = i;
     }
 }
@@ -4435,17 +4459,16 @@ pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: [u64;2],
                 return Ok(tag);
             }
             BitStep::More { frame, digit: _digit, child } => {
-                let (bits,cell,cut,split) = frame;
                 #[cfg(verus_keep_ghost)]
                 let prior: Ghost<Seq<TermFrame>> = verus_exec_expr!(Ghost(stack@.take(d as int)));
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     descend(a,d as u64);
                     descend(b,d as u64);
-                    frame_text(op,a as int,b as int,c as int,child.2 as int,_digit as int,bits,cell,split as int);
+                    frame_text(op,a as int,b as int,c as int,child.2 as int,_digit as int,
+                        frame.0,frame.1,frame.3 as int);
                 }
-                expected.extend_from_slice(&bits[..cut]);
-                actual.extend_from_slice(&cell[..split]);
+                write_term_frame(frame, false, expected, actual);
                 stack[d] = frame;
                 d += 1;
                 state = child;

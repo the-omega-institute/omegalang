@@ -753,3 +753,27 @@ pub fn omega_bit_resume(x: [u64; 1]) -> (bool, [u64; 2]) {
     (true, [t1, t3])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[1] <= 7u64 && x[2] <= 14u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[0] as int) <= (0u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (1u64 as int) <= (t1 as int) { 0u64 as int } else { x[1] as int };
+                let t3 = if (1u64 as int) <= (t1 as int) { x[1] as int } else { 7u64 as int };
+                let t4 = if (1u64 as int) <= (t1 as int) { 0u64 as int } else { x[2] as int };
+                let t5 = if (1u64 as int) <= (t1 as int) { x[2] as int } else { 14u64 as int };
+                r.1[0] == t2 && r.1[1] == t3 && r.1[2] == t4 && r.1[3] == t5
+            },
+))]
+pub fn omega_bit_slices(x: [u64; 3]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 1u64 && x[1] <= 7u64 && x[2] <= 14u64);
+    let t0 = 1u64;
+    let t1 = if x[0] <= 0u64 { t0 } else { 0u64 };
+    let t2 = if 1u64 <= t1 { 0u64 } else { x[1] };
+    let t3 = if 1u64 <= t1 { x[1] } else { 7u64 };
+    let t4 = if 1u64 <= t1 { 0u64 } else { x[2] };
+    let t5 = if 1u64 <= t1 { x[2] } else { 14u64 };
+    (true, [t2, t3, t4, t5])
+}
+

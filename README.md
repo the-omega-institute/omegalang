@@ -2190,8 +2190,10 @@ in order and returns the MM1 operation tag. `bit_check` passes both halved
 operands, the new carry or borrow and the signed quotient to the next
 column together. For example, the second column of 5−6 borrows from the
 third. Rust stores up to 64 pairs of frames. At the terminal, `bit_resume`
-selects each pair to close, starting with the innermost. Verus checks that
-the pending suffixes complete both expressions. [Rust](src/proof.rs) supplies
+selects each pair to close, starting with the innermost. `bit_slices`
+selects both prefix ranges while descending and both suffix ranges while
+closing. Rust copies the selected bytes. Verus checks both ranges and
+that the pending suffixes complete both expressions. [Rust](src/proof.rs) supplies
 the operands, checks UTF-8 and discards both private
 buffers on error. This proof covers one conversion given those inputs.
 

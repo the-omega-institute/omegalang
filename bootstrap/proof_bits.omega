@@ -107,3 +107,15 @@ fn bit_resume(depth:U64) -> Reg[2]
 {
     return [select(depth==0,0,1),select(depth<=1,1,depth)-1];
 }
+
+// The same frame split is used when descending and when closing.  A live
+// child keeps the prefix, while the return path keeps the suffix.  Returning
+// both pairs prevents the host writer from deciding the split independently
+// for the two output expressions.
+fn bit_slices(closing:U64,cut:U64,split:U64) -> Reg[4]
+    witness(closing=1,cut=5,split=12)
+    requires closing<=1 && cut<=7 && split<=14
+    ensures result==select(closing==0,[0,cut,0,split],[cut,7,split,14])
+{
+    return select(closing==0,[0,cut,0,split],[cut,7,split,14]);
+}
