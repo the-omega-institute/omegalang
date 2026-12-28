@@ -7,6 +7,8 @@ use vstd::string::StringSliceAdditionalSpecFns;
 mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
+#[path = "generated_proof_bits.rs"]
+pub mod generated_proof_bits;
 use super::ir::*;
 use super::delivery::{countdown_row,generated_delivery,proof_result,proof_row_plan,replay_cursor};
 #[path = "generated_interval.rs"]
@@ -20,7 +22,6 @@ mod generated_lrat;
 pub(crate) mod generated_rewrite;
 #[path = "generated_scout.rs"]
 pub mod generated_scout;
-use self::generated::omega_reduce;
 
 /// Concrete conversions, in their serialization order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -776,7 +777,7 @@ fn row_output(slot: u64, c: Cell) -> ProofOutput {
     let [x,hx,y,hy,z,hz,negative,carry,name,start,end,
          file_a,form_a,budget_a,from_a,to_a,
          file_b,form_b,budget_b,from_b,to_b] = generated_program::omega_proof_read(words).1;
-    let value = generated_emit::omega_proof_value([z,hz,negative]).1;
+    let value = generated_proof_bits::omega_proof_value([z,hz,negative]).1;
     #[cfg(verus_keep_ghost)]
     proof! {
         let signed = signed_words(value);
@@ -4094,20 +4095,7 @@ pub enum BitStep {
 ))]
 pub fn bit_step(op: Op, x: u64, y: u64, c: u64, value: [u64;2]) -> Result<BitStep, TermError> {
     let sub = match op { Op::Sub => 1u64, Op::Add => 0 };
-    let [end, tag, left, right, incoming, sum, threshold] =
-        generated::omega_bit_route([sub, x, y, x % 2, y % 2, c]).1;
-    let (high, [digit]) = omega_reduce([sum, threshold]);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(x == 2 * (x / 2) + x % 2 && y == 2 * (y / 2) + y % 2);
-        if op == Op::Sub {
-            assert(!high == (x % 2 < y % 2 + c));
-            assert(x % 2 - y % 2 - c == digit - (if high { 0int } else { 2int }));
-        } else {
-            assert(high == (x % 2 + y % 2 + c >= 2));
-            assert(x % 2 + y % 2 + c == digit + (if high { 2int } else { 0int }));
-        }
-    }
+    let (xl,yl) = (x % 2,y % 2);
     let [lo,hi] = value;
     let lo_half = lo >> 1;
     let hi_half = hi >> 1;
@@ -4130,13 +4118,21 @@ pub fn bit_step(op: Op, x: u64, y: u64, c: u64, value: [u64;2]) -> Result<BitSte
             requires half == n >> 1, n == ((hi as i128) << 64) | lo as i128, seen == lo & 1;
     }
     let [action, tag, a, b, next, qlo, qhi, u0,u1,u2,u3,u4,u5,u6,
-         v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13, cut, split] =
-        generated_emit::omega_bit_check([
-            end, sub, high as u64, digit, seen, cross, lo, hi, x / 2, y / 2, lo_half, hi_half,
-            tag, left, right, incoming,
+         v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13, cut, split, digit] =
+        generated_proof_bits::omega_bit_check([
+            sub, xl, yl, c, seen, cross, lo, hi, x / 2, y / 2, lo_half, hi_half,
         ]).1;
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert(x == 2 * (x / 2) + xl && y == 2 * (y / 2) + yl);
+        assert((x == 0 && y == 0) == (x / 2 == 0 && y / 2 == 0 && xl + yl == 0));
+        let sum = if op == Op::Sub { xl + (1-yl) + (1-c) } else { xl+yl+c };
+        if action <= 1 {
+            assert(digit == sum % 2);
+            assert((next == 1) == (if op == Op::Sub { xl < yl+c } else { xl+yl+c >= 2 }));
+            let low = conversion(op,xl as int,yl as int,c as int);
+            assert(low == digit + (if op == Op::Sub { -2 * next } else { 2 * next }));
+        }
         if action == 1 {
             let n = signed_words(value);
             let q = signed_words([qlo,qhi]);
@@ -4310,7 +4306,7 @@ fn close_terms(stack: &[TermFrame; 64], depth: usize, expected: &mut Vec<u8>, ac
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((d,));
-        let [more, index] = generated_emit::omega_bit_resume([d as u64]).1;
+        let [more, index] = generated_proof_bits::omega_bit_resume([d as u64]).1;
         #[cfg(verus_keep_ghost)]
         proof! { reveal(endings); }
         if more == 0 { return; }

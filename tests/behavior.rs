@@ -3857,7 +3857,7 @@ fn proof_words(value: i128) -> [u64;2] {
 
 #[test]
 fn proof_value_preserves_the_magnitude_or_negates_both_words() {
-    let functions = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    let functions = front::parse(include_str!("../bootstrap/proof_bits.omega")).unwrap();
     let function = functions.iter().find(|f| f.name == "proof_value").unwrap();
     let circuit = finite::encode(function).unwrap();
     omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
@@ -3869,7 +3869,7 @@ fn proof_value_preserves_the_magnitude_or_negates_both_words() {
                 let value = if sign == 0 { magnitude } else { magnitude.wrapping_neg() };
                 let expected = proof_words(value as i128);
                 let inputs = [low,high,sign];
-                assert_eq!(column::generated_emit::omega_proof_value(inputs), (true,expected));
+                assert_eq!(column::generated_proof_bits::omega_proof_value(inputs), (true,expected));
                 assert_eq!(circuit.observe(&inputs).unwrap(), (true,expected.to_vec()));
             }
         }

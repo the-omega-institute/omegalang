@@ -1294,6 +1294,35 @@
       }
     },
     {
+      "path": "src/generated_proof_bits.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "src/column.rs",
+            "operation": "verify.columns"
+          }
+        ]
+      }
+    },
+    {
       "path": "src/generated_scout.rs",
       "owner": "compiler",
       "surface": "product",
@@ -1865,6 +1894,18 @@
     },
     {
       "path": "bootstrap/emit.omega",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "bootstrap/proof_bits.omega",
       "owner": "compiler",
       "surface": "product",
       "cost": "unmeasured",

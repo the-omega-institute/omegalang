@@ -2140,11 +2140,10 @@ The registered strict Verus root [src/limits.rs](src/limits.rs) covers the arith
 
 ## Bootstrap
 
-[Column arithmetic](bootstrap/column.omega) drives the concrete proof from the low bit up. `bit_route` chooses whether to stop, supplies the MM1 operation tag and names each MM0 cell with the original bits. For subtraction it complements the second input and incoming borrow before calling `total` and `reduce`. A sum of at least two then means no borrow. `bit_check` chooses the outgoing bit, the live branch and whether to descend or stop. When both inputs run out, [the terminal layout](bootstrap/emit.omega) gives `n0` for zero, `( b1 n0 )` for a carry or `deficit` for a borrow. For example, `0 - 1` produces `( s010 dead deficit )`. The borrow is valid. The conversion for `0 + 0` ends immediately.
+[The proof bit module](bootstrap/proof_bits.omega) drives the concrete proof from the low bit up. A single `bit_check` call names the MM0 cell using the original bits, computes the digit and outgoing carry or borrow, and returns the two frames or a terminal. For subtraction the second input and incoming borrow are complemented. A sum of at least two then means no borrow. When both inputs run out, the terminal layout gives `n0` for zero, `( b1 n0 )` for a carry or `deficit` for a borrow. For example, `0 - 1` produces `( s010 dead deficit )`. The conversion for `0 + 0` ends immediately.
 
-The compiler emits [the Rust module](src/generated.rs) and its contracts from the same SSA nodes. [Verus](src/backend.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations.
+The compiler emits [the Rust module](src/generated_proof_bits.rs) and its contracts from the same SSA nodes. [Verus](src/backend.rs) independently checks the name, branch and signed arithmetic at each step, including the terminal value. Tests cover all 16 bit combinations.
 
-[bit_check](bootstrap/emit.omega) returns the action and bytes together.
 For a live bit, `bit_frame` supplies seven bytes for the expected digit and fourteen for
 the cell. It sets the insertion points to 5 in the first array and 7 or 12
 in the second, before or after `dead`. At the end, `bit_tail` supplies the

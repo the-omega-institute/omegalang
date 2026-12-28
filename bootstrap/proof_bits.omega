@@ -1,0 +1,109 @@
+module compiler::proof_bits;
+
+// Convert the proof row's unsigned magnitude to two's-complement words.
+// Negating a zero low word carries the increment into the high word.
+fn proof_value(m:Reg[2],negative:U64) -> Reg[2]
+    witness(m=[0,1],negative=1)
+    requires negative<=1
+    ensures result==select(negative==0,m,[
+        select(m[0]==0,0,18446744073709551615-(select(m[0]==0,1,m[0])-1)),
+        select(m[0]==0,select(m[1]==0,0,18446744073709551615-(select(m[1]==0,1,m[1])-1)),
+            18446744073709551615-m[1])])
+{
+    let lo_prev=select(m[0]==0,1,m[0])-1;
+    let hi_prev=select(m[1]==0,1,m[1])-1;
+    let lo=select(m[0]==0,0,18446744073709551615-lo_prev);
+    let hi=select(m[0]==0,select(m[1]==0,0,18446744073709551615-hi_prev),18446744073709551615-m[1]);
+    return select(negative==0,m,[lo,hi]);
+}
+
+// The host supplies unsigned halves and low bits. Shift the sign and
+// the bit crossing between the two words in the same step as the frame.
+fn bit_frame(name:Reg[4],digit:U64,seen:Reg[2],next:U64,upper:Reg[4],high:U64) -> Reg[31]
+    witness(name=[97,49,49,48],digit=0,seen=[0,1],next=1,upper=[1,2,4,0],high=18446744073709551615)
+    requires digit<=1 && seen[0]<=1 && seen[1]<=1 && next<=1
+        && upper[2]<=9223372036854775807 && upper[3]<=9223372036854775807
+    ensures result==[select(digit==seen[0],1,0),name[0],upper[0],upper[1],next,
+        upper[2]+select(seen[1]==1,9223372036854775808,0),
+        upper[3]+select(9223372036854775808<=high,9223372036854775808,0),
+        40,32,98,48+digit,32,32,41,40,32,name[0],name[1],name[2],name[3],32,
+        select(next==0,32,100),select(next==0,100,101),select(next==0,101,97),
+        select(next==0,97,100),select(next==0,100,32),32,41,5,select(next==0,7,12),digit]
+{
+    let lo=upper[2]+select(seen[1]==1,9223372036854775808,0);
+    let hi=upper[3]+select(9223372036854775808<=high,9223372036854775808,0);
+    return [select(digit==seen[0],1,0),name[0],upper[0],upper[1],next,lo,hi,
+        40,32,98,48+digit,32,32,41,40,32,name[0],name[1],name[2],name[3],32,
+        select(next==0,32,100),select(next==0,100,101),select(next==0,101,97),
+        select(next==0,97,100),select(next==0,100,32),32,41,5,select(next==0,7,12),digit];
+}
+
+// Each terminal has a unique two-word signed value. On action 2
+// both strings end with the first length bytes of the second field.
+fn bit_tail(end:U64,tag:U64,m:Reg[2]) -> Reg[31]
+    witness(end=3,tag=115,m=[18446744073709551615,18446744073709551615])
+    requires end<=5
+    ensures result==[select(end<=2,3,select(end==select(m[1]<=0,select(m[0]<=0,4,select(m[0]==1,5,0)),
+        select(m[1]==18446744073709551615,select(m[0]==m[1],3,0),0)),2,3)),
+        tag,0,0,0,0,0,0,0,0,0,0,0,0,
+        select(end==3,100,select(end==4,110,40)),select(end==3,101,select(end==4,48,32)),
+        select(end==3,102,select(end==4,0,98)),select(end==3,105,select(end==4,0,49)),
+        select(end==3,99,select(end==4,0,32)),select(end==3,105,select(end==4,0,110)),
+        select(end==3,116,select(end==4,0,48)),select(end==5,32,0),select(end==5,41,0),
+        0,0,0,0,0,0,select(end==3,7,select(end==4,2,9)),0]
+{
+    let neg=select(m[1]==18446744073709551615,select(m[0]==m[1],3,0),0);
+    let tail=select(m[1]<=0,select(m[0]<=0,4,select(m[0]==1,5,0)),neg);
+    return [select(end<=2,3,select(end==tail,2,3)),tag,0,0,0,0,0,0,0,0,0,0,0,0,
+        select(end==3,100,select(end==4,110,40)),select(end==3,101,select(end==4,48,32)),
+        select(end==3,102,select(end==4,0,98)),select(end==3,105,select(end==4,0,49)),
+        select(end==3,99,select(end==4,0,32)),select(end==3,105,select(end==4,0,110)),
+        select(end==3,116,select(end==4,0,48)),select(end==5,32,0),select(end==5,41,0),
+        0,0,0,0,0,0,select(end==3,7,select(end==4,2,9)),0];
+}
+
+// Complement the second input and incoming borrow for subtraction.
+fn bit_sum(sub:U64,bits:Reg[3]) -> U64
+    witness(sub=1,bits=[0,1,0])
+    requires sub<=1 && bits[0]<=1 && bits[1]<=1 && bits[2]<=1
+    ensures result==bits[0]+select(sub==1,1-bits[1],bits[1])+select(sub==1,1-bits[2],bits[2])
+{
+    return bits[0]+select(sub==1,1-bits[1],bits[1])+select(sub==1,1-bits[2],bits[2]);
+}
+
+fn bit_result(end:U64,sub:U64,total:U64,seen:Reg[2],m:Reg[2],upper:Reg[4],name:Reg[4]) -> Reg[31]
+    witness(end=0,sub=1,total=1,seen=[1,1],m=[18446744073709551615,18446744073709551615],upper=[1,0,9223372036854775807,9223372036854775807],name=[115,48,49,48])
+    requires end<=5 && sub<=1 && total<=3 && seen[0]<=1 && seen[1]<=1
+        && upper[2]<=9223372036854775807 && upper[3]<=9223372036854775807
+    ensures result==select(end<=0,bit_frame(name,select(total==1,1,select(total==3,1,0)),seen,
+        select(sub==1,select(total<=1,1,0),select(2<=total,1,0)),upper,m[1]),
+        bit_tail(end,name[0],m))
+{
+    let next=select(sub==1,select(total<=1,1,0),select(2<=total,1,0));
+    return select(end<=0,bit_frame(name,select(total==1,1,select(total==3,1,0)),seen,next,upper,m[1]),bit_tail(end,name[0],m));
+}
+
+// Return the digit, the next carry or borrow, and both frames in one step.
+// 0 wrong digit, 1 descend, 2 finish, 3 wrong terminal. The host splits words.
+fn bit_check(sub:U64,bits:Reg[3],seen:Reg[2],m:Reg[2],upper:Reg[4]) -> Reg[31]
+    witness(sub=1,bits=[0,1,0],seen=[1,1],m=[18446744073709551615,18446744073709551615],upper=[0,0,9223372036854775807,9223372036854775807])
+    requires sub<=1 && bits[0]<=1 && bits[1]<=1 && bits[2]<=1 && seen[0]<=1 && seen[1]<=1
+        && upper[2]<=9223372036854775807 && upper[3]<=9223372036854775807
+    ensures result==bit_result(select(upper[0]<=0,select(upper[1]<=0,select(bits[0]+bits[1]<=0,
+        select(bits[2]<=0,4,select(sub==1,3,5)),0),0),0),sub,bit_sum(sub,bits),seen,m,upper,
+        [byte(sub,"as"),48+bits[0],48+bits[1],48+bits[2]])
+{
+    let terminal=select(bits[2]<=0,4,select(sub==1,3,5));
+    let end=select(upper[0]<=0,select(upper[1]<=0,select(bits[0]+bits[1]<=0,terminal,0),0),0);
+    let name=[byte(sub,"as"),48+bits[0],48+bits[1],48+bits[2]];
+    return bit_result(end,sub,bit_sum(sub,bits),seen,m,upper,name);
+}
+
+// A nonempty stack closes both expressions at the same frame.
+fn bit_resume(depth:U64) -> Reg[2]
+    witness(depth=3)
+    requires depth<=64
+    ensures result==[select(depth==0,0,1),select(depth<=1,1,depth)-1]
+{
+    return [select(depth==0,0,1),select(depth<=1,1,depth)-1];
+}
