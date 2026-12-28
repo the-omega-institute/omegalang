@@ -12069,13 +12069,14 @@ impl Pair<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), 1 <= op <= 3, 1 <= next <= self.count, pos+1 == next,
-        ensures {
-            let pos = next - 1;
+        requires self.valid(), 1 <= op <= 3, done <= self.count,
+        ensures r.is_none() == (done == self.count), r.is_some() ==> {
+            let r = r.unwrap();
+            let pos = done as int;
             let a = word_at(*self.left,pos);
             let b = word_at(*self.right,pos);
             let le = op == 1;
-            r.4 == 5 && r.3 == (next > 1) as usize && if op == 3 {
+            r.4 == 5 && r.3 == (done > 0) as usize && if op == 3 {
                 r.0 == (if !self.left.reg && self.bits == 64 && before == body { 3int } else { 2 })
                     && r.1 == (a,b)
                     && r.2 == 0
@@ -12085,19 +12086,21 @@ impl Pair<'_> {
                 r.0 == 0 && r.2 == 0
             } else {
                 r.0 == 4 && r.1 == (if le { (b,a) } else { (a,b) })
-                    && r.2 == (if next == self.count { 5int } else { 0 })
+                    && r.2 == (if done + 1 == self.count { 5int } else { 0 })
             }
         },
     ))]
-    fn relation(&self, op: u64, before: usize, body: usize, pos: usize, next: usize)
-        -> (u64, (Atom, Atom), u64, usize, u64) {
-        let (a,b) = self.at(pos);
-        let (_, [first, finish, left, right, incoming, tag]) = generated_body::omega_row([
-            op, self.left.reg as u64, self.bits as u64, before as u64, body as u64,
-            next as u64, self.count as u64, key(a).0, key(b).0,
-        ]);
+    fn relation(&self, op: u64, before: usize, body: usize, done: usize)
+        -> Option<(u64, (Atom, Atom), u64, usize, u64)> {
+        let mut request = [op, self.left.reg as u64, self.bits as u64, (before == body) as u64,
+            (self.count - done) as u64, self.count as u64, 3, 0];
+        if generated_body::omega_row(request).1[0] == 5 { return None; }
+        let (a,b) = self.at(done);
+        request[6] = key(a).0;
+        request[7] = key(b).0;
+        let [first, finish, left, right, incoming, tag] = generated_body::omega_row(request).1;
         let source = [a,b];
-        (first, (source[left as usize],source[right as usize]), finish, incoming as usize, tag)
+        Some((first, (source[left as usize],source[right as usize]), finish, incoming as usize, tag))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -12130,7 +12133,7 @@ impl Pair<'_> {
         -> Result<(), RelationError>
     {
         let mut done = 0;
-        let mut prior = None;
+        let mut prior = Atom::Const(0);
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
@@ -12142,20 +12145,19 @@ impl Pair<'_> {
                     host.bindings(), host.equations(), old(equal)@, old(ordered)@,
                     equal@, ordered@, done as int, self.count as int)),
                 verus_proof_expr!(op != 3 && self.bits > 64 && done > 0 ==>
-                    prior == Some(host.bindings()[done-1].2)),
+                    prior == host.bindings()[done-1].2),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(self.count - done + 1),));
-            let (_, next, _, pos) = formal(self.count, done, false);
-            if next == 0 { return Ok(()); }
-            let (first, pair, finish, incoming, tag) = self.relation(op, before, body, pos, next);
+            let Some((first, pair, finish, incoming, tag)) = self.relation(op, before, body, done)
+                else { return Ok(()); };
             let zero = Atom::Const(0);
             match first {
                 0 => return Err(RelationError::Computed),
                 1 => ordered.push(pair),
                 2 | 3 => equal.push(host.equation(pair, first == 3)),
                 4 => {
-                    let carry = [zero,prior.unwrap_or(zero)][incoming];
+                    let carry = [zero,prior][incoming];
                     let high = decode_node(tag, pair.0, pair.1, carry, zero);
                     #[cfg(verus_keep_ghost)]
                     let bindings: Ghost<Seq<(Node,Option<u16>,Atom)>> = verus_exec_expr!(Ghost(host.bindings()));
@@ -12163,22 +12165,24 @@ impl Pair<'_> {
                         Ok(word) => word,
                         Err(e) => return Err(RelationError::Host(e)),
                     };
-                    prior = Some(word);
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         let a = if op == 1 { self.left } else { self.right };
                         let b = if op == 1 { self.right } else { self.left };
+                        assert(bindings@.len() == done);
+                        assert(carry == if done == 0 { Atom::Const(0) } else { bindings@.last().2 });
                         extend_borrows(a,b,bindings@,high,word);
                     }
+                    prior = word;
                 }
                 _ => unreachable!(),
             }
             match finish {
                 0 => {}
-                5 => ordered.push((prior.unwrap(), zero)),
+                5 => ordered.push((prior, zero)),
                 _ => unreachable!(),
             }
-            done = next;
+            done += 1;
         }
     }
 }

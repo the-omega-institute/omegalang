@@ -163,8 +163,10 @@ subtraction reads the first borrow, checks the last borrow and then
 checks that the top word fits one bit. Rust reads the action list, binds the requested nodes
 in order and stops at the first error. [Verus](src/syntax.rs) checks
 the resulting chain and the order and targets of the final checks.
-The [comparison rules](bootstrap/body.omega) request the high subtraction
-node (SSA tag 5) for each word of `y - x` for wide `x <= y`. The rule
+The [comparison rule](bootstrap/body.omega) stops at zero remaining words
+or requests the current operands. For wide `x <= y` it reads input words
+or constants and requests the high subtraction node (SSA tag 5) of
+`y - x`. A computed operand stops the comparison at that word. The rule
 supplies both operand slots and the incoming borrow slot. It starts with
 zero and asks for a bound on the last borrow. For `x >= y` the inputs swap.
 Only a 64-bit
