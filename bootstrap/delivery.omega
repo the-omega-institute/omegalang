@@ -12,6 +12,37 @@ fn file_names(i:U64) -> Reg[10]
         byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")];
 }
 
+// A new instance can reject an unused binder (0) or a token charge
+// (1), or publish a plain (2) or suffixed (3) name. Only a completed
+// group advances the source, after the host admits its last export.
+fn group_commit(named:U64,used:U64,size:U64,extra:U64,base:U64,added:U64,next:U64,span:U64) -> Reg[4]
+    witness(named=1,used=1,size=90,extra=35,base=3,added=7,next=0,span=35)
+    requires named<=1 && used<=1 && size<=4096 && extra<=16777216 && base<=4096 && added<=4096 && span<=4096
+    ensures result==[select(named==0,2,select(used==0,0,select(size+extra<=4096,3,1))),
+        size+extra,base+added,select(2<=result[0],select(next==0,span,0),0)]
+{
+    let total=size+extra;
+    let action=select(named==0,2,select(used==0,0,select(total<=4096,3,1)));
+    let consume=select(2<=action,select(next==0,span,0),0);
+    return [action,total,base+added,consume];
+}
+
+// Request one effect of the statement. Match the opening tokens (1),
+// evaluate (2), install the local (3), or match the closing tokens
+// and finish (4). A loop here is an error (0).
+fn statement_effect(kind:U64,phase:U64,first_end:U64,last_end:U64) -> Reg[4]
+    witness(kind=1,phase=2,first_end=6,last_end=8)
+    requires kind<=2 && phase<=3 && 4<=first_end && first_end<=7 && 8<=last_end && last_end<=10
+    ensures result==select(phase==0,select(kind==0,[0,0,0,0],[1,3,first_end,1]),
+        select(phase==1,[2,0,0,2],
+            select(phase==2,select(kind==1,[3,0,0,3],[4,7,last_end,0]),[4,7,last_end,0])))
+{
+    let close=[4,7,last_end,0];
+    let after=select(phase==2,select(kind==1,[3,0,0,3],close),close);
+    return select(phase==0,select(kind==0,[0,0,0,0],[1,3,first_end,1]),
+        select(phase==1,[2,0,0,2],after));
+}
+
 // Reply 0 begins the part, 1 commits an appended row, and 2 defers it.
 // Return the next cursor, whether to clear recorded cells, whether to
 // read again in this part, and whether a continuation remains.

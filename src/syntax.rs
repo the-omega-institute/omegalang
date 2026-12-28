@@ -2,6 +2,7 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 use super::generated_program;
+use super::delivery::generated_delivery;
 use super::ir::*;
 #[path = "generated_decl.rs"]
 pub(crate) mod generated_decl;
@@ -1422,69 +1423,70 @@ fn instance(ws: &[u64], i: usize) -> (Option<u64>,usize,usize) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires start <= end <= 4096, copies <= 4096,
-    ensures r == copies * (end - start), r <= 16777216,
+    requires span <= 4096, copies <= 4096,
+    ensures r == copies * span, r <= 16777216,
 ))]
-fn copy_charge(copies: usize, start: usize, end: usize) -> u64 {
-    let mut unit = generated_terminal::omega_copy_span([start as u64,end as u64]).1[0];
+fn copy_charge(copies: usize, span: usize) -> u64 {
+    let mut unit = span as u64;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(copies * (end - start) <= 16777216) by(nonlinear_arith)
-            requires copies <= 4096, 0 <= end - start <= 4096;
+        assert(copies * span <= 16777216) by(nonlinear_arith)
+            requires copies <= 4096, span <= 4096;
     }
     let mut charge = 0u64;
     let mut left = copies as u64;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(unit == end - start && left == copies);
-        assert(charge + unit * left == copies * (end - start)) by(nonlinear_arith)
-            requires charge == 0, unit == end - start, left == copies;
+        assert(unit == span && left == copies);
+        assert(charge + unit * left == copies * span) by(nonlinear_arith)
+            requires charge == 0, unit == span, left == copies;
     }
     while left != 0 {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            verus_proof_expr!(charge + unit * left == copies * (end - start)),
-            verus_proof_expr!(copies * (end - start) <= 16777216),
+            verus_proof_expr!(charge + unit * left == copies * span),
+            verus_proof_expr!(copies * span <= 16777216),
             verus_proof_expr!(charge <= 16777216 && (left > 0 ==> unit <= 16777216)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(left);
         let next = left / 2;
         let odd = left % 2;
-        let [paid,span] = generated_expr::omega_charge_step([charge,unit,odd]).1;
+        let [paid,doubled] = generated_expr::omega_charge_step([charge,unit,odd]).1;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(left == next * 2 + odd);
-            assert(paid + span * next == charge + unit * left) by(nonlinear_arith)
+            assert(paid + doubled * next == charge + unit * left) by(nonlinear_arith)
                 requires left == next * 2 + odd, odd <= 1,
                     paid == charge + if odd == 1 { unit as int } else { 0 },
-                    span == unit + unit;
-            assert(paid <= 16777216 && (next > 0 ==> span <= 16777216)) by(nonlinear_arith)
-                requires paid + span * next <= 16777216, paid >= 0, span >= 0;
+                    doubled == unit + unit;
+            assert(paid <= 16777216 && (next > 0 ==> doubled <= 16777216)) by(nonlinear_arith)
+                requires paid + doubled * next <= 16777216, paid >= 0, doubled >= 0;
         }
         charge = paid;
-        unit = span;
+        unit = doubled;
         left = next;
     }
     charge
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires size <= 4096, start <= end <= 4096, copies <= 4096, base + added <= 4096,
+    requires size <= 4096, span <= 4096, copies <= 4096, base + added <= 4096,
         !named ==> copies == 0,
     ensures r.0 == (if !named { 2int } else if !used { 0 }
-            else if size + copies * (end - start) > 4096 { 1 } else { 3 }),
-        r.1 == size + copies * (end - start), r.2 == base + added,
-        r.0 >= 2 ==> r.1 <= 4096,
+            else if size + copies * span > 4096 { 1 } else { 3 }),
+        r.1 == size + copies * span, r.2 == base + added,
+        r.0 >= 2 ==> r.1 <= 4096, r.3 == if r.0 >= 2 && next == 0 { span } else { 0 },
 ))]
-fn publish(named: bool, used: bool, size: usize, copies: usize,
-    start: usize, end: usize, base: usize, added: usize) -> (u64,usize,usize)
+fn group_commit(named: bool, used: bool, size: usize, copies: usize,
+    span: usize, base: usize, added: usize, next: usize) -> (u64,usize,usize,usize)
 {
-    let extra = copy_charge(copies,start,end);
-    let [action,total,nodes] = generated_decl::omega_publish([
+    let extra = copy_charge(copies,span);
+    let [action,total,nodes,advance] = generated_delivery::omega_group_commit([
         named as u64, used as u64, size as u64, extra, base as u64, added as u64,
+        next as u64, span as u64,
     ]).1;
-    (action,total as usize,nodes as usize)
+    (action,total as usize,nodes as usize,advance as usize)
 }
 
 impl<'a> Cursor<'a> {
@@ -1574,8 +1576,9 @@ impl<'a> Cursor<'a> {
                 reveal(Opening::header_for);
                 assert(item.name@ == self.tokens[0].raw@);
             }
-            let (action, charged, after) = publish(width.is_some(),used,total,copies,
-                self.position,end.position,nodes,added);
+            let [span] = generated_terminal::omega_copy_span([self.position as u64,end.position as u64]).1;
+            let (action, charged, after, advance) =
+                group_commit(width.is_some(),used,total,copies,span as usize,nodes,added,next);
             host.export::<D>(item,ns.module,key,width,action)?;
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1589,8 +1592,8 @@ impl<'a> Cursor<'a> {
                 assert(ext_equal(host.widths().take(old(host).widths().len() as int),old(host).widths()));
                 assert(host.widths()[old(host).widths().len()+i] == group_width(ws@,i as int));
             }
-            if next == 0 {
-                *self = end;
+            if advance != 0 {
+                self.take(advance,Slot::Span).unwrap();
                 return Ok((charged,after));
             }
             i = next;
@@ -2819,14 +2822,14 @@ pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) 
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn statement_plan(look: u64, branch: u64, r: [u64; 16]) -> bool {
+    pub open spec fn statement_plan(look: u64, branch: u64, r: [u64; 10]) -> bool {
         &&& r[0] <= 2 && 4 <= r[1] <= 7 && 8 <= r[2] <= 10
         &&& look == 14 ==> r[0] == 0
-        &&& look == 1 ==> ext_equal(r, [1u64,6,8,1,40,2,8,3,if branch == 0 {10} else {3},10,1,2,3,7,10,12])
+        &&& look == 1 ==> ext_equal(r, [1u64,6,8,1,40,2,8,3,if branch == 0 {10} else {3},10])
         &&& look != 1 && look != 14 ==> match branch {
-            0 => ext_equal(r, [2u64,4,9,4,5,7,8,3,10,10,1,2,3,7,10,11]),
-            1 => ext_equal(r, [2u64,7,10,4,5,6,8,9,3,10,1,2,3,7,10,11]),
-            _ => ext_equal(r, [2u64,7,10,4,5,7,8,9,3,10,1,2,3,7,10,11]),
+            0 => ext_equal(r, [2u64,4,9,4,5,7,8,3,10,10]),
+            1 => ext_equal(r, [2u64,7,10,4,5,6,8,9,3,10]),
+            _ => ext_equal(r, [2u64,7,10,4,5,7,8,9,3,10]),
         }
     }
 }
@@ -2835,8 +2838,21 @@ verus! {
     requires look <= 33, branch <= 2,
     ensures statement_plan(look,branch,r),
 ))]
-fn statement(look: u64, branch: u64) -> [u64; 16] {
+fn statement(look: u64, branch: u64) -> [u64; 10] {
     generated_body::omega_statement([look, branch]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 2, phase <= 3, 4 <= first_end <= 7, 8 <= last_end <= 10,
+    ensures ext_equal(r, match phase {
+        0 => if kind == 0 { [0u64,0,0,0] } else { [1u64,3,first_end,1] },
+        1 => [2u64,0,0,2],
+        2 => if kind == 1 { [3u64,0,0,3] } else { [4u64,7,last_end,0] },
+        _ => [4u64,7,last_end,0],
+    }),
+))]
+fn statement_effect(kind: u64, phase: u64, first_end: u64, last_end: u64) -> [u64;4] {
+    generated_delivery::omega_statement_effect([kind,phase,first_end,last_end]).1
 }
 
 #[derive(Debug)]
@@ -2890,18 +2906,18 @@ verus! {
         &&& after.values@ == before.values@.push(value)
     }
 
-    pub closed spec fn statement_state(pc: usize, before: Symbols<Value>, after: &Symbols<Value>,
+    pub closed spec fn statement_state(phase: u64, before: Symbols<Value>, after: &Symbols<Value>,
         head: Cursor<'_>, at: Cursor<'_>, ts: Seq<Token<'_>>, result: &Option<Value>,
         prior: Seq<(usize,usize,Symbols<Value>,Value)>, rows: Seq<(usize,usize,Symbols<Value>,Value)>) -> bool
     {
-        if pc == 10 {
+        if phase == 1 {
             at == head && result.is_none() && *after == before && rows == prior
         } else {
             let (a,b,scope,v) = rows.last();
             &&& rows.len() > 0 && rows.drop_last() == prior
             &&& a == head.position && a < b && b == at.position && scope == before
             &&& v.lanes.len() > 0 && v.bits <= 4096
-            &&& if pc == 11 { *result == Some(v) && *after == scope }
+            &&& if phase == 2 { *result == Some(v) && *after == scope }
                 else { result.is_none() && installed(scope,*after,ts[1].raw.spec_bytes(),v) }
         }
     }
@@ -3220,7 +3236,7 @@ impl<'a> Cursor<'a> {
         },
     ))]
     fn read_statement<'s,H: EvalHost>(&mut self, names: &mut Symbols<Value>,
-        host: &mut H, used: &mut bool, code: [u64; 16], env: EvalScope<'s>,
+        host: &mut H, used: &mut bool, code: [u64; 10], env: EvalScope<'s>,
         #[cfg(verus_keep_ghost)] branch: u64,
         #[cfg(verus_keep_ghost)] original: Ghost<Option<Scope<'s>>>,
         #[cfg(verus_keep_ghost)] log: &mut Ghost<LocalRows>,
@@ -3229,45 +3245,45 @@ impl<'a> Cursor<'a> {
     {
         #[cfg(verus_keep_ghost)]
         let ts = self.tokens;
-        let [kind,pre_end,post_end, _,_,_,_, _,_,_, _,_, pre,post,start,stop] = code;
-        if kind == 0 { return Err(StatementError::Loop); }
-        let prefix = &code[pre as usize..pre_end as usize];
-        let suffix = &code[post as usize..post_end as usize];
-        let captured = self.statement_marks(prefix,env.binding)?;
+        let mut captured = None;
         #[cfg(verus_keep_ghost)]
-        let head: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+        let mut head: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
         let mut result: Option<Value> = None;
-        let first = start as usize;
-        let end = stop as usize;
-        let mut pc = first;
-        let mut request = node_step(first,pc,end,0);
-        while request.is_some() {
+        let mut phase = 0;
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self)) && ts == old(self).tokens),
                 verus_proof_expr!(well_marked(*self) && marked_types(*self) && suffix_of(*old(self),*self)),
-                verus_proof_expr!(branch <= 2 && code[0] != 0 &&
+                verus_proof_expr!(branch <= 2 &&
                     statement_plan(if ts.len() == 0 { 0 } else { ts[0].body },branch,code)),
-                verus_proof_expr!(prefix.len() == code[1] - 3 && ts.len() >= prefix.len()),
-                verus_proof_expr!(head@.position == old(self).position + prefix.len()),
-                verus_proof_expr!(forall|i:int| 0 <= i < prefix.len() ==>
-                    statement_match(#[trigger] ts[i],code[3+i],env.binding)),
-                verus_proof_expr!(captured == if code[0] == 1 { Some(ts[1].raw) } else { None }),
-                verus_proof_expr!(request.is_none() == (pc == end)),
-                verus_proof_expr!(request.is_some() ==> request.unwrap().1 == pc && request.unwrap().3 == pc + 1),
-                verus_proof_expr!(first <= pc <= end && first == 10 && end == if code[0] == 1 { 12usize } else { 11usize }),
+                phase <= 3,
+                verus_proof_expr!(phase == 3 ==> code[0] == 1),
+                verus_proof_expr!(phase == 0 ==> *self == *old(self) && names.snapshot() == old(names).snapshot()
+                    && log@ == old(log)@ && result.is_none() && captured.is_none()),
+                verus_proof_expr!(phase > 0 ==> code[0] > 0 && ts.len() >= code[1] - 3
+                    && head@.position == old(self).position + (code[1] - 3)
+                    && (forall|i:int| 0 <= i < code[1] - 3 ==>
+                        statement_match(#[trigger] ts[i],code[3+i],env.binding))
+                    && captured == if code[0] == 1 { Some(ts[1].raw) } else { None }),
                 verus_proof_expr!(names.readable() && env.ready() && (*old(used) ==> *used)),
                 verus_proof_expr!(env.mode == 0 && env.prior == if branch == 2 { None } else { original@ }),
                 verus_proof_expr!(fault@.is_none() && old(fault)@.is_none()),
-                verus_proof_expr!(statement_state(pc,old(names).snapshot(),names,head@,*self,ts@,&result,
+                verus_proof_expr!(phase > 0 ==> statement_state(phase,old(names).snapshot(),names,head@,*self,ts@,&result,
                     old(log)@,log@)),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(end - pc);
-            let (_,slot,_,next) = request.unwrap();
-            match code[slot] {
+            verus_builtin::decreases(3 - phase);
+            let [action,first,last,next] = statement_effect(code[0],phase,code[1],code[2]);
+            match action {
+                0 => return Err(StatementError::Loop),
                 1 => {
+                    captured = self.statement_marks(&code[first as usize..last as usize],env.binding)?;
+                    #[cfg(verus_keep_ghost)]
+                    { head = verus_exec_expr!(Ghost(*self)); }
+                }
+                2 => {
                     let scope = OperandScope {
                         names, lane: None, env,
                         #[cfg(verus_keep_ghost)]
@@ -3291,7 +3307,7 @@ impl<'a> Cursor<'a> {
                             #[cfg(verus_keep_ghost)]
                             proof! {
                                 assert(log@ == old(log)@ && *names == *old(names));
-                                assert(fault@.is_some() && fault@.unwrap().0 == old(self).position + prefix.len()
+                                assert(fault@.is_some() && fault@.unwrap().0 == old(self).position + code[1] - 3
                                     && fault@.unwrap().1 == *old(names) && fault@.unwrap().2 == e);
                             }
                             return Err(StatementError::Expression(e));
@@ -3309,13 +3325,13 @@ impl<'a> Cursor<'a> {
                     proof! { assert(ext_equal(log@.drop_last(),old(log)@)); }
                     result = Some(value);
                 }
-                _ => {
+                3 => {
                     let mut key = Vec::new();
                     key.extend_from_slice(captured.unwrap().as_bytes());
                     let value = result.take().unwrap();
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        assert(pc == 11 && code[0] == 1);
+                        assert(phase == 2 && code[0] == 1);
                         assert(key@ == ts[1].raw.spec_bytes());
                         assert(*names == *old(names));
                         assert(value == log@.last().3);
@@ -3342,33 +3358,34 @@ impl<'a> Cursor<'a> {
                         }
                     }
                 }
+                _ => {
+                    #[cfg(verus_keep_ghost)]
+                    let tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+                    self.statement_marks(&code[first as usize..last as usize],env.binding)?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        suffix_step(*old(self),tail@,*self);
+                        let j = tail@.position - old(self).position;
+                        assert(tail@.tokens[0] == ts[j]);
+                        assert(log@.last().2 == *old(names));
+                        if code[0] == 1 {
+                            assert(ts[0].body == 1 && well_named(ts[1],env.binding) && ts[2].body == 2);
+                            assert(ts[j].body == 3);
+                            assert(names.keys@.last()@ == ts[1].raw.spec_bytes());
+                            assert(!old(names).contains(ts[1].raw.spec_bytes()));
+                            assert(names.values@ == old(names).values@.push(log@.last().3));
+                        } else {
+                            assert(tail@.tokens[1] == ts[j+1]);
+                            if branch != 0 { assert(tail@.tokens[2] == ts[j+2]); }
+                            assert(block_return(ts@,branch,head@.position-old(self).position,j,
+                                self.position-old(self).position));
+                        }
+                    }
+                    return Ok(result);
+                }
             }
-            pc = next;
-            request = node_step(first,pc,end,0);
+            phase = next;
         }
-        #[cfg(verus_keep_ghost)]
-        let tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
-        self.statement_marks(suffix,env.binding)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            suffix_step(*old(self),tail@,*self);
-            let j = tail@.position - old(self).position;
-            assert(tail@.tokens[0] == ts[j]);
-            assert(log@.last().2 == *old(names));
-            if code[0] == 1 {
-                assert(ts[0].body == 1 && well_named(ts[1],env.binding) && ts[2].body == 2);
-                assert(ts[j].body == 3);
-                assert(names.keys@.last()@ == ts[1].raw.spec_bytes());
-                assert(!old(names).contains(ts[1].raw.spec_bytes()));
-                assert(names.values@ == old(names).values@.push(log@.last().3));
-            } else {
-                assert(tail@.tokens[1] == ts[j+1]);
-                if branch != 0 { assert(tail@.tokens[2] == ts[j+2]); }
-                assert(block_return(ts@,branch,head@.position-old(self).position,j,
-                    self.position-old(self).position));
-            }
-        }
-        Ok(result)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

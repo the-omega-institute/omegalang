@@ -236,6 +236,13 @@ fn statement_errors_stop_at_the_first_bad_mark() {
         assert_eq!(front::parse(&format!("{head}{tail}")).unwrap_err(),
             format!("PARSE_ERROR: {expected}"), "{tail}");
     }
+    for (tail, expected) in [
+        ("let x=missing}", "TYPE_ERROR: unbound missing"),
+        ("let x=x}", "TYPE_ERROR: reassignment"),
+        ("let y=x}", r#"PARSE_ERROR: expected ;, got "}""#),
+    ] {
+        assert_eq!(front::parse(&format!("{head}{tail}")).unwrap_err(), expected, "{tail}");
+    }
 
     let template = "@instantiate(B=[8]) fn<const B:usize> copy(x:Nat[B])->Nat[B]
         witness(x=1) requires x<=1 ensures result==x {let Bx=x;return Bx;}";
@@ -11605,6 +11612,9 @@ fn declaration_stream_restarts_aliases_and_keeps_qualified_group_exports() {
     assert_eq!(front::parse(&missing).unwrap_err(), "TYPE_ERROR: unknown type");
     let short = source.replace("sample::m::copy", "copy");
     assert!(front::parse(&short).unwrap_err().contains("no earlier function copy_b8"));
+    let prior_export = "fn copy_b8(x:U64)->U64 witness(x=1) requires x<=1 ensures result==x {return x;}";
+    let duplicate = format!("{prior_export} {source} type Bad=Unknown");
+    assert_eq!(front::parse(&duplicate).unwrap_err(), "TYPE_ERROR: duplicate function copy_b8");
     for (tail, first) in [
         ("type A=Missing", "TYPE_ERROR: unknown type"),
         ("type A=U64", "PARSE_ERROR: expected ;, got \"\""),

@@ -806,9 +806,12 @@ whole namespace. Verus checks the edits against the consumed tokens and
 tracks the path, the start of short-name lookup and every alias in
 declaration order. Qualified calls can still reach earlier modules.
 
-[Omega](bootstrap/decl.omega) selects each width, the next instance,
-the expansion charge, the retained node total and the first export error.
-Each instance starts at the same body with the same visible exports.
+[The declaration plan](bootstrap/decl.omega) selects each width and the
+next instance. [The commit rule](bootstrap/delivery.omega) chooses the
+export action, expansion charge, retained node total and source advance.
+Every instance starts at the same body with the same visible exports.
+The host advances by the last instance's measured span after registering
+its export successfully.
 [The charge rules](bootstrap/terminal.omega) subtract the two source
 positions and accumulate the extra copies one count bit at a time.
 Three widths charge twice the original span. Rust provides the actual
@@ -846,8 +849,10 @@ An absent requested token still supplies zero. Rust reads only the
 requested slice. Verus checks the result against the original slices,
 including the failed token and the unchanged cursor on a mismatch.
 
-The [Omega statement plan](bootstrap/body.omega) schedules evaluation,
-binding and the closing tokens. A return skips binding. Suppose `x` is
+The [statement grammar](bootstrap/body.omega) gives the required tokens.
+[Omega's execution rule](bootstrap/delivery.omega) requests the opening
+tokens, evaluation, local installation for `let`, and the closing tokens.
+Suppose `x` is
 already in scope. In `let x=missing` the unknown name comes first. Fixing
 the right side to `x` exposes the duplicate. With a fresh destination,
 `let y=x` reaches the missing semicolon. The statement reader calls the
@@ -856,10 +861,9 @@ checks the first failure and follows the evaluator's register flag, width
 and ordered words into the new binding or return. The trace exists only
 in the proof.
 
-The same schedule gives the ends of both token sequences and the action
-range. [Omega](bootstrap/ssa.omega) advances through that range and signals
-its end. The same cursor scans a grouped condition and counts its closing
-parentheses. Rust supplies the tokens and checks each requested mark.
+Rust checks each requested token slice and runs the selected action.
+After the closing tokens match, the reader returns the statement result. Grouped
+conditions have their own cursor for scanning and closing parentheses.
 
 Each branch has its own locals.
 [Omega](bootstrap/validation.omega) requests a copy of the sorted parameter
