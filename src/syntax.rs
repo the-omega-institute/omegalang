@@ -10924,7 +10924,7 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(2*self.count - 2*done - (pending as int)),));
-            let Some((next, wait, node)) = self.select_step(equal,done,pending,reply,on,off)
+            let Some((next, wait, node, _, _)) = self.select_step(equal,done,pending,reply,on,off,0)
                 else {
                     #[cfg(verus_keep_ghost)]
                     proof! { assert(trail@.last() == (self.count as int,false,reply)); }
@@ -11093,14 +11093,16 @@ impl Pair<'_> {
 
     // Every emitted node advances a word or consumes its reverse test.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires self.valid(), done <= self.count, pending ==> done < self.count,
+        requires self.valid(), done <= self.count, pending ==> done < self.count, width <= 4096,
         ensures r.is_none() == (done == self.count),
             r.is_some() ==> {
-                let (next, wait, node) = r.unwrap();
+                let (next, wait, node, check, actions) = r.unwrap();
                 let prior = chain_value(done,pending,reply,on);
                 let a = word_at(*self.left, done as int);
                 let b = word_at(*self.right, done as int);
                 &&& next <= self.count
+                &&& check == width
+                &&& ext_equal(actions, if width == 0 { [0u64,0] } else { [1u64,2] })
                 &&& wait ==> next < self.count
                 &&& 2 * next + (wait as int) > 2 * done + (pending as int)
                 &&& wait == (!pending && (equal || done != 0))
@@ -11115,10 +11117,10 @@ impl Pair<'_> {
             },
     ))]
     pub(crate) fn select_step(&self, equal: bool, done: usize, pending: bool,
-        reply: Atom, on: Atom, off: Atom) -> Option<(usize, bool, Node)>
+        reply: Atom, on: Atom, off: Atom, width: u16) -> Option<(usize, bool, Node, u16, [u64;2])>
     {
-        let (_, [read, next, wait, x, y, t, f]) = generated_expr::omega_order_plan([
-            equal as u64, done as u64, pending as u64, self.count as u64,
+        let (_, [read, next, wait, x, y, t, f, check, bind, verify]) = generated_expr::omega_order_plan([
+            equal as u64, done as u64, pending as u64, self.count as u64, width as u64,
         ]);
         if read == 0 { return None; }
         let (a, b) = self.at(done);
@@ -11127,7 +11129,7 @@ impl Pair<'_> {
             left: source[x as usize], right: source[y as usize],
             yes: source[t as usize], no: source[f as usize],
         };
-        Some((next as usize, wait == 1, node))
+        Some((next as usize, wait == 1, node, check as u16, [bind,verify]))
     }
 
 }
@@ -12291,9 +12293,46 @@ verus! {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(host).coherent(), old(host).failure().is_none(),
+        width <= 4096, ext_equal(actions,[1u64,2]),
+    ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+        final(host).failure() == match r { Ok(_) => None, Err(e) => Some(e) },
+        r.is_ok() ==> final(host).bindings() == old(host).bindings().push((node,None,r.unwrap()))
+            && final(host).limits() == old(host).limits().push((
+                final(host).bindings().len() as int,r.unwrap(),WordLimit::Bits(width))),
+))]
+fn bind_choice<H: WordHost>(host: &mut H, node: Node, width: u16, actions: [u64;2])
+    -> Result<Atom,String>
+{
+    let mut word = Atom::Const(0);
+    let mut phase = 0;
+    while phase < actions.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase <= 2,
+            verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned() && host.failure().is_none()),
+            verus_proof_expr!(host.bindings() == if phase == 0 { old(host).bindings() }
+                else { old(host).bindings().push((node,None,word)) }),
+            verus_proof_expr!(host.limits() == if phase < 2 { old(host).limits() }
+                else { old(host).limits().push((host.bindings().len() as int,word,WordLimit::Bits(width))) }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(2-phase);
+        match actions[phase] {
+            1 => word = host.bind(node,None)?,
+            2 => host.check(word,WordLimit::Bits(width))?,
+            _ => unreachable!(),
+        }
+        phase += 1;
+    }
+    Ok(word)
+}
+
 impl Pair<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(host).coherent(), self.valid(), width <= 4096, old(host).failure().is_none(),
+        requires old(host).coherent(), self.valid(), 1 <= width <= 4096, old(host).failure().is_none(),
             old(host).bindings().len() == 0, old(host).limits().len() == 0,
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
             match r {
@@ -12316,7 +12355,7 @@ impl Pair<'_> {
             verus_builtin::invariant([
                 verus_proof_expr!(host.coherent() && host.pinned() == old(host).pinned()),
                 verus_proof_expr!(self.valid() && host.failure().is_none()),
-                width <= 4096, done <= self.count, !pending || done < self.count,
+                1 <= width, width <= 4096, done <= self.count, !pending || done < self.count,
                 verus_proof_expr!(host.bindings().len() == 2*done + (pending as int)
                     - ((!equal && done > 0) as int)),
                 verus_proof_expr!(!equal && done == 0 ==> !pending),
@@ -12326,12 +12365,11 @@ impl Pair<'_> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((verus_proof_expr!(2*self.count - 2*done - (pending as int)),));
-            let Some((next, wait, node)) = self.select_step(equal,done,pending,reply,on,off)
+            let Some((next, wait, node, check, actions)) = self.select_step(equal,done,pending,reply,on,off,width)
                 else { return Ok(reply); };
             #[cfg(verus_keep_ghost)]
             let old_rows: Ghost<Seq<(Node,Option<u16>,Atom)>> = verus_exec_expr!(Ghost(host.bindings()));
-            let word = host.bind(node, None)?;
-            host.check(word, WordLimit::Bits(width))?;
+            let word = bind_choice(host,node,check,actions)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 let t = host.bindings();

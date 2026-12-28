@@ -1998,6 +1998,9 @@ the operands and next position for each comparison node. A tie keeps the
 previous decision. For example, with the low word first, `[0,1]` exceeds
 `[MAX,0]` but precedes `[1,1]`. The low word of `<=` needs only one test.
 Equality and all higher words also need the reverse test.
+The same plan serves cache lookup and a fresh comparison. Lookup only
+requests the existing node. A fresh step requests binding the node and
+checking the returned word's width before advancing the comparison.
 [seed](bootstrap/wiring.omega) selects a scalar arm directly or shares a
 single Boolean result across the words of a wide scalar or register.
 On a complete projection hit it skips the comparison nodes and requests

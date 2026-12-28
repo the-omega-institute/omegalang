@@ -173,23 +173,26 @@ fn node_key(tag:U64, a:Reg[2], b:Reg[2], c:Reg[2], d:Reg[2]) -> Reg[9]
 // Read a word until pos reaches count. A reverse test holds its word.
 // In [a,b,reply,on,off] the first test takes on. Every later test,
 // including the other direction of == on word zero, takes the last reply.
-fn order_plan(equal:U64,pos:U64,pending:U64,count:U64) -> Reg[7]
-    witness(equal=1,pos=0,pending=1,count=1)
-    requires equal<=1 && pos<=count && count<=64 && pending<=1
-    ensures result==[select(pos==count,0,1),
-        select(select(pending==1,0,select(pos<=0,equal,1))==1,pos,pos+1),
-        select(pending==1,0,select(pos<=0,equal,1)),
-        select(pending==1,0,select(pos<=0,equal,1)),
-        select(select(pending==1,0,select(pos<=0,equal,1))==1,0,1),
-        select(pos==0,select(pending==0,3,2),2),
-        select(equal==1,4,select(select(pending==1,0,select(pos<=0,equal,1))==1,3,4))]
+// A fresh chain issues bind (1) then check (2) before advancing.
+// Width zero requests lookup only. Zero actions require no effect.
+fn order_plan(equal:U64,pos:U64,pending:U64,count:U64,width:U64) -> Reg[10]
+    witness(equal=1,pos=0,pending=1,count=1,width=8)
+    requires equal<=1 && pos<=count && count<=64 && pending<=1 && width<=4096
+    ensures result[0]==select(pos==count,0,1) &&
+        result[2]==select(pending==1,0,select(pos==0,equal,1)) &&
+        result==[result[0],select(result[2]==1,pos,pos+1),result[2],result[2],1-result[2],
+            select(pos==0,select(pending==0,3,2),2),select(equal==1,4,select(result[2]==1,3,4)),
+            select(result[0]==0,0,width),select(result[0]==0,0,select(width==0,0,1)),
+            result[8]+result[8]]
 {
-    let reverse=select(pending==1,0,select(pos<=0,equal,1));
+    let reverse=select(pending==1,0,select(pos==0,equal,1));
     let next=select(reverse==1,pos,pos+1);
-    let right=select(reverse==1,0,1);
+    let right=1-reverse;
     let other=select(equal==1,4,select(reverse==1,3,4));
     let previous=select(pos==0,select(pending==0,3,2),2);
-    return [select(pos==count,0,1),next,reverse,reverse,right,previous,other];
+    let read=select(pos==count,0,1);
+    let fresh=select(read==0,0,select(width==0,0,1));
+    return [read,next,reverse,reverse,right,previous,other,select(read==0,0,width),fresh,fresh+fresh];
 }
 
 // binding has checked shape and width. Read the original word (1)
