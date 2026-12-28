@@ -3406,9 +3406,9 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
                 assert_eq!(decoded[8], slot);
                 assert_eq!(fields(9), if slot == 1 { &[1, 0][..] } else { &[1][..] });
                 for (pos, expected, fields) in [
-                    (0, [1, 1, 0, 5, 8388608, 6, 9], &[3, 4, 5][..]),
-                    (1, [1, 2, 1, if exact < 0 { 3 } else { 6 }, 8388605, 13, 18], &[3, 6, 0, 1, 2][..]),
-                    (2, [0, 2, 0, 0, 0, 0, 0], &[][..]),
+                    (0, [1, 1, 0, 5, 8388608, 6, 9, 0], &[3, 4, 5][..]),
+                    (1, [1, 2, 1, if exact < 0 { 3 } else { 6 }, 8388605, 13, 18, 1], &[3, 6, 0, 1, 2][..]),
+                    (2, [0, 2, 0, 0, 0, 0, 0, 0], &[][..]),
                 ] {
                     let mut input = [0; 29];
                     input[0] = pos;

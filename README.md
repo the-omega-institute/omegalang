@@ -1643,12 +1643,12 @@ expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. [row_fields](bootstrap/rewrite.omega) selects the template
 and orders its arguments. [proof_part](bootstrap/emit.omega) returns the
-next cursor, destination, template, field range and exact byte limit.
+next cursor, destination, template, field range, exact byte limit and decimal request.
 The [writer](src/backend.rs) writes the MM0 declaration before requesting
 the matching MM1 instruction. If the declaration exceeds its limit,
 that error takes precedence over an invalid MM1 template or an MM1 overflow.
-Both files keep their original contents. Rust supplies the decimal index and label.
-Every name uses the label first. Only the middle form consumes the index.
+Both files keep their original contents. Every name uses the label first.
+The middle form requests the second field, so Rust encodes the index for that form.
 For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
 when the MM1 compiler reads the name.
@@ -1656,8 +1656,9 @@ when the MM1 compiler reads the name.
 For each conversion, [proof_read](bootstrap/program.omega) reads the three
 numbers, sign, initial carry and theorem name range from `row_output`.
 `proof_part` uses that same row to request each line in order and reserves
-three bytes for the MM1 closing delimiter. Rust joins each low and high word, then uses
-the same operands for the MM0 bit expression and the MM1 decimal arguments.
+three bytes for the MM1 closing delimiter. Rust joins each low and high word.
+MM0 uses those numbers for its bit expression. Once the declaration fits,
+the MM1 part requests decimal encodings of the same operands and result magnitude.
 Swapping only the MM1 operands of `5 - 6` would leave its call claiming
 that `6 - 5` gives −1, even though MM0 stayed correct. [Verus](src/backend.rs)
 checks the decoded numbers and both emitted lines against the original
@@ -2544,7 +2545,7 @@ For MM0 and MM1, `file_plan` opens the pair, visits each definition once and clo
 
 `file_plan` and `function_plan` return the repetition rule with the ordered actions. The proof, Rust file and function writers pass only the number of functions or local checks to the plan. The generated `visit` step skips disabled actions and empty ranges. Definitions and dispatch arms repeat in source order. Within each definition, only the local checks repeat. Verus checks the rule against the kind of plan and proves that each call yields exactly the next item or ends with no items left. Each driver arm uses the same ordinal for the printed number and the selected function. For the Rust header, `feature_scan` requests a definition only in library mode and stops after the first countdown, including one in the last definition.
 
-Rust passes the signature widths, countdown values, predicate length and node count from one definition to [`function_fields`](bootstrap/program.omega). Omega returns the actual numbers and absolute slice endpoints for each row. Rust uses these directly, slicing the statements or fetching a local check by its index. Verus checks the result against the definition before formatting. For example, `row_output` gets a signature with six input words and 28 output words. A two-lane 8-bit sum needs separate bounds on `t0` and `t1` even when both limits are 255. A zero value still occupies a slot. The [arguments](bootstrap/rust.omega) rule selects the arity and field order. A dispatch arm takes the decimal ordinal and the selected function name. Its definition takes the same name followed by the input and result widths. An empty field still consumes a slot.
+Rust passes the signature widths, countdown values, predicate length and node count from one definition to [`function_fields`](bootstrap/program.omega). Omega returns the actual numbers and absolute slice endpoints for each row. Rust uses these directly, slicing the statements or fetching a local check by its index. Verus checks the result against the definition before formatting. For example, `row_output` gets a signature with six input words and 28 output words. A two-lane 8-bit sum needs separate bounds on `t0` and `t1` even when both limits are 255. A zero value still occupies a slot. The [arguments](bootstrap/rust.omega) rule selects the arity, source order and number of decimal values to encode. A dispatch arm takes the decimal ordinal and the selected function name. Its definition takes the same name followed by the input and result slot counts. A countdown row uses one decimal for its exit or invariant and two for the guard and step. An empty text field still consumes a slot.
 
 `file_fields` and `list_fields` select templates, repetitions and argument order. Rust supplies the lengths of the preconditions, guards, results and fallback values. `list_fields` selects the slices and the active length. At each cursor `list_fetch` requests a comparison, a lane or no read. Rust indexes the selected slice once and passes those same operands to the writer. A function with no guards can still have five results, as in `xor_site`. The failure contract and early return read the same fallback vector. `list_step` reads both operand kinds and values, skips tautologies in native conditions and returns the next cursor. It separates only retained items and omits an empty condition. At the end it keeps the original cursor, even at `u64::MAX`. For example, `0 <= x && x <= 7` keeps both terms in the specification and emits just `x <= 7` in the executable check.
 
