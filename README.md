@@ -2608,12 +2608,16 @@ A misspelling such as `boolean` rejects that form. Empty grammar slots
 consume nothing, even at EOF. A mismatch or a short span leaves the cursor
 unchanged.
 
+[The terminal rule](bootstrap/terminal.omega) handles padding, short
+spans and unchecked spans before requesting a mark. A fitting checked
+span requests the body or operand table and advances only after a match.
 [Verus](src/syntax.rs) checks the consumed prefix, the remaining suffix
 and the absolute token position against each read. [Omega](bootstrap/text.omega)
 requests each token through the first `{` and supplies both slice boundaries.
 The saved contract ends before the brace, and the body starts after it. The original cursor stays in place
-if the brace is missing. The [path rule](bootstrap/scanner.omega) takes the
-whole declaration or call head. It removes `module` and the semicolon
+if the brace is missing. The body advances through the same terminal rule.
+The [path rule](bootstrap/scanner.omega) takes the whole declaration or
+call head. It removes `module` and the semicolon
 from a declaration, or the final `::`, name and `(` from a call. Path
 comparison checks the length and each token's complete spelling.
 The parser assumes the collected

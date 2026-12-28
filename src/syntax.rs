@@ -464,21 +464,6 @@ fn binding_at<'a>(ts: &[Token<'a>], i: usize, binding: Option<(&[u8],u64)>)
     (generated_terminal::omega_binding(input).1[0], raw)
 }
 
-/// Padded slots succeed even at EOF. A failed match never moves the cursor.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires pos + left <= 4096, span <= 4096,
-    ensures r.0 == (if want == 0 { 1int } else if left < span { 2 }
-        else if seen != want { 0 } else { 1 }),
-        r.1 == (if want != 0 && r.0 == 1 { span as int } else { 0 }),
-        r.1 <= left, r.2 == pos + r.1, r.2 <= 4096,
-))]
-fn consume(pos: usize, left: usize, span: usize, want: u64, seen: u64) -> (u64, usize, usize) {
-    let (_, [event, step, next]) = generated_terminal::omega_consume([
-        pos as u64, left as u64, span as u64, want, seen,
-    ]);
-    (event, step as usize, next as usize)
-}
-
 #[derive(Clone, Copy)]
 pub struct Cursor<'a> {
     pub tokens: &'a [Token<'a>],
@@ -515,6 +500,32 @@ fn token_mark(token: Option<&Token<'_>>, table: u64) -> u64 {
 fn read_mark(ts: &[Token<'_>], pos: usize, table: u64) -> u64 {
     let token = if pos < ts.len() { Some(&ts[pos]) } else { None };
     token_mark(token,table)
+}
+
+/// The generated cursor requests a mark only for a fitting, checked span.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos + ts.len() <= 4096, 1 <= span <= 4096,
+    ensures r.0 == (if padding(slot) { 1int } else if ts.len() < span { 2 }
+        else if slot_matches(slot,ts@) { 1 } else { 0 }),
+        r.1 == (if !padding(slot) && r.0 == 1 { span as int } else { 0 }),
+        r.1 <= ts.len(), r.2 == pos + r.1, r.2 <= 4096,
+))]
+fn consume(pos: usize, ts: &[Token<'_>], span: usize, slot: Slot) -> (u64, usize, usize) {
+    let (table,want) = match slot {
+        Slot::Span => (0,1),
+        Slot::Body(n) => (1,n),
+        Slot::Operand(n) => (2,n),
+    };
+    let [pos,left,span] = [pos as u64,ts.len() as u64,span as u64];
+    let first = generated_terminal::omega_consume([pos,left,span,table,want,0,0]).1;
+    let request = first[3];
+    let [event,step,next,_] = if request == 0 {
+        first
+    } else {
+        let seen = read_mark(ts,0,request);
+        generated_terminal::omega_consume([pos,left,span,table,want,1,seen]).1
+    };
+    (event, step as usize, next as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -565,13 +576,7 @@ impl<'a> Cursor<'a> {
     ))]
     pub fn take(&mut self, span: usize, slot: Slot) -> Result<&'a [Token<'a>], u64> {
         let ts = self.tokens;
-        let (table,want) = match slot {
-            Slot::Span => (0,1),
-            Slot::Body(n) => (1,n),
-            Slot::Operand(n) => (2,n),
-        };
-        let seen = read_mark(ts,0,table);
-        let (event, step, next) = consume(self.position, ts.len(), span, want, seen);
+        let (event, step, next) = consume(self.position, ts, span, slot);
         if event != 1 { return Err(event); }
         self.tokens = &ts[step..];
         self.position = next;
@@ -617,8 +622,7 @@ impl<'a> Cursor<'a> {
                 1 => i = next,
                 _ => {
                     let post = Self { tokens: &ts[..saved], position: self.position };
-                    self.tokens = &ts[next..];
-                    self.position += next;
+                    self.take(next, Slot::Span).unwrap();
                     return Some(post);
                 }
             }
@@ -639,7 +643,9 @@ impl<'a> Cursor<'a> {
         let [ok, lo, skip] = generated_scanner::omega_capture([
             self.position as u64, self.tokens.len() as u64, end as u64, declaration as u64,
         ]).1;
-        if ok == 0 { None } else { Some(&self.tokens[lo as usize..end - skip as usize]) }
+        if ok == 0 { return None; }
+        let hi = generated_terminal::omega_copy_span([skip,end as u64]).1[0];
+        Some(&self.tokens[lo as usize..hi as usize])
     }
 }
 

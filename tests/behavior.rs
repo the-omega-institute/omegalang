@@ -7309,11 +7309,21 @@ fn terminal_matches_consume_only_complete_spans() {
     use column::{Cursor, Slot};
     let ts = front::lex(") -> ( bool ,").unwrap();
     let mut at = Cursor { tokens: &ts, position: 4091 };
+    assert_ne!(ts[0].body, ts[0].operand);
     for (span, slot, code) in [(1, Slot::Operand(ts[0].operand + 1), 0), (6, Slot::Span, 2),
-                               (1, Slot::Body(ts[0].body + 1), 0)] {
+                               (6, Slot::Body(ts[0].body + 1), 2),
+                               (1, Slot::Body(ts[0].body + 1), 0),
+                               (1, Slot::Body(ts[0].operand), 0),
+                               (1, Slot::Operand(ts[0].body), 0)] {
         assert_eq!(at.take(span, slot).err(), Some(code));
         assert!(std::ptr::eq(at.tokens, ts.as_slice()));
         assert_eq!(at.position, 4091);
+    }
+    for slot in [Slot::Body(ts[0].body), Slot::Operand(ts[0].operand)] {
+        let mut matched = at;
+        assert!(std::ptr::eq(matched.take(1, slot).unwrap(), &ts[..1]));
+        assert!(std::ptr::eq(matched.tokens, &ts[1..]));
+        assert_eq!(matched.position, 4092);
     }
     assert!(std::ptr::eq(at.take(5, Slot::Span).unwrap(), ts.as_slice()));
     for slot in [Slot::Body(0), Slot::Operand(0)] {
@@ -7329,6 +7339,34 @@ fn terminal_matches_consume_only_complete_spans() {
     assert_eq!(at.take(4096, Slot::Span).unwrap().len(), 4096);
     assert!(at.tokens.is_empty());
     assert_eq!(at.position, 4096);
+}
+
+#[test]
+fn cursor_requests_the_mark_only_after_a_fitting_checked_span() {
+    let rules = front::parse(include_str!("../bootstrap/terminal.omega")).unwrap();
+    let consume = rules.iter().find(|f| f.name == "consume").unwrap();
+    let circuit = finite::encode(consume).unwrap();
+    omegamm0_core::verify_finite(&circuit.ocirc, &circuit.witness, &circuit.lrat).unwrap();
+    for (pos,left) in [(0,0), (0,4096), (4095,1), (4096,0)] {
+        for span in [1,2,4096] {
+            for table in [0,1,2] {
+                for want in [0,5,9] {
+                    for reply in [None,Some(5),Some(9)] {
+                        let event = if want == 0 { 1 } else if span > left { 2 }
+                            else if table == 0 { 1 } else {
+                                match reply { None => 3, Some(seen) if seen == want => 1, _ => 0 }
+                            };
+                        let consumed = if event == 1 && want != 0 { span } else { 0 };
+                        let request = if event == 3 { table } else { 0 };
+                        let input = [pos,left,span,table,want,reply.is_some() as u64,reply.unwrap_or(0)];
+                        let expected = [event,consumed,pos + consumed,request];
+                        assert_eq!(column::generated_terminal::omega_consume(input), (true,expected));
+                        assert_eq!(circuit.observe(&input).unwrap(), (true,expected.to_vec()));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
