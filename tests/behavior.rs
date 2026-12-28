@@ -3038,10 +3038,9 @@ fn ordered_nodes_keep_their_meaning_across_inlining_and_both_backends() {
         let sub = (op == Sub) as u64;
         for form in 0..=2 {
             let high = form == 2;
-            let n = column::arithmetic_node(op,form,true,y,x,bit);
-            let expected = if form == 0 { Binary(op,x,y) } else { Limb { op,x,y,carry:bit,high } };
-            assert_eq!(n,expected);
-            assert_eq!(column::inline_node(n,&[y,x],&[bit]),Some(expected));
+            let n = if form == 0 { Binary(op,x,y) } else { Limb { op,x,y,carry:bit,high } };
+            let mapped = if form == 0 { Binary(op,y,x) } else { Limb { op,x:y,y:x,carry:bit,high } };
+            assert_eq!(column::inline_node(n,&[x,y],&[bit]),Some(mapped));
             let (args,plan) = column::circuit_node(n,false,1);
             let (used,carry) = if form == 0 { (2,0) } else { (3,3) };
             let exact = (form == 0) as u64;

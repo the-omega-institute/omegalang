@@ -207,6 +207,34 @@ pub fn omega_register(x: [u64; 5]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2u64 && x[1] <= 5u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (0u64 as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
+                let t1 = if (x[1] as int) <= (0u64 as int) { t0 as int } else { 1u64 as int };
+                let t2 = if (0u64 as int) <= (x[1] as int) { 5u64 as int } else { x[1] as int };
+                let t3 = if (x[1] as int) <= (0u64 as int) { t2 as int } else { x[1] as int };
+                let t4 = if (2u64 as int) <= (x[0] as int) { t3 as int } else { x[1] as int };
+                let t5 = if (x[0] as int) <= (2u64 as int) { t4 as int } else { x[1] as int };
+                let t6 = if (0u64 as int) <= (x[0] as int) { t1 as int } else { t5 as int };
+                let t7 = if (x[0] as int) <= (0u64 as int) { t6 as int } else { t5 as int };
+                r.1[0] == t7
+            },
+))]
+pub fn omega_local_origin(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 2u64 && x[1] <= 5u64);
+    let t0 = 0u64;
+    let t1 = if x[1] <= 0u64 { t0 } else { 1u64 };
+    let t2 = 5u64;
+    let t3 = if x[1] <= 0u64 { t2 } else { x[1] };
+    let t4 = if 2u64 <= x[0] { t3 } else { x[1] };
+    let t5 = if x[0] <= 2u64 { t4 } else { x[1] };
+    let t6 = t1;
+    let t7 = if x[0] <= 0u64 { t6 } else { t5 };
+    (true, [t7])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[4] <= 65535u64,
     ensures r.0 == (true),
             r.0 ==> {
