@@ -4082,6 +4082,7 @@ pub enum BitStep {
 
 /// Each live step preserves the signed remainder after removing its low bit.
 /// A terminal supplies the same unpadded suffix to both expressions.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires c <= 1,
     ensures { let n = signed_words(value); match r {
@@ -4515,30 +4516,35 @@ pub enum Writer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckStage {
     Circuit,
-    Sample,
+    Sample(bool),
     Replay(ProofFiles),
-    Report,
+    Report(bool),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires code <= 4,
+    requires code <= 6,
     ensures r == match code {
         1 => Some(CheckStage::Circuit),
-        2 => Some(CheckStage::Sample),
+        2 => Some(CheckStage::Sample(false)),
         3 => Some(CheckStage::Replay(proof)),
-        4 => Some(CheckStage::Report),
+        4 => Some(CheckStage::Report(false)),
+        5 => Some(CheckStage::Sample(true)),
+        6 => Some(CheckStage::Report(true)),
         _ => None,
     },
 ))]
 fn check_stage(code: u64, proof: ProofFiles) -> Option<CheckStage> {
     use CheckStage::*;
-    [None, Some(Circuit), Some(Sample), Some(Replay(proof)), Some(Report)][code as usize]
+    [None, Some(Circuit), Some(Sample(false)), Some(Replay(proof)), Some(Report(false)),
+        Some(Sample(true)), Some(Report(true))][code as usize]
 }
 
 pub struct OutputPlan {
     pub slots: [bool; 10],
     pub writers: [Option<Writer>; 4],
     pub stages: [Option<CheckStage>; 4],
+    pub writer_count: usize,
+    pub check_count: usize,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4558,19 +4564,37 @@ fn writer(slot: u64, action: u64, proof: ProofFiles) -> Option<Writer> {
         Some(Rust(id,RustFile::Driver))][action as usize]
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires end <= 4, *old(at) <= 4,
+    ensures r == if *old(at) >= end { None } else { steps[*old(at) as int] },
+        *final(at) == if r.is_some() { *old(at) + 1 } else { *old(at) as int },
+))]
+fn next_output_step<T: Copy>(steps: &[Option<T>; 4], end: usize, at: &mut usize) -> Option<T> {
+    if *at >= end { return None; }
+    let step = steps[*at]?;
+    *at += 1;
+    Some(step)
+}
+
 impl OutputPlan {
-    // Disabled writers form a suffix. Both translators stop at its first slot.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires *old(at) <= 4,
+        requires *old(at) <= 4, self.writer_count <= 4,
         ensures *final(at) <= 4,
-            r == if *old(at) == 4 { None } else { self.writers[*old(at) as int] },
+            r == if *old(at) >= self.writer_count { None } else { self.writers[*old(at) as int] },
             *final(at) == if r.is_some() { *old(at) + 1 } else { *old(at) as int },
     ))]
     pub(crate) fn next_writer(&self, at: &mut usize) -> Option<Writer> {
-        let (_,i,_,next) = node_step(0,*at,self.writers.len(),0)?;
-        let task = self.writers[i]?;
-        *at = next;
-        Some(task)
+        next_output_step(&self.writers,self.writer_count,at)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires *old(at) <= 4, self.check_count <= 4,
+        ensures *final(at) <= 4,
+            r == if *old(at) >= self.check_count { None } else { self.stages[*old(at) as int] },
+            *final(at) == if r.is_some() { *old(at) + 1 } else { *old(at) as int },
+    ))]
+    pub(crate) fn next_check(&self, at: &mut usize) -> Option<CheckStage> {
+        next_output_step(&self.stages,self.check_count,at)
     }
 }
 
@@ -4585,16 +4609,19 @@ impl OutputPlan {
             &&& p.writers[1] == if module { Some(Writer::Rust(2usize,RustFile::Module)) } else { program }
             &&& p.writers[2] == if module { Some(Writer::Rust(3usize,RustFile::Driver)) } else { None }
             &&& p.writers[3] == if module { program } else { None }
-            &&& p.stages[0] == if finite { Some(CheckStage::Circuit) } else { None }
-            &&& p.stages[1] == Some(CheckStage::Sample)
-            &&& p.stages[2] == if replay { Some(CheckStage::Replay(proof)) } else { None }
-            &&& p.stages[3] == Some(CheckStage::Report)
-            &&& p.stages[2].is_some() ==> functions == 1 && p.stages[0].is_some()
+            &&& p.writer_count == if module { 4usize } else { 2usize }
+            &&& p.check_count == if replay { 4usize } else if finite { 3usize } else { 2usize }
+            &&& p.stages[0] == Some(if finite { CheckStage::Circuit } else { CheckStage::Sample(false) })
+            &&& p.stages[1] == Some(if finite { CheckStage::Sample(true) } else { CheckStage::Report(false) })
+            &&& p.stages[2] == if replay { Some(CheckStage::Replay(proof)) }
+                else if finite { Some(CheckStage::Report(true)) } else { None }
+            &&& p.stages[3] == if replay { Some(CheckStage::Report(true)) } else { None }
+            &&& replay ==> functions == 1 && finite
         },
 ))]
 pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<OutputPlan> {
     let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report,
-        a,ma,b,mb,c,mc,d,md,script,certificate,e,f,g,h]) =
+        a,ma,b,mb,c,mc,d,md,script,certificate,writers,checks,e,f,g,h]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
     let proof = ProofFiles { target:a as usize, script:script as usize, certificate:certificate as usize };
@@ -4603,6 +4630,8 @@ pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Op
             mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],
         writers: [writer(a,ma,proof),writer(b,mb,proof),writer(c,mc,proof),writer(d,md,proof)],
         stages: [check_stage(e,proof),check_stage(f,proof),check_stage(g,proof),check_stage(h,proof)],
+        writer_count: writers as usize,
+        check_count: checks as usize,
     })
 }
 

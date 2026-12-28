@@ -2504,7 +2504,12 @@ function body therefore fails before an invalid witness in an earlier
 function. The [Omega cursor](bootstrap/ssa.omega) selects the columns of
 both template tables, including position 128, and stops before the next read.
 The full compiler builds and checks the initial MMB certificate before
-requesting the first Rust file. It also checks each replay group.
+requesting the first Rust file. Omega supplies the lengths of both
+schedules and the verification steps in order. A plain build samples
+and reports. `--finite` first checks a circuit, then requires that circuit
+for sampling and the report. Replay inserts checked input rows between
+sampling and the report. The host resolves each requested circuit against
+the bundle already checked for that function.
 
 For example, instantiate `reflect` at 8 bits and then 16 bits. With
 `x=0, span=256`, driver ID 0 must reject the input and ID 1 must return

@@ -62,7 +62,7 @@ verus! {
 
     impl OutputPlan {
         closed spec fn writer_at(&self, at: usize) -> Option<Writer> {
-            if at == 4 { None } else { self.writers[at as int] }
+            if at >= self.writer_count { None } else { self.writers[at as int] }
         }
     }
 }
@@ -70,7 +70,7 @@ verus! {
 impl OutputPlan {
     // Produce one complete output before the host requests another writer.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires *old(at) <= 4,
+        requires *old(at) <= 4, self.writer_count <= 4,
             match self.writer_at(*old(at)) {
                 Some(Writer::Rust(slot,_)) => slot < 10 && valid_functions(fs),
                 _ => true,
@@ -146,6 +146,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
             verus_proof_expr!(0 < fs.len() && fs@ == ordered@),
             verus_proof_expr!(forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i)),
             verus_proof_expr!(at >= 1 ==> valid_functions(fs)),
+            plan.writer_count == 4,
             verus_proof_expr!(plan.writers[0] == Some(Writer::Proof(ProofFiles { target:4, script:5, certificate:6 }))),
             verus_proof_expr!(plan.writers[1] == Some(Writer::Rust(2usize,RustFile::Module))),
             verus_proof_expr!(plan.writers[2] == Some(Writer::Rust(3usize,RustFile::Driver))),

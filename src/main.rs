@@ -181,7 +181,7 @@ fn checked_bundle(
     Ok(b)
 }
 
-// verus-boundary b44a2d39aa950b274fc8f33d04234f91e1a606b7df0b0c75c042bc957b5251ee Compare sample and replay observations through the live driver and stage checked segment outputs
+// verus-boundary 14349d3672ca23d9f9e2d944726b2489acf36ea01e0c69f49e0104b44f062e8f Compare observations through the live driver, consume checked circuits as requested, and stage replay segments.
 fn compare(
     functions: &[column::Compiled],
     n: usize,
@@ -199,12 +199,13 @@ fn compare(
     if plan.slots[FINITE_DIR] {
         fs::create_dir(&dest).map_err(io)?;
     }
+    const MISSING_CIRCUIT: &str = "PROOF_GAP: missing checked circuit";
     let mut at = 0;
     while let Some(id) = column::next_function(&mut at, functions.len()) {
         let f = &functions[id];
         let mut bundle = None;
         let mut active = 0;
-        let mut compare_case = |args: &[u64], bundle: &Option<finite::Bundle>| -> Result<bool> {
+        let mut compare_case = |args: &[u64], bundle: Option<&finite::Bundle>| -> Result<bool> {
             let (taken, values) = native::interpret(f, args)?;
             if let Some(b) = bundle {
                 let (branch, returned) = b.observe(args)?;
@@ -216,25 +217,32 @@ fn compare(
             case = case.checked_add(1).ok_or("CAPACITY: case index overflow")?;
             Ok(taken)
         };
-        for stage in plan.stages.into_iter().flatten() {
+        let mut check_at = 0;
+        while let Some(stage) = plan.next_check(&mut check_at) {
             match stage {
                 column::CheckStage::Circuit => {
                     bundle = Some(checked_bundle(f, &dest, &mut rule_written)?);
                 }
-                column::CheckStage::Sample => {
+                column::CheckStage::Sample(circuit) => {
+                    let checked = if circuit {
+                        Some(bundle.as_ref().ok_or(MISSING_CIRCUIT)?)
+                    } else {
+                        None
+                    };
                     let sample = native::sampler(f);
                     for k in 0..n {
                         let args = sample(k, &mut seed)?;
-                        active += usize::from(compare_case(&args, &bundle)?);
+                        active += usize::from(compare_case(&args, checked)?);
                     }
                 }
                 column::CheckStage::Replay(slots) => {
+                    let checked = bundle.as_ref().ok_or(MISSING_CIRCUIT)?;
                     let file = replay.take().ok_or("USAGE: missing replay path")?;
                     let prefix = std::str::from_utf8(omegamm0_core::GENESIS)
                         .map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
                     replayed = proof::read_replay(file, f.inputs, |start, rows| {
                         for (offset, args) in rows.iter().enumerate() {
-                            compare_case(args, &bundle).map_err(|e| format!("{e} (replay{})", start + offset))?;
+                            compare_case(args, Some(checked)).map_err(|e| format!("{e} (replay{})", start + offset))?;
                         }
                         proof::replay(prefix, f, rows, start, |first, pair| {
                             let part = out.join(&OUTPUTS[REPLAY_DIR]).join(emit::decimal(first as u128));
@@ -243,12 +251,13 @@ fn compare(
                         })
                     })?;
                 }
-                column::CheckStage::Report => {
+                column::CheckStage::Report(circuit) => {
                     let (nodes, obligations, fallback) = column::coverage(
                         f.nodes.len(), f.countdown.is_some(), f.checks.len(), n, active,
                     ).ok_or_else(|| format!("DIFF_COVERAGE: {} did not execute its arithmetic", f.name))?;
                     stats.push(json!({"name":f.name,"witness":f.witness,"nodes":nodes,"obligations":obligations,"cases":n,"active":active,"fallback":fallback}));
-                    if let Some(b) = &bundle {
+                    if circuit {
+                        let b = bundle.as_ref().ok_or(MISSING_CIRCUIT)?;
                         stats[id]["finite"] = json!({
                             "format":"OC01","prefix":format!("{}/{}",OUTPUTS[FINITE_DIR],f.name),
                             "input_bits":b.witness.len()*8,"active":b.active,"result":b.result,"fallback":b.fallback
@@ -504,6 +513,14 @@ mod publication {
             assert!(staged.join(format!("plus_two.{ext}")).is_file());
             assert!(!staged.join(format!("plus_one.{ext}")).exists());
         }
+
+        let mut missing = finite;
+        missing.stages[0] = Some(column::CheckStage::Sample(true));
+        let root = tempfile::tempdir().unwrap();
+        let mut drivers = [("native", Vec::new(), &b"true [5]\ntrue [4]\n"[..])];
+        let error = compare(&functions, 1, root.path(), &missing, None, &mut drivers).unwrap_err();
+        assert_eq!(error, "PROOF_GAP: missing checked circuit");
+        assert!(drivers[0].1.is_empty());
     }
 
     fn staged(root: &Path) -> tempfile::TempDir {

@@ -1466,10 +1466,26 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                     assert_eq!(plan.next_writer(&mut at), None);
                     assert_eq!(at, if module { 4 } else { 2 });
                 }
-                assert_eq!(plan.stages, [finite.then_some(Circuit), Some(Sample), None, Some(Report)]);
+                let expected_checks = if finite {
+                    &[Circuit, Sample(true), Report(true)][..]
+                } else {
+                    &[Sample(false), Report(false)][..]
+                };
+                let mut check_at = 0;
+                for (i, &stage) in expected_checks.iter().enumerate() {
+                    assert_eq!(plan.next_check(&mut check_at), Some(stage));
+                    assert_eq!(check_at, i + 1);
+                }
+                assert_eq!(plan.next_check(&mut check_at), None);
+                assert_eq!(check_at, expected_checks.len());
                 if let Some(replay) = column::outputs(module, finite, true, count) {
                     assert_eq!(replay.writers, expected_writers);
-                    assert_eq!(replay.stages, [Some(Circuit), Some(Sample), Some(Replay(proof)), Some(Report)]);
+                    let mut check_at = 0;
+                    for stage in [Circuit, Sample(true), Replay(proof), Report(true)] {
+                        assert_eq!(replay.next_check(&mut check_at), Some(stage));
+                    }
+                    assert_eq!(replay.next_check(&mut check_at), None);
+                    assert_eq!(check_at, 4);
                 }
                 expected[0] = true;
                 assert_eq!(
