@@ -32,27 +32,26 @@ fn extent(n:U64) -> U64
 
 // The first request rejects (0), orders a lane (1), matches an equation
 // (2, or 3 for regrouping) or binds a borrow (4). The second request
-// is idle (0) or bounds the bound borrow by zero (5).
+// is idle (0) or bounds the final borrow by zero (5). The remaining
+// fields give the two ordered operands, incoming word and borrow tag.
 fn row(op:U64,reg:U64,bits:U64,before:U64,body:U64,
-       position:U64,count:U64,left:U64,right:U64) -> Reg[5]
+       position:U64,count:U64,left:U64,right:U64) -> Reg[6]
     witness(op=1,reg=0,bits=65,before=0,body=0,position=2,count=2,left=0,right=1)
     requires 1<=op && op<=3 && reg<=1 && 1<=position && position<=count && count<=64
         && left<=2 && right<=2
     ensures result==[
         select(op==3,select(reg==1,2,select(bits==64,select(before==body,3,2),2)),
             select(bits<=64,1,select(left<=1,select(right<=1,4,0),0))),
-        select(op==3,0,select(bits<=64,0,select(left<=1,
-            select(right<=1,select(position==count,5,0),0),0))),
+        select(result[0]==4,select(position==count,5,0),0),
         select(bits<=64,select(op==2,1,0),select(op==1,1,0)),
-        select(position==1,0,1),5]
+        select(result[2]==1,0,1),select(position==1,0,1),5]
 {
-    return [
-        select(op==3,select(reg==1,2,select(bits==64,select(before==body,3,2),2)),
-            select(bits<=64,1,select(left<=1,select(right<=1,4,0),0))),
-        select(op==3,0,select(bits<=64,0,select(left<=1,
-            select(right<=1,select(position==count,5,0),0),0))),
-        select(bits<=64,select(op==2,1,0),select(op==1,1,0)),
-        select(position==1,0,1),5];
+    let wide=select(left<=1,select(right<=1,4,0),0);
+    let action=select(op==3,select(reg==1,2,select(bits==64,select(before==body,3,2),2)),
+        select(bits<=64,1,wide));
+    let x=select(bits<=64,select(op==2,1,0),select(op==1,1,0));
+    return [action,select(action==4,select(position==count,5,0),0),
+        x,select(x==1,0,1),select(position==1,0,1),5];
 }
 
 // Only a binder postpones the prefix closes until after all lanes.

@@ -149,10 +149,11 @@ values, visits the positions in range and stores the SSA nodes.
 The live width of the final word still applies to unused results.
 
 The [front end](bootstrap/expr.omega) uses the [slot step](bootstrap/operand.omega)
-to visit each word and the [live width](bootstrap/decl.omega) of that word.
-For addition and subtraction, `limb_plan` lists the ordered actions for the value node, optional
-flag node, incoming flag source, width at binding, final carry or borrow
-check and partial top width. The initial request uses zero for the first
+to visit each word and the [live width](bootstrap/layout.omega) of that word.
+For addition and subtraction, [`limb_plan`](bootstrap/ssa.omega) gives the
+ordered actions, exact tags for the value and flag nodes, incoming flag
+slot, binding width, final carry or borrow check and partial top width.
+The initial request uses zero for the first
 carry or borrow. Later words read the flag bound on the previous word.
 For example, the second word of a 65-bit
 subtraction reads the first borrow, checks the last borrow and then
@@ -160,9 +161,10 @@ checks that the top word fits one bit. Rust reads the action list, binds the req
 in order and stops at the first error. [Verus](src/syntax.rs) checks
 the resulting chain and the order and targets of the final checks.
 The [comparison rules](bootstrap/body.omega) request the high subtraction
-node (SSA tag 5) for each word of `y - x` for wide `x <= y`. They supply
-zero as the initial borrow and the bound on the last borrow. For
-`x >= y` the inputs swap. Only a 64-bit
+node (SSA tag 5) for each word of `y - x` for wide `x <= y`. The rule
+supplies both operand slots and the incoming borrow slot. It starts with
+zero and asks for a bound on the last borrow. For `x >= y` the inputs swap.
+Only a 64-bit
 scalar equality starting at the original body boundary can try sum regrouping.
 
 [Omega](bootstrap/vocabulary.omega) classifies the first token. One
@@ -2347,7 +2349,7 @@ Verus checks the returned bindings and preserves the order and origin
 of the inlined rows. At 4,096 entries
 a duplicate still fits and a new pair fails.
 
-[For multiword addition and subtraction](bootstrap/expr.omega), `binding` rejects incompatible storage before `limb_source` reads a word or supplies zero above an unsized literal. `limb_plan` starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
+[For multiword addition and subtraction](bootstrap/expr.omega), `binding` rejects incompatible storage before `limb_source` reads a word or supplies zero above an unsized literal. [`limb_plan`](bootstrap/ssa.omega) starts with zero and passes each carry or borrow to the next word. It requires the final carry or borrow to be zero and selects the live width of a partial top word. For `Nat[65]`, adding one to `[2^64-1,0]` gives `[0,1]`. Adding one to `[2^64-1,1]` would produce `[0,2]`, so the one-bit upper word check rejects it even when the result is unused.
 
 For `x <= span`, the final borrow of `span - x` is zero. This also bounds
 the top result word by the top word of `span`. For example, subtracting
