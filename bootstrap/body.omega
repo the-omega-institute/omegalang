@@ -228,18 +228,16 @@ fn request_route(n:U64,flag:U64,aligned:U64) -> Reg[4]
         select(n==2,4,select(n==4,5,0)),select(n==4,6,0),flag];
 }
 
-// Store the ordinary body in slot zero and retain its node count.
-// Check a detached fallback immediately, without replacing that count.
-// At bind (zero), shape the saved main result and retain the checked fallback.
-fn block_result(completion:U64,nodes:U64,previous:U64) -> Reg[6]
-    witness(completion=2,nodes=0,previous=17) requires completion<=2
-    ensures result==[select(completion==2,1,0),1,select(completion==1,0,1),
-        select(completion==2,1,0),select(completion==2,nodes,0),
-        select(completion==1,nodes,previous)]
+// A main block seals its own nodes. A fallback opens and restores an
+// empty store, then checks its count before saving the shaped value.
+// At bind, shape the main result using neither branch's arithmetic count.
+// Count sources are zero, the completed block, and the previous main count.
+fn block_effect(read:U64,detached:U64) -> Reg[6]
+    witness(read=1,detached=1) requires detached<=read && read<=1
+    ensures result==[read+detached,detached,1,select(read==detached,1,0),
+        detached,select(read==detached,2,1)]
 {
-    let detached=select(completion==2,1,0);
-    return [detached,1,select(completion==1,0,1),detached,select(completion==2,nodes,0),
-        select(completion==1,nodes,previous)];
+    return [read+detached,detached,1,select(read==detached,1,0),detached,select(read==detached,2,1)];
 }
 
 // A named operand or literal supplies a ready value, and a dynamic

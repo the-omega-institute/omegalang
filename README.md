@@ -850,8 +850,10 @@ requested slice. Verus checks the result against the original slices,
 including the failed token and the unchanged cursor on a mismatch.
 
 The [statement grammar](bootstrap/body.omega) gives the required tokens.
-[Omega's execution rule](bootstrap/delivery.omega) requests the opening
-tokens, evaluation, local installation for `let`, and the closing tokens.
+[Omega's execution rule](bootstrap/delivery.omega) returns both token
+ranges and the local installation flag in one request. The reader checks
+the opening, evaluates the expression, installs a requested binding and
+checks the closing range.
 Suppose `x` is
 already in scope. In `let x=missing` the unknown name comes first. Fixing
 the right side to `x` exposes the duplicate. With a fresh destination,
@@ -1002,6 +1004,17 @@ and the step unchanged. [Omega](bootstrap/body.omega)
 selects the first return error from the type, source and number of new
 operations. Verus checks the width and each output word, including zero
 extension. A fallback can use only inputs and constants.
+
+[The block effect](bootstrap/body.omega) selects the table used for the
+read, how it closes, the saved result slot, and which node count the
+return check uses. The main block seals its SSA and saves its count. The
+fallback starts with an empty table, restores the sealed table after its
+read and checks its own count. Repeating the main block's `x-y` in the
+fallback still counts as new arithmetic. Binding then checks the saved
+main shape and supplies both results to the contract. Rust performs the
+requested table operations and Verus checks the encounter order, source
+counts and retained table. [Clause scope](bootstrap/operand.omega) handles
+cache use and restoring the table for detached equalities.
 
 [The contract effect](bootstrap/delivery.omega) requests the initial
 success binding before reading the first contract marker. It selects

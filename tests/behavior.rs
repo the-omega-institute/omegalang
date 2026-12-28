@@ -8070,6 +8070,8 @@ fn swapped_call_binds_the_comparison_and_both_arms_in_both_tracks() {
 fn wiring_rejects_computation_without_a_branch_path() {
     let arithmetic = CLIPPED.replace("return (false,0)", "let ignored=x+1; return (false,0)");
     assert_eq!(front::parse(&arithmetic).unwrap_err(), "PROOF_GAP: fallback arithmetic has no execution path");
+    let reused = CLIPPED.replace("return (false,0)", "let ignored=x-y; return (false,0)");
+    assert_eq!(front::parse(&reused).unwrap_err(), "PROOF_GAP: fallback arithmetic has no execution path");
     let guard = CLIPPED.replace("if x>=y", "if x+1>=y");
     assert_eq!(front::parse(&guard).unwrap_err(), "PROOF_GAP: computed predicate operand");
     let misplaced = CLIPPED.replace("result.1==0", "result.1==x-y");
