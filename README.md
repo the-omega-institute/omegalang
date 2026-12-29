@@ -1736,8 +1736,9 @@ The proof of each pair starts with the supplied label and cells.
 
 A definition supplies its witness. A replay supplies an input row and the
 absolute label of its current cursor. [`proof_record`](bootstrap/delivery.omega)
-selects the input, checks shape before arity and retains any row already
-recorded for the next part. A replay cursor advances its label and input
+selects both the source of the label and the source of the operands. It checks
+shape before arity and retains any row already recorded for the next part.
+A replay cursor advances its label and input
 together when a row commits. A function named `replay256` may
 add 1 and 2 in its witness, while
 replay row 256 adds 13 and 28. Both labels match, but the results must be

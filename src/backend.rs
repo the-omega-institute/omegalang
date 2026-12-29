@@ -352,9 +352,9 @@ impl TraceProgram<'_> {
             ProofInput::Witness => (false,0,&[]),
             ProofInput::Replay(index,row) => (true,index,row),
         };
-        let (label,action) = proof_row_plan(replay,index,cells.len(),
+        let (replay_label,label,action) = proof_row_plan(replay,index,cells.len(),
             self.prefix,self.nodes.len(),[self.witness.len(),row.len()]);
-        if replay {
+        if replay_label {
             if let Err(e) = replay_name(t,label,name) { return Err(RecordError::Label(e)); }
         } else {
             name.clear();
