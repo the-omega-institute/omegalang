@@ -1,6 +1,6 @@
 # OmegaLang
 
-[中文说明](README.zh-CN.md) · [Roadmap](https://github.com/the-omega-institute/omegamm0/issues/8)
+[中文说明](README.zh-CN.md) · [Architecture guide (中文)](docs/ARCHITECTURE.zh-CN.md) · [Roadmap](https://github.com/the-omega-institute/omegamm0/issues/8)
 
 The compiler accepts a finite subset of `.omega`. It elaborates the source once into ordered scalar SSA nodes. A `Reg[K]` expands to K lanes (1 through 64). The same nodes drive the mathematical reference evaluator, checked Rust output, and a concrete MM1 trace. See [two functions](examples/workspace.omega) and [guarded transfer](examples/fire.omega).
 
