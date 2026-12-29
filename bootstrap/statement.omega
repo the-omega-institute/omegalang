@@ -1,54 +1,22 @@
 module compiler::statement;
 
-// Zero pads the expected marks. Name reply 4 means no lookup was made.
-fn statement_mark(want:U64,seen:U64,name:U64) -> U64
-    witness(want=40,seen=0,name=4) requires name<=4
-    ensures result==select(want==0,0,select(want==40,
-        select(name==1,0,select(name==4,4,10+name)),select(want==seen,0,1)))
+// Request a fixed mark (2) or a binding (3). An accepted reply advances,
+// with event 6 carrying the binding. End commits the whole span.
+fn statement_step(want:U64,span:U64,at:U64,ready:U64,seen:U64) -> Reg[4]
+    witness(want=40,span=3,at=1,ready=1,seen=1)
+    requires at<=span && span<=4 && ready<=1 && seen<=33
+    ensures result[0]==select(at==span,0,select(ready==0,select(want==40,3,2),
+        select(want==40,select(seen==1,6,10+seen),select(want==seen,5,1))))
+        && result[1]==at
+        && result[2]==select(result[0]==5,at+1,select(result[0]==6,at+1,at))
+        && result[3]==select(result[0]==0,span,0)
 {
-    return select(want==0,0,select(want==40,
-        select(name==1,0,select(name==4,4,10+name)),select(want==seen,0,1)));
-}
-
-// The first nonzero reply supplies the event and its mark. On success
-// commit the span and return the binding only if one was requested.
-// The last field tells the host whether to commit or report an error.
-fn statement_span(r:Reg[4],w:Reg[4],len:U64) -> Reg[6]
-    witness(r=[0,0,1,4],w=[1,40,2,0],len=3) requires len<=4
-    ensures result[0]==select(r[0]==0,select(r[1]==0,select(r[2]==0,select(r[3]==0,4,3),2),1),0)
-        && result[1]==select(result[0]==0,r[0],select(result[0]==1,r[1],select(result[0]==2,r[2],r[3])))
-        && result[2]==select(result[1]==1,select(result[0]==0,w[0],select(result[0]==1,w[1],select(result[0]==2,w[2],w[3]))),0)
-        && result[3]==select(result[1]==0,len,0)
-        && result[4]==select(result[1]==0,select(w[1]==40,1,0),0)
-        && result[5]==select(result[1]==0,0,1)
-{
-    let at=select(r[0]==0,select(r[1]==0,select(r[2]==0,select(r[3]==0,4,3),2),1),0);
-    let event=select(at==0,r[0],select(at==1,r[1],select(at==2,r[2],r[3])));
-    let mark=select(at==0,w[0],select(at==1,w[1],select(at==2,w[2],w[3])));
-    return [at,event,select(event==1,mark,0),select(event==0,len,0),
-        select(event==0,select(w[1]==40,1,0),0),select(event==0,0,1)];
-}
-
-// The grammar places names in the second slot. Never look past a mismatch
-// in the first slot. Four means the host can skip the name lookup.
-fn statement_binding(first:U64,second:U64,seen:U64) -> U64
-    witness(first=7,second=40,seen=7) requires 1<=first && first<=39
-    ensures result==select(first==seen,select(second==40,1,4),4)
-{
-    return select(first==seen,select(second==40,1,4),4);
-}
-
-// Return the first event, the expected mark on mismatch, and the commit.
-fn statement(w:Reg[4],s:Reg[4],name:U64,len:U64) -> Reg[6]
-    witness(w=[1,40,2,0],s=[1,0,4,0],name=4,len=3)
-    requires name<=4 && len<=4
-    ensures result==statement_span([statement_mark(w[0],s[0],name),
-        statement_mark(w[1],s[1],name),statement_mark(w[2],s[2],name),
-        statement_mark(w[3],s[3],name)],w,len)
-{
-    return statement_span([statement_mark(w[0],s[0],name),
-        statement_mark(w[1],s[1],name),statement_mark(w[2],s[2],name),
-        statement_mark(w[3],s[3],name)],w,len);
+    let read=select(want==40,3,2);
+    let bind=select(seen==1,6,10+seen);
+    let mark=select(want==seen,5,1);
+    let event=select(at==span,0,select(ready==0,read,select(want==40,bind,mark)));
+    let next=select(event==5,at+1,select(event==6,at+1,at));
+    return [event,at,next,select(event==0,span,0)];
 }
 
 // Action 0 ends the header. Actions 1 and 2 read a mark, and 3..6 bind its fields.

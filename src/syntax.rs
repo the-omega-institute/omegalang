@@ -3032,71 +3032,6 @@ fn procedure_instruction(range: (usize,usize,usize), op: u64,
     generated_tokens::omega_procedure_step([input[0],input[1],input[2],op,1,mark]).1
 }
 
-#[cfg(verus_keep_ghost)]
-verus! {
-    spec fn binder_status(ts: Seq<Token<'_>>, binding: Option<(&[u8],u64)>) -> u64 {
-        if ts.len() < 2 { 3 }
-        else if names_width(ts[1].raw.spec_bytes(),binding) { 2 }
-        else if well_named(ts[1],binding) { 1 }
-        else { 0 }
-    }
-
-    spec fn statement_event(ts: Seq<Token<'_>>, code: Seq<u64>, i: int, name: u64) -> u64 {
-        if !(0 <= i < code.len()) || code[i] == 0 { 0 }
-        else if code[i] == 40 {
-            if name == 1 { 0 } else if name == 4 { 4 } else { (10 + name) as u64 }
-        } else if i < ts.len() && ts[i].body == code[i] { 0 } else { 1 }
-    }
-
-    proof fn matched_statement_slot(ts: Seq<Token<'_>>, code: Seq<u64>, i: int,
-        name: u64, binding: Option<(&[u8],u64)>)
-        requires 0 <= i < code.len(), 1 <= code[i] <= 40, code[i] == 40 ==> i == 1,
-            name == 4 || name == binder_status(ts,binding),
-            statement_event(ts,code,i,name) == 0,
-        ensures i < ts.len() && statement_match(ts[i],code[i],binding),
-    {}
-}
-
-struct StatementSpan {
-    slot: usize,
-    event: u64,
-    mark: u64,
-    advance: usize,
-    capture: bool,
-    action: u64,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires code.len() <= 4, name <= 4,
-    ensures
-        r.slot <= 4,
-        forall|j:int| #![trigger statement_event(ts@,code@,j,name)]
-            0 <= j < r.slot ==> statement_event(ts@,code@,j,name) == 0,
-        r.slot == 4 ==> r.event == 0,
-        r.slot < 4 ==> r.event != 0 && r.event == statement_event(ts@,code@,r.slot as int,name),
-        r.event == 1 ==> r.slot < code.len() && r.mark == code[r.slot as int],
-        r.advance == if r.event == 0 { code.len() } else { 0usize },
-        r.capture == (r.event == 0 && code.len() > 1 && code[1] == 40),
-        r.action == (if r.event == 0 { 0u64 } else { 1 }),
-))]
-fn statement_span(ts: &[Token<'_>], code: &[u64], name: u64) -> StatementSpan {
-    let [slot,event,mark,advance,capture,action] = generated_statement::omega_statement([
-        if 0 < code.len() { code[0] } else { 0 },
-        if 1 < code.len() { code[1] } else { 0 },
-        if 2 < code.len() { code[2] } else { 0 },
-        if 3 < code.len() { code[3] } else { 0 },
-        body_mark(ts,0), body_mark(ts,1), body_mark(ts,2), body_mark(ts,3),
-        name, code.len() as u64,
-    ]).1;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|j:int| 0 <= j < slot implies #[trigger] statement_event(ts@,code@,j,name) == 0 by {
-            assert(j == 0 || j == 1 || j == 2 || j == 3);
-        }
-    }
-    StatementSpan { slot: slot as usize, event, mark, advance: advance as usize, capture: capture == 1, action }
-}
-
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires well_marked(*old(self)), marked_types(*old(self)),
@@ -3119,85 +3054,72 @@ impl<'a> Cursor<'a> {
     {
         use StatementError::*;
         let ts = self.tokens;
-        #[cfg(verus_keep_ghost)]
-        let len = code.len();
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(1 <= code[0] < 40); }
-        let request = generated_statement::omega_statement_binding([
-            code[0], if code.len() > 1 { code[1] } else { 0 }, body_mark(ts,0),
-        ]).1[0];
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert((request == 1) == (code.len() > 1 && code[1] == 40
-                && ts.len() > 0 && ts[0].body == code[0]));
-        }
-        let (name,captured) = if request == 4 {
-            (4,"")
-        } else {
+        let mut i = 0usize;
+        let mut captured = None;
+        loop {
             #[cfg(verus_keep_ghost)]
-            proof! { assert(request == 1); }
-            binding_at(ts,request as usize,binding)
-        };
-        let plan = statement_span(ts,code,name);
-        let i = plan.slot;
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(name == 4 || name == binder_status(ts@,binding)); }
-        if plan.action == 0 {
+            verus_builtin::invariant([
+                i <= code.len(), i <= ts.len(),
+                verus_proof_expr!(*self == *old(self) && ts == old(self).tokens
+                    && well_marked(*self) && marked_types(*self)),
+                1 <= code.len(), code.len() <= 4,
+                verus_proof_expr!(forall|j:int| 0 <= j < code.len() ==>
+                    1 <= #[trigger] code[j] <= 40 && (code[j] == 40 ==> j == 1)),
+                verus_proof_expr!(forall|j:int| 0 <= j < i ==> statement_match(#[trigger] ts[j],code[j],binding)),
+                verus_proof_expr!(captured == if i > 1 && code[1] == 40 { Some(ts[1].raw) } else { None }),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(code.len() - i);
+            let want = if i < code.len() { code[i] } else { 0 };
+            let (len, at) = (code.len() as u64, i as u64);
+            let [request, slot, _, advance] =
+                generated_statement::omega_statement_step([want,len,at,0,0]).1;
+            if request == 0 {
+                self.take(advance as usize, Slot::Span).unwrap();
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    suffix_step(*old(self),*old(self),*self);
+                    type_suffix(*old(self),*old(self),*self);
+                }
+                return Ok(captured);
+            }
+            let slot = slot as usize;
+            let (seen, raw) = if request == 3 {
+                binding_at(ts,slot,binding)
+            } else {
+                (body_mark(ts,slot),"")
+            };
+            let [event, _, next, _] =
+                generated_statement::omega_statement_step([want,len,at,1,seen]).1;
+            if event == 5 || event == 6 {
+                if event == 6 { captured = Some(raw); }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(i < ts.len() && statement_match(ts[i as int],code[i as int],binding));
+                    assert forall|j:int| 0 <= j < next implies
+                        statement_match(#[trigger] ts[j],code[j],binding) by {
+                        if j == i { assert(statement_match(ts[j],code[j],binding)); }
+                    }
+                }
+                i = next as usize;
+                continue;
+            }
+            let raw = if slot < ts.len() { ts[slot].raw } else { "" };
+            let e = match event {
+                1 => Mark(want,raw),
+                10 => Invalid(raw),
+                12 => Shadow(raw),
+                13 => Eof,
+                _ => unreachable!(),
+            };
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(i == 4);
-                if ts.len() < len {
-                    let j = ts.len() as int;
-                    assert(statement_event(ts@,code@,j,name) == 0);
-                    matched_statement_slot(ts@,code@,j,name,binding);
-                }
-                assert forall|j:int| 0 <= j < len implies
-                    statement_match(#[trigger] ts[j],code[j],binding) by {
-                    assert(statement_event(ts@,code@,j,name) == 0);
-                    matched_statement_slot(ts@,code@,j,name,binding);
-                }
-                if len >= 2 && code[1] == 40 {
-                    assert(statement_event(ts@,code@,1,name) == 0);
-                    assert(name == 1);
-                }
+                assert(mark_error(ts@,i as int,code[i as int],binding,e));
+                assert(first_bad_mark(ts@,code@,binding,e,i as int));
+                assert(exists|k:int| #[trigger] first_bad_mark(ts@,code@,binding,e,k));
             }
-            self.take(plan.advance, Slot::Span).unwrap();
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                suffix_step(*old(self), *old(self), *self);
-                type_suffix(*old(self), *old(self), *self);
-            }
-            return Ok(if plan.capture { Some(captured) } else { None });
+            return Err(e);
         }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(i < 4 && i < len);
-            if ts.len() < i {
-                let j = ts.len() as int;
-                assert(statement_event(ts@,code@,j,name) == 0);
-                matched_statement_slot(ts@,code@,j,name,binding);
-            }
-            assert forall|j:int| 0 <= j < i implies
-                statement_match(#[trigger] ts[j],code[j],binding) by {
-                assert(statement_event(ts@,code@,j,name) == 0);
-                matched_statement_slot(ts@,code@,j,name,binding);
-            }
-        }
-        let raw = if i < ts.len() { ts[i].raw } else { "" };
-        let e = match plan.event {
-            1 => Mark(plan.mark,raw),
-            10 => Invalid(raw),
-            12 => Shadow(raw),
-            13 => Eof,
-            _ => unreachable!(),
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(mark_error(ts@,i as int,code[i as int],binding,e));
-            assert(first_bad_mark(ts@,code@,binding,e,i as int));
-            assert(exists|k:int| #[trigger] first_bad_mark(ts@,code@,binding,e,k));
-        }
-        Err(e)
     }
 }
 
