@@ -721,7 +721,6 @@ pub fn row_space(replay: bool, used: usize, count: usize) -> (u64, usize, usize)
 struct ProofPart {
     file: u64,
     template: usize,
-    limit: usize,
     first: usize,
     end: usize,
     next: usize,
@@ -1025,32 +1024,35 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires pos <= 2, ordered_pair(*words,value@),
-    ensures r == if pos == 2 { None }
-        else if pos == 0 { Some(ProofPart {
-            file: 0, template: 5, limit: 8388608, first: 6, end: 9, next: 1, decimals: false,
-        }) } else { Some(ProofPart {
-            file: 1, template: if value@ < 0 { 3 } else { 6 }, limit: 8388605,
+    ensures r == if pos == 2 { if total <= 8388605 { Ok(None) } else { Err(1) } }
+        else if pos == 0 { Ok(Some(ProofPart {
+            file: 0, template: 5, first: 6, end: 9, next: 1, decimals: false,
+        })) } else if total > 8388608 { Err(0) } else { Ok(Some(ProofPart {
+            file: 1, template: if value@ < 0 { 3 } else { 6 },
             first: 13, end: 18, next: 2, decimals: true,
-        }) },
+        })) },
 ))]
-fn proof_part(words: &[u64;24], pos: usize, #[cfg(verus_keep_ghost)] value: Ghost<i128>)
-    -> Option<ProofPart>
+fn proof_part(words: &[u64;24], pos: usize, total: usize, #[cfg(verus_keep_ghost)] value: Ghost<i128>)
+    -> Result<Option<ProofPart>, u64>
 {
-    let [action,next,file,template,limit,first,end,decimals] = generated_emit::omega_proof_part([
-        pos as u64,
+    let [action,next,file,template,first,end,decimals] = generated_emit::omega_proof_part([
+        pos as u64,total as u64,
         words[0],words[1],words[2],words[3],words[4],words[5],words[6],
         words[7],words[8],words[9],words[10],words[11],words[12],words[13],
         words[14],words[15],words[16],words[17],words[18],words[19],words[20],
         words[21],words[22],words[23],
     ]).1;
-    if action == 0 { return None; }
-    Some(ProofPart {
-        file, template: template as usize, limit: limit as usize,
-        first: first as usize, end: end as usize, next: next as usize, decimals: decimals == 1,
-    })
+    match action {
+        0 => Ok(None),
+        1 => Ok(Some(ProofPart {
+            file, template: template as usize, first: first as usize, end: end as usize,
+            next: next as usize, decimals: decimals == 1,
+        })),
+        _ => Err(file),
+    }
 }
 
-// The generated destination and limit travel with the field list.
+// Return the new length of the destination as the reply to the generated request.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires fields.valid(), part.file <= 1, part.template < 9,
     ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
@@ -1061,13 +1063,13 @@ fn proof_part(words: &[u64;24], pos: usize, #[cfg(verus_keep_ghost)] value: Ghos
             if part.file == 0 { old(target)@ } else { old(proof)@ },
             if part.file == 0 { final(target)@ } else { final(proof)@ }),
         r.is_ok() ==>
-            r.unwrap() == ((if part.file == 0 { final(target).len() } else { final(proof).len() }) <= part.limit),
+            r.unwrap() == if part.file == 0 { final(target).len() } else { final(proof).len() },
 ))]
 fn write_part(t: &ProofTemplates, part: ProofPart, fields: Fields<'_>,
-              target: &mut Vec<u8>, proof: &mut Vec<u8>) -> Result<bool, PairError> {
+              target: &mut Vec<u8>, proof: &mut Vec<u8>) -> Result<usize, PairError> {
     let out = if part.file == 0 { target } else { proof };
     proof_line(out,t,part.template,fields)?;
-    Ok(out.len() <= part.limit)
+    Ok(out.len())
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1094,10 +1096,12 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
         Err(e) => return Err(PairError::Term(e)),
     }];
     let mut pos = 0usize;
+    let mut total = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             pos <= 2,
+            total == if pos == 0 { 0 } else if pos == 1 { target.len() } else { proof.len() },
             verus_proof_expr!(ordered_pair(*words,signed_words(n))),
             verus_proof_expr!(signed_words(n) == conversion(c.op,c.x as int,c.y as int,0)),
             verus_proof_expr!(left == c.x && right == c.y && magnitude == absolute(signed_words(n) as int)),
@@ -1105,9 +1109,9 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
             verus_proof_expr!(pos == 0 ==> target@ == old(target)@),
             verus_proof_expr!(pos < 2 ==> proof@ == old(proof)@),
-            verus_proof_expr!(pos >= 1 ==> target.len() <= 8388608 &&
+            verus_proof_expr!(pos >= 1 ==>
                 row_text(t@,5,seq![name@,expected@,actual@],old(target)@,target@)),
-            verus_proof_expr!(pos == 2 ==> proof.len()+3 <= 8388608 &&
+            verus_proof_expr!(pos == 2 ==> target.len() <= 8388608 &&
                 mm1_line(t@,c,name@,old(proof)@,proof@)),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -1119,8 +1123,12 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((2-pos,));
-        let Some(part) = proof_part(words,pos,
-            #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(signed_words(n)))) else { break; };
+        let part = match proof_part(words,pos,total,
+            #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(signed_words(n)))) {
+            Ok(Some(part)) => part,
+            Ok(None) => break,
+            Err(file) => return Err(PairError::Capacity(file,name)),
+        };
         let [(x,ix),(y,iy),(z,iz)] = if part.decimals {
             [decimal(left,false),decimal(right,false),decimal(magnitude,false)]
         } else {
@@ -1138,7 +1146,7 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
             assert(ext_equal(fields.values(),if pos == 0 { seq![name@,expected@,actual@] }
                 else { seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@] }));
         }
-        if !written? { return Err(PairError::Capacity(part.file,name)); }
+        total = written?;
         #[cfg(verus_keep_ghost)]
         proof! {
             if pos == 1 {

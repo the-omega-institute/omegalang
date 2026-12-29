@@ -3414,20 +3414,23 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
             assert!(active);
             assert_eq!(reader.observe(&row).unwrap(), (true, decoded.clone()));
             assert_eq!(decoded, &[x, 0, y, 0, mag as u64, (mag >> 64) as u64, u64::from(exact < 0), 0]);
-            for (pos, expected, fields) in [
-                (0, [1, 1, 0, 5, 8388608, 6, 9, 0], &[3, 4, 5][..]),
-                (1, [1, 2, 1, if exact < 0 { 3 } else { 6 }, 8388605, 13, 18, 1], &[3, 6, 0, 1, 2][..]),
-                (2, [0, 2, 0, 0, 0, 0, 0, 0], &[][..]),
+            for (pos, total, expected, fields) in [
+                (0, u64::MAX, [1, 1, 0, 5, 6, 9, 0], &[3, 4, 5][..]),
+                (1, 8388608, [1, 2, 1, if exact < 0 { 3 } else { 6 }, 13, 18, 1], &[3, 6, 0, 1, 2][..]),
+                (1, 8388609, [2, 1, 0, 0, 0, 0, 0], &[][..]),
+                (2, 8388605, [0, 2, 0, 0, 0, 0, 0], &[][..]),
+                (2, 8388606, [2, 2, 1, 0, 0, 0, 0], &[][..]),
             ] {
-                let mut input = [0; 25];
+                let mut input = [0; 26];
                 input[0] = pos;
-                input[1..].copy_from_slice(&row);
+                input[1] = total;
+                input[2..].copy_from_slice(&row);
                 let (active, request) = native::interpret(part, &input).unwrap();
                 assert!(active);
                 assert_eq!(request, expected);
                 assert_eq!(transition.observe(&input).unwrap(), (true, request));
                 assert_eq!(column::generated_emit::omega_proof_part(input), (true, expected));
-                assert_eq!(&row[expected[5] as usize..expected[6] as usize], fields);
+                assert_eq!(&row[expected[4] as usize..expected[5] as usize], fields);
             }
         }
     }
