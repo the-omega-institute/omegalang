@@ -1484,17 +1484,17 @@ fn copy_charge(copies: usize, span: usize) -> u64 {
     ensures r.0 == (if !named { 2int } else if !used { 0 }
             else if size + copies * span > 4096 { 1 } else { 3 }),
         r.1 == size + copies * span, r.2 == base + added,
-        r.0 >= 2 ==> r.1 <= 4096, r.3 == if r.0 >= 2 && next == 0 { span } else { 0 },
+        r.0 >= 2 ==> r.1 <= 4096, r.3 == (r.0 >= 2 && next == 0),
 ))]
 fn group_commit(named: bool, used: bool, size: usize, copies: usize,
-    span: usize, base: usize, added: usize, next: usize) -> (u64,usize,usize,usize)
+    span: usize, base: usize, added: usize, next: usize) -> (u64,usize,usize,bool)
 {
     let extra = copy_charge(copies,span);
-    let [action,total,nodes,advance] = generated_delivery::omega_group_commit([
+    let [action,total,nodes,finish] = generated_delivery::omega_group_commit([
         named as u64, used as u64, size as u64, extra, base as u64, added as u64,
-        next as u64, span as u64,
+        next as u64,
     ]).1;
-    (action,total as usize,nodes as usize,advance as usize)
+    (action,total as usize,nodes as usize,finish == 1)
 }
 
 impl<'a> Cursor<'a> {
@@ -1585,7 +1585,7 @@ impl<'a> Cursor<'a> {
                 assert(item.name@ == self.tokens[0].raw@);
             }
             let [span] = generated_terminal::omega_copy_span([self.position as u64,end.position as u64]).1;
-            let (action, charged, after, advance) =
+            let (action, charged, after, finished) =
                 group_commit(width.is_some(),used,total,copies,span as usize,nodes,added,next);
             host.export::<D>(item,ns.module,key,width,action)?;
             #[cfg(verus_keep_ghost)]
@@ -1600,8 +1600,8 @@ impl<'a> Cursor<'a> {
                 assert(ext_equal(host.widths().take(old(host).widths().len() as int),old(host).widths()));
                 assert(host.widths()[old(host).widths().len()+i] == group_width(ws@,i as int));
             }
-            if advance != 0 {
-                self.take(advance,Slot::Span).unwrap();
+            if finished {
+                self.take(span as usize,Slot::Span).unwrap();
                 return Ok((charged,after));
             }
             i = next;

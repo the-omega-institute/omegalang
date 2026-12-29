@@ -12,19 +12,17 @@ fn file_names(i:U64) -> Reg[10]
         byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")];
 }
 
-// A new instance can reject an unused binder (0) or a token charge
-// (1), or publish a plain (2) or suffixed (3) name. Only a completed
-// group advances the source, after the host admits its last export.
-fn group_commit(named:U64,used:U64,size:U64,extra:U64,base:U64,added:U64,next:U64,span:U64) -> Reg[4]
-    witness(named=1,used=1,size=90,extra=35,base=3,added=7,next=0,span=35)
-    requires named<=1 && used<=1 && size<=4096 && extra<=16777216 && base<=4096 && added<=4096 && span<=4096
+// Reject unused binders (0) or excess tokens (1), or export a plain (2)
+// or suffixed (3) name. Commit the source only after the last export.
+fn group_commit(named:U64,used:U64,size:U64,extra:U64,base:U64,added:U64,next:U64) -> Reg[4]
+    witness(named=1,used=1,size=90,extra=35,base=3,added=7,next=0)
+    requires named<=1 && used<=1 && size<=4096 && extra<=16777216 && base<=4096 && added<=4096
     ensures result==[select(named==0,2,select(used==0,0,select(size+extra<=4096,3,1))),
-        size+extra,base+added,select(2<=result[0],select(next==0,span,0),0)]
+        size+extra,base+added,select(2<=result[0],select(next==0,1,0),0)]
 {
     let total=size+extra;
     let action=select(named==0,2,select(used==0,0,select(total<=4096,3,1)));
-    let consume=select(2<=action,select(next==0,span,0),0);
-    return [action,total,base+added,consume];
+    return [action,total,base+added,select(2<=action,select(next==0,1,0),0)];
 }
 
 // A statement reads an opening, evaluates one expression, optionally
