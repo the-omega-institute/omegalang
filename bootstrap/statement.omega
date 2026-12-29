@@ -21,6 +21,53 @@ fn entrance(done:U64,widths:U64,nodes:U64,failed:U64) -> Reg[3]
     return [step,phase,select(step==2,40,0)];
 }
 
+// Bind success (5), request the next marker (6), or process a clause or
+// the end marker. Marker modes are finish (0), fallback equality (1),
+// ordinary equality (2), guarded equality (3), complement (4), unread (5).
+// The three flags request guard scope, comparison, and result exchange.
+fn contract_effect(bound:U64,pair:U64,done:U64,mode:U64) -> Reg[4]
+    witness(bound=1,pair=1,done=1,mode=4)
+    requires bound<=1 && pair<=1 && done<=3 && mode<=5
+    ensures result[0]==select(bound==0,5,select(mode==5,6,
+            select(done==0,select(mode==2+pair,1,0),
+                select(done==1,select(pair==1,select(mode==4,2,0),select(mode==0,4,0)),
+                    select(pair==1,select(done==2,select(mode==1,3,0),select(mode==0,4,0)),0)))))
+        && result[1]==select(result[0]==1,1,select(result[0]==2,1,0))
+        && result[2]==select(result[0]==1,1,0)
+        && result[3]==select(result[0]==2,1,0)
+{
+    let finish=select(mode==0,4,0);
+    let begin=select(mode==2+pair,1,0);
+    let swap=select(pair==1,select(mode==4,2,0),finish);
+    let rest=select(pair==1,select(done==2,select(mode==1,3,0),finish),0);
+    let clause=select(done==0,begin,select(done==1,swap,rest));
+    let action=select(bound==0,5,select(mode==5,6,clause));
+    let compare=select(action==1,1,0);
+    let exchange=select(action==2,1,0);
+    return [action,select(action==1,1,select(action==2,1,0)),compare,exchange];
+}
+
+// Accept the clause reply into the success or fallback table or finish.
+// Rejection keeps the current phase and supplies no output slot.
+fn contract_commit(phase:U64,done:U64,count:U64,expected:U64,actual:U64,nodes:U64,pair:U64) -> Reg[5]
+    witness(phase=1,done=0,count=1,expected=1,actual=1,nodes=0,pair=1)
+    requires phase<=4 && done<=3 && pair<=1
+    ensures result[0]==select(phase==1,select(expected==actual,select(count==0,4,1),4),
+        select(phase==3,select(nodes==0,2,5),
+        select(phase==4,select(expected==actual,select(count==0,3,6),6),0)))
+        && result[1]==select(result[0]==1,1,select(phase==2,2,select(result[0]==2,3,done)))
+        && result[2]==select(result[0]==1,1,select(phase==2,1,0))
+        && result[3]==select(result[0]==3,1+pair,0)
+        && result[4]==select(result[0]==3,pair,0)
+{
+    let outcome=select(phase==1,select(expected==actual,select(count==0,4,1),4),
+        select(phase==3,select(nodes==0,2,5),
+        select(phase==4,select(expected==actual,select(count==0,3,6),6),0)));
+    let next=select(outcome==1,1,select(phase==2,2,select(outcome==2,3,done)));
+    let observe=select(outcome==1,1,select(phase==2,1,0));
+    return [outcome,next,observe,select(outcome==3,1+pair,0),select(outcome==3,pair,0)];
+}
+
 // Request a fixed mark (2) or a binding (3). An accepted reply advances,
 // with event 6 carrying the binding. End commits the whole span.
 fn statement_step(want:U64,span:U64,at:U64,ready:U64,seen:U64) -> Reg[4]

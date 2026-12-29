@@ -6,19 +6,6 @@ fn countdown_commit(pos:U64,saved:U64) -> Reg[2]
     return [select(saved==4,1,0),select(saved==4,pos+22,pos)];
 }
 
-// Commit to the success table (1), fallback table (2) or final result
-// (3). Reject an invalid guard (4), detached path (5) or suffix (6).
-fn contract_commit(phase:U64,count:U64,expected:U64,actual:U64,nodes:U64) -> U64
-    witness(phase=1,count=1,expected=1,actual=1,nodes=0) requires phase<=4
-    ensures result==select(phase==1,select(expected==actual,select(count==0,4,1),4),
-        select(phase==3,select(nodes==0,2,5),
-        select(phase==4,select(expected==actual,select(count==0,3,6),6),0)))
-{
-    return select(phase==1,select(expected==actual,select(count==0,4,1),4),
-        select(phase==3,select(nodes==0,2,5),
-        select(phase==4,select(expected==actual,select(count==0,3,6),6),0)));
-}
-
 // 0 continues, 1 saves the parameter index before the first local.
 // Both 2 and 3 return. Only 3 restores an index interleaved with locals.
 fn block_names(action:U64,base:U64,rows:U64) -> U64
