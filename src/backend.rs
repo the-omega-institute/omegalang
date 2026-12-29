@@ -773,10 +773,10 @@ fn row_number(low: u64, high: u64) -> u128 {
         r.numbers[2] == absolute(signed_words(r.value) as int),
 ))]
 fn row_output(c: Cell) -> ProofOutput {
-    let (_, input) = generated_rewrite::omega_row_input([
+    let (_, input) = generated_proof_bits::omega_row_input([
         matches!(c.op, Op::Sub) as u64, c.x, c.y,
     ]);
-    let words = generated_rewrite::omega_row_output(input).1;
+    let words = generated_proof_bits::omega_row_output(input).1;
     let [x,hx,y,hy,z,hz,negative,carry] =
         generated_program::omega_proof_read(words).1;
     let value = generated_proof_bits::omega_proof_value([z,hz,negative]).1;

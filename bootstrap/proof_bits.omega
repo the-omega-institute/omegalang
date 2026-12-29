@@ -1,5 +1,47 @@
 module compiler::proof_bits;
 
+// Each MM0 and MM1 conversion subtracts at most one word.
+fn row_input(sub:U64,x:U64,y:U64) -> Reg[5]
+    witness(sub=1,x=0,y=1)
+    requires sub<=1
+    ensures result==[sub,x,1,y,0]
+{
+    return [sub,x,1,y,0];
+}
+
+// Initial carry and sign, then two records [file, template, budget, count, fields...].
+// Sources 0..2 are the three unsigned two-word numbers below, in order.
+// Sources 3..6 are the name, expected term, calculation and operation.
+// Template 3 wraps a negative magnitude. Template 6 prints it directly.
+fn row_fields(value:Nat[128],x:U64,y:U64) -> Reg[24]
+    witness(value=[7,0],x=3,y=4) requires 0<=value[1]
+    ensures result==[0,select(value[1]<=0,1,0),
+        0,5,1,3,3,4,5,1,select(value[1]<=0,3,6),2,5,3,6,0,1,2,
+        x,0,y,0,
+        select(value[1]<=0,select(value[0]<=0,0,
+            18446744073709551615-(select(value[0]<=0,1,value[0])-1)),value[0]),
+        select(value[1]==2,1,0)]
+{
+    let negative=select(value[1]<=0,1,0);
+    let prev=select(value[0]<=0,1,value[0])-1;
+    let inverse=select(value[0]<=0,0,18446744073709551615-prev);
+    let high=select(value[1]==2,1,0);
+    return [0,negative,
+        0,5,1,3,3,4,5,
+        1,select(value[1]<=0,3,6),2,5,3,6,0,1,2,
+        x,0,y,0,
+        select(value[1]<=0,inverse,value[0]),high];
+}
+
+// Only the calculation uses the bias. Both lines use the original low words.
+fn row_output(sub:U64,x:Nat[128],y:Nat[128]) -> Reg[24]
+    witness(sub=1,x=[0,1],y=[1,0])
+    requires sub<=1 && 1<=x[1] && x[1]<=1 && y[1]<=0
+    ensures result==row_fields(select(sub<=0,x+y,x-y),x[0],y[0])
+{
+    return row_fields(select(sub<=0,x+y,x-y),x[0],y[0]);
+}
+
 // Convert the proof row's unsigned magnitude to two's-complement words.
 // Negating a zero low word carries the increment into the high word.
 fn proof_value(m:Reg[2],negative:U64) -> Reg[2]

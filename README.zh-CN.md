@@ -460,7 +460,7 @@ Rust 把规范化的完整初始区间交给 Omega。例如初值可以是 `[0,6
 
 [order_plan](bootstrap/expr.omega) 从低字向高字比较，逐节点决定操作数和下一位置。高字相同时沿用低字的判断。例如低字在前时，`[0,1]` 大于 `[MAX,0]`，小于 `[1,1]`。`<=` 的最低字只需一次比较。相等判断和所有更高字还要反向比较。查找已有比较链时只请求读取节点。新建比较链时按计划绑定节点，检查返回值的位宽，成功后才前进。[seed](bootstrap/wiring.omega) 对单字标量直接选取分支，寄存器和多字标量的各输出位置共用一次比较的布尔结果。完整命中已有投影时跳过比较节点，仍逐字检查复用值的位宽，包括只有一个字的标量。
 
-[select_word](bootstrap/wiring.omega) 给构造比较和匹配契约提供相同的真值 1 和假值 0。Rust 绑定选择条件、比较基准和两个候选值。Omega 在逐字取值时比较 `1 <= flag`，在查表时比较 `index <= position`。例如，重新编译 [row_output](bootstrap/rewrite.omega) 后，`0 - 1` 的两个字都要取减法结果，得到负数并使用 MM1 模板 3。`0 + 1` 的两个字都要取加法结果，得到正数并使用模板 6。
+[select_word](bootstrap/wiring.omega) 给构造比较和匹配契约提供相同的真值 1 和假值 0。Rust 绑定选择条件、比较基准和两个候选值。Omega 在逐字取值时比较 `1 <= flag`，在查表时比较 `index <= position`。例如，重新编译 [row_output](bootstrap/proof_bits.omega) 后，`0 - 1` 的两个字都要取减法结果，得到负数并使用 MM1 模板 3。`0 + 1` 的两个字都要取加法结果，得到正数并使用模板 6。
 
 [Verus](src/syntax.rs) 核对每一步的推进、节点取值和最多 64 个字组成的无符号整数比较。函数体构造和契约查找共用输出位置与两侧操作数。Omega 在读完最后一个字时停止，只在第一次比较时取真分支。Rust 传回刚建立或查到的 SSA 引用。即使第二次比较仍在第零字，Omega 也会使用这个结果。例如判断 `3 == 4` 时，`3 <= 4` 成立，仍要保留 `4 <= 3` 不成立的结果。对每次单字选择，MM0 在见证输入上核验差值和选中值加零这两次算术转换。[词法规则](bootstrap/tokens.omega) 用选择识别字节类别和最长复合运算符。
 
@@ -530,9 +530,9 @@ Rust 按编号取出对应定义。[Verus](src/backend.rs) 对照原始 SSA，�
 
 同一对中的 MM0 和 MM1 都写出成功后，Omega 才推进位置。只有单条轨迹含 2 至 4,072 次转换且刚好到达末尾时，规则才报告结束。长度不合法或位置越过末尾都会被拒绝。一处写入失败时，Omega 要求 Rust 恢复两份缓冲区，连同本条轨迹中此前写好的各对一起撤回。
 
-[Omega](bootstrap/rewrite.omega) 指定每次转换的两组字段。MM0 依次读取定理名、预期数字和实际位表达式。MM1 依次读取同一个名字、运算、左值、右值和结果的绝对值。例如交换加数 1 和 2，和仍为 3，位表达式和 MM1 指令都会改变。
+[Omega](bootstrap/proof_bits.omega) 指定每次转换的两组字段。MM0 依次读取定理名、预期数字和实际位表达式。MM1 依次读取同一个名字、运算、左值、右值和结果的绝对值。例如交换加数 1 和 2，和仍为 3，位表达式和 MM1 指令都会改变。
 
-[proof_rows](bootstrap/emit.omega) 提供九个模板，其中三个用于定理名 `@_witness`、`@_trace@` 和 `@_sound`。[row_fields](bootstrap/rewrite.omega) 提供算术模板与字段次序，[proof_part](bootstrap/emit.omega) 给出下一位置、目标文件、模板、字段范围、实际字节上限，以及是否需要十进制参数。[写入程序](src/backend.rs) 先写 MM0 声明，再请求 MM1 指令。声明超限时优先报告该错误，即使 MM1 模板也损坏或将要超限。两份缓冲均恢复原内容。
+[proof_rows](bootstrap/emit.omega) 提供九个模板，其中三个用于定理名 `@_witness`、`@_trace@` 和 `@_sound`。[row_fields](bootstrap/proof_bits.omega) 提供算术模板与字段次序，[proof_part](bootstrap/emit.omega) 给出下一位置、目标文件、模板、字段范围、实际字节上限，以及是否需要十进制参数。[写入程序](src/backend.rs) 先写 MM0 声明，再请求 MM1 指令。声明超限时优先报告该错误，即使 MM1 模板也损坏或将要超限。两份缓冲均恢复原内容。
 
 三种名字都先填标签。中间一种请求第二个字段，Rust 此时才把序号转成十进制。例如把 `xor_site_trace1` 的两个字段反过来，会得到 `1_tracexor_site`。即使两份文件写出相同的错名，编译 MM1 时仍会报错。
 
