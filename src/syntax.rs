@@ -2918,6 +2918,48 @@ fn statement_effect(kind: u64, first_end: u64, last_end: u64) -> [u64;6] {
     generated_delivery::omega_statement_effect([kind,first_end,last_end]).1
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires bind <= 1, reply <= 2,
+    ensures r == if bind == 0 || reply == 1 { 2int } else if reply == 0 { 1 } else { 0 },
+))]
+pub(crate) fn statement_commit(bind: u64, reply: u64) -> u64 {
+    generated_delivery::omega_statement_commit([bind,reply]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(names).readable(), bind <= 1, bind == 1 ==> name.is_some(),
+        value.lanes.len() > 0, value.bits <= 4096,
+    ensures final(names).readable(),
+        if bind == 0 { r == Ok(Some(value)) && *final(names) == *old(names) }
+        else {
+            let key = name.unwrap().spec_bytes();
+            if old(names).contains(key) || old(names).values.len() >= 4096 {
+                r == Err(()) && *final(names) == *old(names)
+            } else {
+                r == Ok(None) && installed(*old(names),*final(names),key,value)
+            }
+        },
+))]
+fn bind_statement(names: &mut Symbols<Value>, name: Option<&str>, value: Value, bind: u64)
+    -> Result<Option<Value>,()>
+{
+    if statement_commit(bind,0) == 2 { return Ok(Some(value)); }
+    let mut key = Vec::new();
+    key.extend_from_slice(name.unwrap().as_bytes());
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(key@ == name.unwrap().spec_bytes()); }
+    let inserted = names.bind(key,value).is_some();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if inserted {
+            assert(ext_equal(names.keys@.drop_last(),old(names).keys@));
+            assert(installed(*old(names),*names,name.unwrap().spec_bytes(),value));
+            names.readable_result(*old(names),value);
+        }
+    }
+    if statement_commit(bind,2 - inserted as u64) == 2 { Ok(None) } else { Err(()) }
+}
+
 #[derive(Debug)]
 pub(crate) enum StatementError<'a> {
     Mark(u64, &'a str),
@@ -3342,32 +3384,24 @@ impl<'a> Cursor<'a> {
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(log@.drop_last(),old(log)@)); }
 
-        let result = if bind == 1 {
-            let mut key = Vec::new();
-            key.extend_from_slice(captured.unwrap().as_bytes());
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(key@ == old(self).tokens@[1].raw.spec_bytes());
-                assert(*names == *old(names));
-                assert(value == log@.last().3);
-            }
-            if names.bind(key,value).is_none() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if bind == 1 { assert(captured.unwrap().spec_bytes() == old(self).tokens@[1].raw.spec_bytes()); }
+            assert(*names == *old(names) && value == log@.last().3);
+        }
+        let result = match bind_statement(names,captured,value,bind) {
+            Ok(result) => result,
+            Err(()) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert(old(names).contains(old(self).tokens@[1].raw.spec_bytes()) || old(names).values.len() >= 4096);
+                    assert(bind == 1 && code[0] == 1);
                     assert(*names == *old(names));
+                    assert(old(names).contains(old(self).tokens@[1].raw.spec_bytes())
+                        || old(names).values.len() >= 4096);
                 }
                 return Err(StatementError::Reassignment);
             }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(ext_equal(names.keys@.drop_last(),old(names).keys@));
-                let ts = old(self).tokens@;
-                assert(installed(*old(names),*names,ts[1].raw.spec_bytes(),value));
-                names.readable_result(*old(names),value);
-            }
-            None
-        } else { Some(value) };
+        };
 
         #[cfg(verus_keep_ghost)]
         let tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
