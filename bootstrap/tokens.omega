@@ -245,3 +245,16 @@ fn signature_window(prior:U64) -> Reg[4]
     let at=select(prior==0,1,pair);
     return [pair,at,at+1,select(prior<=1,at+2,0)];
 }
+
+// A completed token may be borrowed only between two character
+// boundaries. The caller supplies 0 for the exclusive end at EOF.
+fn token_span(first:U64,after:U64) -> Reg[2]
+    witness(first=34,after=0)
+    requires first<=255 && after<=255
+    ensures result==[select(select(first<=127,1,select(first<=191,0,1))==1,
+        select(after<=127,1,select(after<=191,0,1)),0),kind(first)]
+{
+    let begin=select(first<=127,1,select(first<=191,0,1));
+    let end=select(after<=127,1,select(after<=191,0,1));
+    return [select(begin==1,end,0),kind(first)];
+}
