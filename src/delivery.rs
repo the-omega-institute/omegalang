@@ -95,20 +95,20 @@ pub(crate) fn replay_cursor(start: usize, pos: usize, count: usize, reply: u64) 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == if replay { label } else { 0usize },
-        r.1 == if replay && held > 0 { 0u64 }
+    ensures r.0 == replay, r.1 == if replay { label } else { 0usize },
+        r.2 == if replay && held > 0 { 0u64 }
             else if prefix > nodes { 1 }
             else if !replay { 3 }
             else if width[0] != width[1] { 2 }
             else { 4 },
 ))]
 pub(crate) fn proof_row_plan(replay: bool, label: usize, held: usize,
-                             prefix: usize, nodes: usize, width: [usize;2]) -> (usize,u64) {
-    let [label,action] = generated_delivery::omega_proof_record([
+                             prefix: usize, nodes: usize, width: [usize;2]) -> (bool,usize,u64) {
+    let [label_kind,label,action] = generated_delivery::omega_proof_record([
         replay as u64,label as u64,held as u64,prefix as u64,nodes as u64,
         width[0] as u64,width[1] as u64,
     ]).1;
-    (label as usize,action)
+    (label_kind == 1,label as usize,action)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

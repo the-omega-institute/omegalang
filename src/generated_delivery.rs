@@ -289,10 +289,10 @@ pub fn omega_replay_cursor(x: [u64; 3]) -> (bool, [u64; 4]) {
                 let t8 = if (x[0] as int) <= (0u64 as int) { t7 as int } else { x[1] as int };
                 let t9 = if (0u64 as int) <= (t6 as int) { t4 as int } else { 0u64 as int };
                 let t10 = if (t6 as int) <= (0u64 as int) { t9 as int } else { 0u64 as int };
-                r.1[0] == t8 && r.1[1] == t10
+                r.1[0] == x[0] && r.1[1] == t8 && r.1[2] == t10
             },
 ))]
-pub fn omega_proof_record(x: [u64; 7]) -> (bool, [u64; 2]) {
+pub fn omega_proof_record(x: [u64; 7]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 1u64);
     let t0 = if x[6] <= x[5] { 4u64 } else { 2u64 };
     let t1 = if x[5] <= x[6] { t0 } else { 2u64 };
@@ -305,7 +305,7 @@ pub fn omega_proof_record(x: [u64; 7]) -> (bool, [u64; 2]) {
     let t8 = if x[0] <= 0u64 { t7 } else { x[1] };
     let t9 = t4;
     let t10 = if t6 <= 0u64 { t9 } else { 0u64 };
-    (true, [t8, t10])
+    (true, [x[0], t8, t10])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

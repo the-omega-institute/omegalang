@@ -53,20 +53,20 @@ fn replay_cursor(pos:U64,count:U64,reply:U64) -> Reg[4]
     return [next,clear,select(reply==2,0,retain),retain];
 }
 
+// Select the definition name (0) or the absolute replay label (1).
 // After naming, keep a pending replay (0), reject shape (1), reject
 // arity (2), read the definition witness (3), or read the replay (4).
-// Only replay can supply a previously recorded row or a different arity.
-fn proof_record(replay:U64,label:U64,held:U64,prefix:U64,nodes:U64,width:Reg[2]) -> Reg[2]
+fn proof_record(replay:U64,label:U64,held:U64,prefix:U64,nodes:U64,width:Reg[2]) -> Reg[3]
     witness(replay=1,label=256,held=0,prefix=2,nodes=3,width=[2,2])
     requires replay<=1
-    ensures result==[select(replay==0,0,label),
+    ensures result==[replay,select(replay==0,0,label),
         select(select(replay==0,0,held)==0,
             select(prefix<=nodes,select(replay==0,3,select(width[0]==width[1],4,2)),1),0)]
 {
     let record=select(replay==0,3,select(width[0]==width[1],4,2));
     let checked=select(prefix<=nodes,record,1);
     let pending=select(replay==0,0,held);
-    return [select(replay==0,0,label),select(pending==0,checked,0)];
+    return [replay,select(replay==0,0,label),select(pending==0,checked,0)];
 }
 
 // Pass through the action and value and decode the ordered conversion records.
