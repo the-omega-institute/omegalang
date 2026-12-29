@@ -114,16 +114,6 @@ fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[3]
 }
 
 
-// Length followed by pairs of action and mark. 1 reads a body mark, 2
-// reads an operand mark. Actions 3..6 bind index, extent, state and type.
-fn range_order(frame:U64) -> Reg[21]
-    witness(frame=2) requires 1<=frame && frame<=2
-    ensures result==[select(frame==2,10,6),3,0,1,31,1,25,1,32,4,0,
-        frame,select(frame==2,8,28),5,0,2,18,6,0,2,19]
-{
-    return [select(frame==2,10,6),3,0,1,31,1,25,1,32,4,0,
-        frame,select(frame==2,8,28),5,0,2,18,6,0,2,19];
-}
 
 // 0/1 walk operands in the planned direction. 2 builds roots, 3 expands
 // sums, 4 compares terms, 5 restores a path, 6 collects local checks.
