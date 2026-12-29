@@ -3386,53 +3386,47 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
         for sub in [false, true] {
             let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
             let mag = exact.unsigned_abs();
-            for slot in 0..=2 {
-                let args = [slot, sub as u64, x, 1, y, 0];
-                let (active, row) = native::interpret(f, &args).unwrap();
+            let args = [sub as u64, x, 1, y, 0];
+            let (active, row) = native::interpret(f, &args).unwrap();
+            assert!(active);
+            assert_eq!(row[1], u64::from(exact < 0));
+            assert_eq!(row[10], if exact < 0 { 3 } else { 6 });
+            assert_eq!(&row[18..24], &[x, 0, y, 0, mag as u64, (mag >> 64) as u64]);
+            assert_eq!(b.observe(&args).unwrap(), (true, row.clone()));
+            let (ok, generated) = column::generated_rewrite::omega_row_output(args);
+            assert!(ok);
+            assert_eq!(row, generated);
+            let (active, decoded) = native::interpret(read, &row).unwrap();
+            assert!(active);
+            assert_eq!(reader.observe(&row).unwrap(), (true, decoded.clone()));
+            assert_eq!(decoded, &[x, 0, y, 0, mag as u64, (mag >> 64) as u64, u64::from(exact < 0), 0]);
+            for (pos, expected, fields) in [
+                (0, [1, 1, 0, 5, 8388608, 6, 9, 0], &[3, 4, 5][..]),
+                (1, [1, 2, 1, if exact < 0 { 3 } else { 6 }, 8388605, 13, 18, 1], &[3, 6, 0, 1, 2][..]),
+                (2, [0, 2, 0, 0, 0, 0, 0, 0], &[][..]),
+            ] {
+                let mut input = [0; 25];
+                input[0] = pos;
+                input[1..].copy_from_slice(&row);
+                let (active, request) = native::interpret(part, &input).unwrap();
                 assert!(active);
-                assert_eq!(row[1], u64::from(exact < 0));
-                assert_eq!(row[10], if exact < 0 { 3 } else { 6 });
-                assert_eq!(&row[18..24], &[x, 0, y, 0, mag as u64, (mag >> 64) as u64]);
-                assert_eq!(row[25], slot);
-                assert_eq!(b.observe(&args).unwrap(), (true, row.clone()));
-                let (ok, generated) = column::generated_rewrite::omega_row_output(args);
-                assert!(ok);
-                assert_eq!(row, generated);
-                let (active, decoded) = native::interpret(read, &row).unwrap();
-                assert!(active);
-                assert_eq!(reader.observe(&row).unwrap(), (true, decoded.clone()));
-                assert_eq!(&decoded[..8], &[x, 0, y, 0, mag as u64, (mag >> 64) as u64, u64::from(exact < 0), 0]);
-                let fields = |i: usize| &row[decoded[i] as usize..decoded[i + 1] as usize];
-                assert_eq!(decoded[8], slot);
-                assert_eq!(fields(9), if slot == 1 { &[1, 0][..] } else { &[1][..] });
-                for (pos, expected, fields) in [
-                    (0, [1, 1, 0, 5, 8388608, 6, 9, 0], &[3, 4, 5][..]),
-                    (1, [1, 2, 1, if exact < 0 { 3 } else { 6 }, 8388605, 13, 18, 1], &[3, 6, 0, 1, 2][..]),
-                    (2, [0, 2, 0, 0, 0, 0, 0, 0], &[][..]),
-                ] {
-                    let mut input = [0; 29];
-                    input[0] = pos;
-                    input[1..].copy_from_slice(&row);
-                    let (active, request) = native::interpret(part, &input).unwrap();
-                    assert!(active);
-                    assert_eq!(request, expected);
-                    assert_eq!(transition.observe(&input).unwrap(), (true, request));
-                    assert_eq!(column::generated_emit::omega_proof_part(input), (true, expected));
-                    assert_eq!(&row[expected[5] as usize..expected[6] as usize], fields);
-                }
+                assert_eq!(request, expected);
+                assert_eq!(transition.observe(&input).unwrap(), (true, request));
+                assert_eq!(column::generated_emit::omega_proof_part(input), (true, expected));
+                assert_eq!(&row[expected[5] as usize..expected[6] as usize], fields);
             }
         }
     }
-    for args in [[0, 1, 9, 0, 3, 0], [1, 1, 3, 1, 9, 1], [2, 0, 3, 2, 9, 0]] {
+    for args in [[1, 9, 0, 3, 0], [1, 3, 1, 9, 1], [0, 3, 2, 9, 0], [2, 3, 1, 9, 0]] {
         assert!(native::interpret(f, &args).is_err());
         assert!(b.observe(&args).is_err());
     }
-    let (_, row) = native::interpret(f, &[1, 1, 5, 1, 6, 0]).unwrap();
-    let mut bad_name = row.clone();
-    bad_name[0] = 3;
-    assert!(native::interpret(read, &bad_name).is_err());
-    assert!(reader.observe(&bad_name).is_err());
-    let mut input = [0; 29];
+    let (_, row) = native::interpret(f, &[1, 5, 1, 6, 0]).unwrap();
+    let mut bad_carry = row.clone();
+    bad_carry[0] = 2;
+    assert!(native::interpret(read, &bad_carry).is_err());
+    assert!(reader.observe(&bad_carry).is_err());
+    let mut input = [0; 25];
     input[1..].copy_from_slice(&row);
     for (index, value) in [(0, 3), (5, 0), (6, 4), (12, 3), (13, 6)] {
         let mut bad = input;
@@ -3458,9 +3452,9 @@ fn trace_arithmetic_preserves_the_signed_result_and_ignores_padding() {
         for &y in &ends {
             for sub in [false, true] {
                 let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
-                let (ok, input) = column::generated_rewrite::omega_row_input([1, sub as u64, x, y]);
+                let (ok, input) = column::generated_rewrite::omega_row_input([sub as u64, x, y]);
                 assert!(ok);
-                assert_eq!(input, [1, sub as u64, x, 1, y, 0]);
+                assert_eq!(input, [sub as u64, x, 1, y, 0]);
                 let (active, row) = column::generated_rewrite::omega_row_output(input);
                 assert!(active);
                 let mag = exact.unsigned_abs();
@@ -3468,7 +3462,7 @@ fn trace_arithmetic_preserves_the_signed_result_and_ignores_padding() {
                 assert_eq!(row[1], u64::from(exact < 0));
                 assert_eq!(row[17], 2);
                 assert_eq!(row[10], if exact < 0 { 3 } else { 6 });
-                assert_eq!(row[24], 0);
+                assert_eq!(row[0], 0);
                 let n = row[23] as i128 * radix + row[22] as i128;
                 assert_eq!(if row[1] == 1 { -n } else { n }, exact);
             }
