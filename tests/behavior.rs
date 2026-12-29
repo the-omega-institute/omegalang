@@ -3368,7 +3368,7 @@ fn rebuilding_xor_site_records_the_comparison_before_the_selected_word() {
 
 #[test]
 fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
-    let fs = front::parse(include_str!("../bootstrap/rewrite.omega")).unwrap();
+    let fs = front::parse(include_str!("../bootstrap/proof_bits.omega")).unwrap();
     let f = fs.iter().find(|f| f.name == "row_output").unwrap();
     proof::validate(f).unwrap();
     let b = finite::encode(f).unwrap();
@@ -3393,7 +3393,7 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
             assert_eq!(row[10], if exact < 0 { 3 } else { 6 });
             assert_eq!(&row[18..24], &[x, 0, y, 0, mag as u64, (mag >> 64) as u64]);
             assert_eq!(b.observe(&args).unwrap(), (true, row.clone()));
-            let (ok, generated) = column::generated_rewrite::omega_row_output(args);
+            let (ok, generated) = column::generated_proof_bits::omega_row_output(args);
             assert!(ok);
             assert_eq!(row, generated);
             let (active, decoded) = native::interpret(read, &row).unwrap();
@@ -3452,10 +3452,10 @@ fn trace_arithmetic_preserves_the_signed_result_and_ignores_padding() {
         for &y in &ends {
             for sub in [false, true] {
                 let exact = if sub { x as i128 - y as i128 } else { x as i128 + y as i128 };
-                let (ok, input) = column::generated_rewrite::omega_row_input([sub as u64, x, y]);
+                let (ok, input) = column::generated_proof_bits::omega_row_input([sub as u64, x, y]);
                 assert!(ok);
                 assert_eq!(input, [sub as u64, x, 1, y, 0]);
-                let (active, row) = column::generated_rewrite::omega_row_output(input);
+                let (active, row) = column::generated_proof_bits::omega_row_output(input);
                 assert!(active);
                 let mag = exact.unsigned_abs();
                 assert_eq!(&row[18..24], &[x, 0, y, 0, mag as u64, (mag >> 64) as u64]);

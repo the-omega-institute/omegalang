@@ -1644,13 +1644,13 @@ batches. For each conversion the rules check the MM0 declaration before
 the MM1 instruction. Each file has an 8 MiB limit, including the three
 closing bytes of the MM1 script.
 
-[Omega](bootstrap/rewrite.omega) specifies both field lists for a conversion.
+[Omega](bootstrap/proof_bits.omega) specifies both field lists for a conversion.
 MM0 reads the name, expected digits and actual bit expression. MM1 reads
 the same name, operation, left operand, right operand and result magnitude.
 For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
-and `@_sound`. [row_fields](bootstrap/rewrite.omega) selects the arithmetic
+and `@_sound`. [row_fields](bootstrap/proof_bits.omega) selects the arithmetic
 templates and orders their arguments. [proof_part](bootstrap/emit.omega) returns the
 next cursor, destination, template, field range, exact byte limit and decimal request.
 The [writer](src/backend.rs) writes the MM0 declaration before requesting
@@ -1698,7 +1698,7 @@ templates. Placeholders in supplied bytes stay literal.
 [Verus](src/backend.rs) checks these bindings relative to the supplied
 resources and templates. The host still supplies the actual files.
 
-[row_input](bootstrap/rewrite.omega) widens the two operands to
+[row_input](bootstrap/proof_bits.omega) widens the two operands to
 `[x,1]` and `[y,0]` in low-word-first order. Adding `2^64` to `x` lets
 one subtraction fit even when `x < y`. `row_output` sets the initial carry
 or borrow to zero and supplies the sign and three ordered pairs of words.
@@ -2021,7 +2021,7 @@ order without adding new nodes or lanes.
 values (1 and 0) when building the comparison and matching the contract.
 Rust binds the selector, pivot and two arms. Omega orders the comparison
 as `1 <= flag` for each output word and `index <= position` for a table.
-For example, rebuilding [row_output](bootstrap/rewrite.omega) must keep
+For example, rebuilding [row_output](bootstrap/proof_bits.omega) must keep
 both words of the subtraction for `0 - 1` (negative, MM1 template 3)
 and both words of the addition for `0 + 1` (positive, template 6).
 
