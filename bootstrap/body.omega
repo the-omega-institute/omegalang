@@ -241,12 +241,3 @@ fn block_effect(read:U64,detached:U64) -> Reg[6]
 {
     return [read+detached,detached,1,select(read==detached,1,0),detached,select(read==detached,2,1)];
 }
-
-// A named operand or literal supplies a ready value, and a dynamic
-// read or completed call supplies a lower request. A fold opens scope.
-fn fetch_reply(form:U64,ready:U64) -> U64
-    witness(form=5,ready=1) requires form<=5 && ready<=2
-    ensures result==select(form==4,7,select(form==5,select(ready==2,5,ready+ready),select(form<=2,select(form==0,0,1),2)))
-{
-    return select(form==4,7,select(form==5,select(ready==2,5,ready+ready),select(form<=2,select(form==0,0,1),2)));
-}
