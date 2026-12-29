@@ -2504,7 +2504,9 @@ full value. Both a reused and a new temporary keep the requested width
 check. For example, reusing an eight-bit sum still requires `t0 <= 255`.
 Borrowing the source of a proven identity such as `x+0` reuses the
 existing checks. The generated insertion plan selects whether to consult
-the frozen body after an exact miss. `equation_read` selects when to read
+the frozen body after an exact miss. On append it returns the new SSA slot
+and the directory insertion rank together. Rust applies both writes in the
+same branch. `equation_read` selects when to read
 those representatives for an equation. Omega selects the right operand
 from the stored projection match and requests the frozen body only for
 distinct sources at the original boundary. Regrouping compares that
@@ -2514,9 +2516,9 @@ normalized pair and skips an already bound equation.
 operand needs. The compiler keeps the largest count across both ends of
 all recorded checks. Given this count and the original body length,
 `regroup` selects the operands for an exact comparison. After that
-comparison, [equation_commit](bootstrap/validation.omega) returns the cutoff
-and the sources of both output operands. The host uses one cutoff for the
-SSA nodes and their lookup entries.
+comparison, [equation_commit](bootstrap/validation.omega) returns the cutoff,
+both output sources and whether to remove a temporary suffix. One host
+operation applies that cutoff to the SSA nodes and their lookup entries.
 For example, a call that checks `y+z` in `x+cap(y+z)` still needs its
 temporary. [Verus](src/syntax.rs) checks the count update and the
 preservation of the body, directory and required slots when removing

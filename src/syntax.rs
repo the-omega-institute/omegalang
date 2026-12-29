@@ -10956,18 +10956,19 @@ fn sum_order(enabled: bool, sum: bool, body: usize, size: usize, checks: usize, 
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires body <= size <= 4096, side <= 2,
-    ensures r == if !matched || side == 0 { (size,pair) }
-        else if side == 1 { (body,(pair.0,pair.0)) }
-        else { (body,(pair.1,pair.1)) },
+    ensures r.0 == if !matched || side == 0 { size } else { body },
+        r.1 == if !matched || side == 0 { pair }
+            else if side == 1 { (pair.0,pair.0) } else { (pair.1,pair.1) },
+        r.2 == (r.0 < size),
 ))]
 fn equation_commit(body: usize, size: usize, side: u64, matched: bool, pair: (Atom,Atom))
-    -> (usize,(Atom,Atom))
+    -> (usize,(Atom,Atom),bool)
 {
-    let (_, [keep, x, y]) = generated_validation::omega_equation_commit([
+    let (_, [keep, x, y, rewind]) = generated_validation::omega_equation_commit([
         body as u64, size as u64, side, matched as u64,
     ]);
     let slots = [pair.0,pair.1];
-    (keep as usize,(slots[x as usize],slots[y as usize]))
+    (keep as usize,(slots[x as usize],slots[y as usize]),rewind == 1)
 }
 
 impl WordCache {
@@ -11073,15 +11074,14 @@ impl NodeIndex {
                 (side,matched)
             }
         };
-        let (keep, result) = equation_commit(body,nodes.len(),side,matched,eq);
+        let (keep, result, rewind) = equation_commit(body,nodes.len(),side,matched,eq);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(nodes@.take(nodes.len() as int),nodes@));
             assert(ext_equal(self.entries().take(nodes.len() as int),self.entries()));
         }
-        if keep < nodes.len() {
-            self.rewind(keep);
-            nodes.truncate(keep);
+        if rewind {
+            self.rewind(nodes,keep);
         }
         #[cfg(verus_keep_ghost)]
         proof! {

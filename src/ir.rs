@@ -734,7 +734,7 @@ impl NodeIndex {
                   cache: &mut WordCache) -> Intern {
         let key = node.lookup_key();
         let found = self.lookup(&key);
-        let earlier = match found { Ok(slot) => slot, Err(_) => nodes.len() };
+        let (earlier, gap) = match found { Ok(slot) => (slot,0), Err(gap) => (nodes.len(),gap) };
         #[cfg(verus_keep_ghost)]
         proof! {
             if let Ok(slot) = found {
@@ -752,18 +752,23 @@ impl NodeIndex {
                 }
             }
         }
-        let action = intern(nodes, node, base, body, earlier, cache);
-        if let (Intern::Append(i), Err(p)) = (&action, found) {
-            self.insert(p, key, *i);
+        let (action, rank) = insertion_plan(nodes, node, base, body, earlier, gap, cache);
+        if let Intern::Append(i) = action {
+            self.insert(rank, key, i);
+            nodes.push(node);
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(nodes@.take(body as int),old(nodes)@.take(body as int))); }
         }
         action
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), count <= old(self).entries().len(),
+        requires old(self).valid(), old(self).entries().len() == old(nodes).len(),
+            count <= old(nodes).len(),
         ensures final(self).valid(), final(self).entries() == old(self).entries().take(count as int),
+            final(nodes)@ == old(nodes)@.take(count as int),
     ))]
-    pub fn rewind(&mut self, count: usize) {
+    pub fn rewind(&mut self, nodes: &mut Vec<Node>, count: usize) {
         while self.rows.len() > count {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
@@ -776,6 +781,7 @@ impl NodeIndex {
             verus_builtin::decreases((self.rows.len(),));
             self.pop();
         }
+        nodes.truncate(count);
     }
 }
 
@@ -839,79 +845,79 @@ impl WordCache {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires base + used <= 4096, earlier <= used, body <= used,
+    requires base + used <= 4096, earlier <= used, body <= used, gap <= used,
         match lookup { Lookup::Equivalent(i) => i < body, _ => true },
     ensures ({
         let fresh = (if base + used < 4096 { 4u64 } else { 0u64 }, used);
-        r == if earlier < used { (3u64,earlier) } else if used != body || !enabled { fresh }
+        (r.0,r.1) == if earlier < used { (3u64,earlier) } else if used != body || !enabled { fresh }
             else { match lookup {
                 Lookup::Direct => fresh,
                 Lookup::Contract => (1u64,used),
                 Lookup::Source(_) => (2u64,used),
                 Lookup::Equivalent(i) => (3u64,i),
             } }
-    }),
+    }), r.2 == if r.0 == 4 { gap } else { 0 },
 ))]
-fn position(base: usize, used: usize, earlier: usize, body: usize, enabled: bool, lookup: Lookup) -> (u64,usize) {
+fn position(base: usize, used: usize, earlier: usize, body: usize, enabled: bool, lookup: Lookup,
+    gap: usize) -> (u64,usize,usize)
+{
     let (mode, other) = match lookup {
         Lookup::Direct => (0u64, 0usize),
         Lookup::Contract => (1, 0),
         Lookup::Source(_) => (2, 0),
         Lookup::Equivalent(i) => (3, i),
     };
-    let (_, [action,slot]) = generated_ssa::omega_intern([
-        base as u64, used as u64, earlier as u64, body as u64, enabled as u64, mode, other as u64,
+    let (_, [action,slot,rank]) = generated_ssa::omega_intern([
+        base as u64, used as u64, earlier as u64, body as u64, enabled as u64, mode, other as u64, gap as u64,
     ]);
-    (action,slot as usize)
+    (action,slot as usize,rank as usize)
 }
 
 // Retain the exact search result across the one optional read of the
 // frozen body's representatives. The directory is unchanged until append.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires base + old(nodes).len() <= 4096, body <= old(nodes).len(), earlier <= old(nodes).len(),
-        old(cache).aligned(old(nodes)@.take(body as int)),
-    ensures final(cache).aligned(final(nodes)@.take(body as int)),
-        final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
+    requires base + nodes.len() <= 4096, body <= nodes.len(), earlier <= nodes.len(), gap <= nodes.len(),
+        old(cache).aligned(nodes@.take(body as int)),
+    ensures final(cache).aligned(nodes@.take(body as int)),
         ({
-            let n = old(nodes).len();
+            let n = nodes.len();
             let fresh = if base + n < 4096 { Intern::Append(n as usize) } else { Intern::Full };
-            if earlier < n { r == Intern::Reuse(earlier) && *final(cache) == *old(cache) }
-            else if n != body || *old(cache) is Off { r == fresh && *final(cache) == *old(cache) }
-            else { *final(cache) is Ready && (r == fresh || alternate(r,node,old(nodes)@)) }
+            if earlier < n { r.0 == Intern::Reuse(earlier) && *final(cache) == *old(cache) }
+            else if n != body || *old(cache) is Off { r.0 == fresh && *final(cache) == *old(cache) }
+            else { *final(cache) is Ready && (r.0 == fresh || alternate(r.0,node,nodes@)) }
         }),
-        match r {
-            Intern::Append(i) => i == old(nodes).len() && final(nodes)@ == old(nodes)@.push(node),
-            Intern::Reuse(i) => i < old(nodes).len() && final(nodes)@ == old(nodes)@,
-            _ => final(nodes)@ == old(nodes)@,
+        match r.0 {
+            Intern::Append(i) => earlier == nodes.len() && i == nodes.len() && base + i < 4096 && r.1 == gap,
+            Intern::Reuse(i) => i < nodes.len(),
+            _ => true,
         },
-        base + final(nodes).len() <= 4096,
 ))]
-pub fn intern(nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
-    earlier: usize, cache: &mut WordCache) -> Intern
+fn insertion_plan(nodes: &[Node], node: Node, base: usize, body: usize, earlier: usize,
+    gap: usize, cache: &mut WordCache) -> (Intern,usize)
 {
     let used = nodes.len();
     let enabled = !matches!(cache, WordCache::Off);
     let mut view = Lookup::Contract;
-    let mut step = position(base, used, earlier, body, enabled, view);
+    let mut step = position(base, used, earlier, body, enabled, view, gap);
     if step.0 == 1 {
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(nodes@.take(body as int), nodes@)); }
         cache.prepare(nodes);
         let WordCache::Ready(w) = cache else { unreachable!() };
         view = w.lookup(node);
-        step = position(base, used, earlier, body, enabled, view);
+        step = position(base, used, earlier, body, enabled, view, gap);
     }
-    let (action,slot) = step;
-    if action == 0 { return Intern::Full; }
-    if action == 2 {
-        let Lookup::Source(a) = view else { unreachable!() };
-        return Intern::Source(a);
-    }
-    if action == 3 { return Intern::Reuse(slot); }
-    nodes.push(node);
-    #[cfg(verus_keep_ghost)]
-    proof! { assert(ext_equal(nodes@.take(body as int), old(nodes)@.take(body as int))); }
-    Intern::Append(slot)
+    let (action,slot,rank) = step;
+    let result = match action {
+        0 => Intern::Full,
+        2 => {
+            let Lookup::Source(a) = view else { unreachable!() };
+            Intern::Source(a)
+        }
+        3 => Intern::Reuse(slot),
+        _ => Intern::Append(slot),
+    };
+    (result,rank)
 }
 
 #[cfg(verus_keep_ghost)]

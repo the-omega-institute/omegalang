@@ -8681,8 +8681,7 @@ fn ssa_directory_rolls_back_only_the_temporary_suffix() {
     let other = Binary(Add, Const(1), Param(0));
     assert_eq!(index.record(&mut nodes, other, 0, 4096, &mut WordCache::Off), Full);
     for keep in [4096, 2047, 1, 0] {
-        index.rewind(keep);
-        nodes.truncate(keep);
+        index.rewind(&mut nodes,keep);
         for i in 0..4096 {
             assert_eq!(index.get(&item(i).lookup_key()), (i < keep).then_some(i));
         }
@@ -8696,23 +8695,31 @@ fn ssa_directory_rolls_back_only_the_temporary_suffix() {
 
 #[test]
 fn ssa_intern_accounts_for_the_preceding_functions_at_every_split() {
-    use column::{Atom::*, Intern::*, WordCache, Node, Op, intern};
-    let prior = Node::Binary(Op::Add, Param(0), Const(1));
+    use column::{Atom::*, Intern::*, WordCache, Node, Op};
     let next = Node::Binary(Op::Sub, Param(0), Const(1));
-    let mut nodes = vec![prior; 4096];
+    let mut nodes = Vec::new();
+    let mut index = column::node_index();
+    for i in 0..4096 {
+        let node = Node::Binary(Op::Add, Param(0), Const(i as u64));
+        assert_eq!(index.record(&mut nodes,node,0,0,&mut WordCache::Off), Append(i));
+    }
     for base in 0..=4096 {
         let n = nodes.len();
         assert_eq!(base + n, 4096);
-        assert_eq!(intern(&mut nodes, next, base, n, n, &mut WordCache::Off), Full);
+        assert_eq!(index.record(&mut nodes,next,base,n,&mut WordCache::Off), Full);
         let mut cache = WordCache::Pending;
-        assert_eq!(intern(&mut nodes, next, base, n, n, &mut cache), Full);
+        assert_eq!(index.record(&mut nodes,next,base,n,&mut cache), Full);
         assert!(matches!(cache, WordCache::Ready(_)));
         if n == 0 { break; }
-        assert_eq!(intern(&mut nodes, prior, base, n, n-1, &mut WordCache::Pending), Reuse(n-1));
+        let prior = nodes[n-1];
+        assert_eq!(index.record(&mut nodes,prior,base,n,&mut WordCache::Pending), Reuse(n-1));
         assert_eq!(nodes.len(), n);
-        assert_eq!(nodes.pop(), Some(prior));
-        assert_eq!(intern(&mut nodes, next, base, 0, n-1, &mut WordCache::Off), Append(n-1));
-        assert_eq!(nodes.pop(), Some(next));
+        index.rewind(&mut nodes,n-1);
+        assert_eq!(index.get(&prior.lookup_key()), None);
+        assert_eq!(index.record(&mut nodes,next,base,0,&mut WordCache::Off), Append(n-1));
+        assert_eq!(nodes[n-1], next);
+        index.rewind(&mut nodes,n-1);
+        assert_eq!(index.get(&next.lookup_key()), None);
     }
 }
 
@@ -8807,8 +8814,7 @@ fn ssa_contract_suffix_never_enters_the_frozen_index() {
     assert_eq!(idx.record(&mut nodes,b,4094,0,&mut cache),Append(1));
     assert_eq!(idx.record(&mut nodes,b,4094,0,&mut cache),Reuse(1));
     assert_eq!(nodes,[a,b]);
-    idx.rewind(0);
-    nodes.clear();
+    idx.rewind(&mut nodes,0);
     assert_eq!(idx.record(&mut nodes,b,4094,0,&mut cache),Source(Param(1)));
     assert!(nodes.is_empty());
     assert_eq!(idx.get(&b.lookup_key()),None);
@@ -12427,7 +12433,7 @@ fn selection_lookup_visits_only_available_views_in_source_order() {
             assert_eq!(views.selection(&index,query), want, "{available} {mask}");
             assert_eq!(nodes.len(), slot+1);
         }
-        index.rewind(0);
+        index.rewind(&mut nodes,0);
         assert_eq!(views.selection(&index,query), None);
     }
 }
