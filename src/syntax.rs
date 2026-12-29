@@ -1778,6 +1778,22 @@ fn range_extent(n: u64) -> usize {
     generated_body::omega_extent([n]).1[0] as usize
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= frame <= 2 && pc <= 10,
+    ensures
+        r[2] == if pc >= (if frame == 2 { 10usize } else { 6usize }) { pc as int } else { pc + 1 },
+        r[0] == if pc >= (if frame == 2 { 10usize } else { 6usize }) { 0u64 }
+            else if pc == 0 { 3 } else if pc <= 3 { 1 } else if pc == 4 { 4 }
+            else if pc == 5 { frame } else if pc == 6 { 5 } else if pc == 8 { 6 } else { 2 },
+        r[1] == if pc >= (if frame == 2 { 10usize } else { 6usize }) { 0u64 }
+            else if pc == 1 { 31 } else if pc == 2 { 25 } else if pc == 3 { 32 }
+            else if pc == 5 { if frame == 2 { 8 } else { 28 } }
+            else if pc == 7 { 18 } else if pc == 9 { 19 } else { 0 },
+))]
+pub(crate) fn range_header_step(frame: u64, pc: usize) -> [u64; 3] {
+    generated_statement::omega_range_step([frame, pc as u64]).1
+}
+
 #[derive(Debug)]
 pub(crate) enum HeaderError<'a> {
     Signature(SignatureError<'a>),
@@ -1845,25 +1861,19 @@ impl<'a> Cursor<'a> {
         -> Result<(&'a str,usize,Option<(&'a str,Type,bool)>),HeaderError<'a>>
     {
         use HeaderError::*;
-        let code = generated_operand::omega_range_order([frame]).1;
         let (mut index,mut state) = ("","");
         let (mut n,mut fold) = (0usize,None);
         let mut pc = 0usize;
         #[cfg(verus_keep_ghost)]
         let base = *self;
-        let limit = code[0] as usize;
-        while pc < limit {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(base == *old(self)),
                 verus_proof_expr!(marked_types(base) && names.valid() && (frame == 1 || frame == 2)),
                 verus_proof_expr!((frame == 2) == types.is_some() && (types.is_some() ==> types.unwrap().checked_types())),
-                verus_proof_expr!(if frame == 1 {
-                    ext_equal(code,[6u64,3,0,1,31,1,25,1,32,4,0,1,28,5,0,2,18,6,0,2,19])
-                } else {
-                    ext_equal(code,[10u64,3,0,1,31,1,25,1,32,4,0,2,8,5,0,2,18,6,0,2,19])
-                }),
-                verus_proof_expr!(pc <= limit && limit == code[0] && suffix_of(base,*self) && marked_types(*self)),
+                verus_proof_expr!(pc <= (if frame == 2 { 10usize } else { 6usize })
+                    && suffix_of(base,*self) && marked_types(*self)),
                 verus_proof_expr!(pc <= 8 ==> self.position == base.position + pc),
                 verus_proof_expr!(pc >= 1 ==> well_named(base.tokens[0],binding)
                     && index == base.tokens[0].raw && !names.contains(index.spec_bytes())),
@@ -1892,8 +1902,8 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases((10 - pc,));
             #[cfg(verus_keep_ghost)]
             let at = *self;
-            let action = code[2*pc+1];
-            let mark = code[2*pc+2];
+            let [action, mark, next] = range_header_step(frame, pc);
+            if action == 0 { return Ok((index,n,fold)); }
             match action {
                 1 => if self.take(1,Slot::Body(mark)).is_err() { return Err(Body(mark)); },
                 2 => self.fold_mark(mark)?,
@@ -1931,9 +1941,8 @@ impl<'a> Cursor<'a> {
                 type_suffix(base,at,*self);
                 assert(at.tokens[0] == base.tokens[at.position-base.position]);
             }
-            pc += 1;
+            pc = next as usize;
         }
-        Ok((index,n,fold))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

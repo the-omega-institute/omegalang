@@ -14307,6 +14307,25 @@ fn fold_header_preserves_seed_position_and_the_first_bad_binding() {
 }
 
 #[test]
+fn range_header_steps_come_from_the_generated_table() {
+    let expected = [
+        (3, 0), (1, 31), (1, 25), (1, 32), (4, 0),
+        (2, 8), (5, 0), (2, 18), (6, 0), (2, 19),
+    ];
+    for (pc, &(action, mark)) in expected.iter().enumerate() {
+        let row = column::range_header_step(2, pc);
+        assert_eq!((row[0], row[1], row[2]), (action, mark, pc as u64 + 1));
+    }
+    for pc in 0..6 {
+        let row = column::range_header_step(1, pc);
+        let (action, mark) = if pc == 5 { (1, 28) } else { expected[pc] };
+        assert_eq!(row, [action, mark, pc as u64 + 1]);
+    }
+    assert_eq!(column::range_header_step(1, 6), [0, 0, 6]);
+    assert_eq!(column::range_header_step(2, 10), [0, 0, 10]);
+}
+
+#[test]
 fn fold_checks_local_state_and_all_expansion_limits() {
     let count = "fn count(x:U64)->U64 witness(x=0) requires x<=64
         ensures result==fold(i in 0..64,n:U64=x => n+1)
