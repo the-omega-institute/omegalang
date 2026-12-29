@@ -3480,37 +3480,6 @@ pub enum ValidationError {
 }
 
 impl Compiled {
-    // The Omega row selects a data source. This reads only that field.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires 34 <= request <= 37 ==> self.countdown.is_some(),
-        ensures r == match request {
-            32 => self.inputs as u64,
-            33 => self.result.len() as u64,
-            34 => self.countdown.unwrap().exit,
-            35 => self.countdown.unwrap().invariant,
-            36 => self.countdown.unwrap().guard,
-            37 => self.countdown.unwrap().step,
-            38 => self.predicate_len as u64,
-            39 => self.nodes.len() as u64,
-            40 => item as u64,
-            _ => request,
-        },
-    ))]
-    fn function_field(&self, request: u64, item: usize) -> u64 {
-        match request {
-            32 => self.inputs as u64,
-            33 => self.result.len() as u64,
-            34 => self.countdown.unwrap().exit,
-            35 => self.countdown.unwrap().invariant,
-            36 => self.countdown.unwrap().guard,
-            37 => self.countdown.unwrap().step,
-            38 => self.predicate_len as u64,
-            39 => self.nodes.len() as u64,
-            40 => item as u64,
-            _ => request,
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(log)@.len() == 0,
         ensures self.reported(final(log)@,r),
@@ -4937,9 +4906,14 @@ impl Compiled {
             },
     ))]
     pub fn function_fields(&self, action: u64, item: usize) -> (usize, FunctionFields<'_>) {
-        let [form, template, left, right, native] = generated_program::omega_function_fields([action]).1;
-        let x = self.function_field(left, item);
-        let y = self.function_field(right, item);
+        let [exit, invariant, guard, step] = match self.countdown {
+            Some(c) => [c.exit, c.invariant, c.guard, c.step],
+            None => [0; 4],
+        };
+        let [form, template, x, y, native] = generated_program::omega_function_fields([
+            action, item as u64, self.inputs as u64, self.result.len() as u64,
+            exit, invariant, guard, step, self.predicate_len as u64, self.nodes.len() as u64,
+        ]).1;
         let fields = match form {
             0 => FunctionFields::Fixed,
             1 => FunctionFields::Check(y, native != 0, self.checks[x as usize].0),
