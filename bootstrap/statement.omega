@@ -138,3 +138,23 @@ fn group_scan(leading:U64,live:U64,depth:U64,look:U64,nested:U64,at:U64,end:U64)
     let prefix=select(grow==1,depth+1,select(depth<=live,depth,live));
     return [event,grow,select(at==end,0,prefix),level,select(event==0,at+1,at)];
 }
+
+// Requests 1, 2 and 3 read an operand mark, the whole name, and the
+// equals mark. The request is also the next stage. Terminal decisions
+// 0/4/5/6 finish or reject a separator, name, or equals. They carry the
+// exact consumed prefix, including a correct comma before a bad name.
+fn label(stage:U64,sep:U64,named:U64,reply:U64) -> Reg[3]
+    witness(stage=2,sep=8,named=1,reply=0)
+    requires stage<=3 && named<=1 && sep<=8
+    ensures result==select(stage==0,
+        select(sep==0,select(named==1,[2,0,0],[0,0,0]),[1,0,0]),
+        select(stage==1,select(reply==sep,select(named==1,[2,1,0],[0,1,0]),[4,0,sep]),
+        select(stage==2,select(reply==0,[3,select(sep==0,1,2),0],[5,select(sep==0,0,1),0]),
+        select(reply==19,[0,select(sep==0,2,3),0],[6,select(sep==0,1,2),19]))))
+{
+    return select(stage==0,
+        select(sep==0,select(named==1,[2,0,0],[0,0,0]),[1,0,0]),
+        select(stage==1,select(reply==sep,select(named==1,[2,1,0],[0,1,0]),[4,0,sep]),
+        select(stage==2,select(reply==0,[3,select(sep==0,1,2),0],[5,select(sep==0,0,1),0]),
+        select(reply==19,[0,select(sep==0,2,3),0],[6,select(sep==0,1,2),19]))));
+}

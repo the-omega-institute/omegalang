@@ -16032,6 +16032,13 @@ fn mixed_witness_consumes_exactly_the_named_entries_or_none() {
 #[test]
 fn witness_names_and_values_leave_the_cursor_at_the_first_unread_token() {
     use column::{Cursor, InputError::*, Type, Value};
+    let tokens = front::lex(", wrong = 9)").unwrap();
+    for (done, next) in [(0, 1), (1, 2), (2, 0)] {
+        let mut at = Cursor { tokens: &tokens, position: 4096 - tokens.len() };
+        assert_eq!(at.input_header(&["x", "y"], done, false), Ok((next, done)));
+        assert_eq!(at.position, 4096 - tokens.len());
+        assert!(std::ptr::eq(at.tokens, tokens.as_slice()));
+    }
     for (text, done, want, used) in [
         ("", 0, Err(Name), 0),
         ("w = 9", 0, Err(Name), 0),

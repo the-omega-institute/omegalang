@@ -1240,10 +1240,11 @@ requires the closing parenthesis of a pair before requesting the
 optional witness head. It requests the following parenthesis only
 for an exact `witness`. The next reader still sees `witnessx`.
 
-Inside `witness(...)`, [Omega](bootstrap/terminal.omega) requests the
-`=` mark only after the parameter name matches. If the reader expects
-`x`, it leaves `xx=1` untouched. In `x 1` it consumes only `x` and
-reports the missing `=` at `1`. The [slot rule](bootstrap/decl.omega)
+Inside `witness(...)`, [Omega](bootstrap/statement.omega) requests the
+separator, complete parameter name and `=` mark in order. On success or
+failure, it supplies the exact prefix the cursor consumes. If the reader
+expects `x`, it leaves `xx=1` untouched. In `,x 1` it consumes the comma
+and `x` and reports the missing `=` at `1`. The [slot rule](bootstrap/decl.omega)
 uses the lexer’s marks for `[`, `,` and `]` directly.
 [Number reading](bootstrap/operand.omega) consumes one token even for
 a malformed literal. A missing number at end of input consumes none.
@@ -1273,9 +1274,9 @@ each delimiter, absolute slot, read action and narrow width. For
 names and values, preservation of prior words and limits at each step,
 consecutive SSA slots and the exact remaining tokens.
 Omitting the witness consumes no tokens and preserves the solver's layout.
-The [scanner rule](bootstrap/scanner.omega) decides whether to skip, inspect
-a name, or take a number. An unexpected name stays unread. A malformed
-number consumes its token, and a missing number consumes nothing.
+The [scanner rule](bootstrap/scanner.omega) decides when to read a witness
+number. A malformed number consumes its token, and a missing number
+consumes nothing.
 For each word, the [Omega layout rules](bootstrap/layout.omega) give the
 maximum value and the action for a missing or present bound. Input limits,
 local width checks and unsized literals share that maximum. Rust looks up

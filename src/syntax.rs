@@ -7726,6 +7726,27 @@ pub fn formal(count: usize, done: usize, given: bool) -> (u64, usize, bool, usiz
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputError { Mark(u64), Name, Literal, Eof, Shape }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires stage <= 3, sep <= 8,
+    ensures ({
+        let next = if named { 2u64 } else { 0 };
+        let offset = if sep == 0 { 0u64 } else { 1 };
+        let plan: [u64;3] = if stage == 0 {
+            if sep == 0 { [next,0,0] } else { [1,0,0] }
+        } else if stage == 1 {
+            if reply == sep { [next,1,0] } else { [4,0,sep] }
+        } else if stage == 2 {
+            if reply == 0 { [3,(offset+1) as u64,0] } else { [5,offset,0] }
+        } else {
+            if reply == 19 { [0,(offset+2) as u64,0] } else { [6,(offset+1) as u64,19] }
+        };
+        ext_equal(r,plan)
+    }),
+))]
+fn label_step(stage: u64, sep: u64, named: bool, reply: u64) -> [u64;3] {
+    generated_statement::omega_label([stage,sep,named as u64,reply]).1
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub open spec fn label_cursor(t: Seq<Token<'_>>, count: int, k: int, given: bool, name: &str)
@@ -7768,44 +7789,63 @@ impl<'a> Cursor<'a> {
         -> Result<(usize,usize), InputError>
     {
         let (sep, next, named, pos) = formal(names.len(), done, given);
-        if self.take(1, Slot::Operand(sep)).is_err() { return Err(InputError::Mark(sep)); }
-        let Some(token) = self.witness_token(named,true)? else { return Ok((next,pos)); };
-        let order = name_order(token.raw.as_bytes(), names[pos].as_bytes());
-        let [action, offset] = generated_terminal::omega_label([order,0,0]).1;
-        if action == 1 { return Err(InputError::Name); }
-        let seen = read_mark(self.tokens,offset as usize,2);
-        let [error, span] = generated_terminal::omega_label([order,1,seen]).1;
-        if span != 0 { self.take(span as usize,Slot::Span).unwrap(); }
-        if error == 0 { Ok((next,pos)) } else { Err(InputError::Mark(error)) }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).position + old(self).tokens.len() <= 4096,
-        ensures ({
-            let ts = old(self).tokens@;
-            if !read { r == Ok(None) && *final(self) == *old(self) }
-            else if ts.len() == 0 {
-                r == Err(if named { InputError::Name } else { InputError::Eof })
-                    && *final(self) == *old(self)
-            } else {
-                let span = if named { 0int } else { 1 };
-                &&& r == Ok(Some(&ts[0]))
-                &&& final(self).tokens@ == ts.skip(span)
-                &&& final(self).position == old(self).position + span
+        let ts = self.tokens;
+        let mut stage = 0;
+        let mut reply = 0;
+        #[cfg(verus_keep_ghost)]
+        let name_at: Ghost<int> = verus_exec_expr!(Ghost(if sep == 0 { 0 } else { 1 }));
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                stage <= 3,
+                done <= names.len(), names.len() <= 4096, sep <= 8, pos == done,
+                named == (given && done < names.len()),
+                verus_proof_expr!(next == if done == names.len() { 0int } else { done+1 }),
+                verus_proof_expr!(sep == if !given { 0int } else if done == names.len() { 5 }
+                    else if done == 0 { 0 } else { 8 }),
+                verus_proof_expr!(name_at@ == if sep == 0 { 0int } else { 1 }),
+                verus_proof_expr!(*self == *old(self) && self.tokens == ts
+                    && self.position + ts.len() <= 4096),
+                verus_proof_expr!(stage == 1 ==> sep != 0 && reply == head_mark(ts@,0)),
+                verus_proof_expr!(stage >= 2 ==> named && (sep != 0 ==> head_mark(ts@,0) == sep)),
+                verus_proof_expr!(stage == 2 ==> (reply == 0) == (name_at@ < ts.len()
+                    && ts[name_at@].raw.spec_bytes() == names[pos as int].spec_bytes())),
+                verus_proof_expr!(stage == 3 ==> name_at@ < ts.len()
+                    && ts[name_at@].raw.spec_bytes() == names[pos as int].spec_bytes()
+                    && reply == head_mark(ts@,name_at@+1)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(3-stage);
+            let [action, span, mark] = label_step(stage,sep,named,reply);
+            match action {
+                1 | 3 => reply = read_mark(ts,span as usize,2),
+                2 => {
+                    reply = if (span as usize) < ts.len() {
+                        name_order(ts[span as usize].raw.as_bytes(),names[pos].as_bytes())
+                    } else {
+                        1
+                    };
+                }
+                _ => {
+                    let result = match action {
+                        0 => Ok((next,pos)),
+                        5 => Err(InputError::Name),
+                        _ => Err(InputError::Mark(mark)),
+                    };
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let name = if done < names.len() { names[done as int] } else { "" };
+                        let expected = label_cursor(ts@,names.len() as int,done as int,given,name);
+                        assert(result == expected.0 && span == expected.1) by {
+                            if stage == 0 {} else if stage == 1 {} else if stage == 2 {} else {}
+                        }
+                        assert(span <= ts.len());
+                    }
+                    if span > 0 { self.take(span as usize,Slot::Span).unwrap(); }
+                    return result;
+                }
             }
-        }),
-        final(self).position + final(self).tokens.len() == old(self).position + old(self).tokens.len(),
-    ))]
-    fn witness_token(&mut self, read: bool, named: bool) -> Result<Option<&'a Token<'a>>,InputError> {
-        let action = generated_scanner::omega_witness_token([
-            read as u64, self.tokens.len() as u64, named as u64,
-        ]).1[0];
-        match action {
-            0 => Ok(None),
-            1 => Ok(Some(&self.tokens[0])),
-            2 => Ok(Some(&self.take(1, Slot::Span).unwrap()[0])),
-            3 => Err(InputError::Name),
-            _ => Err(InputError::Eof),
+            stage = action;
         }
     }
 
@@ -7828,7 +7868,12 @@ impl<'a> Cursor<'a> {
     fn input_number(&mut self, read: bool, binding: Option<(&[u8],u64)>)
         -> Result<Option<u64>,InputError>
     {
-        let Some(token) = self.witness_token(read,false)? else { return Ok(None); };
+        let action = generated_scanner::omega_witness_token([read as u64,self.tokens.len() as u64]).1[0];
+        let token = match action {
+            0 => return Ok(None),
+            2 => &self.take(1,Slot::Span).unwrap()[0],
+            _ => return Err(InputError::Eof),
+        };
         let value = number_argument(token.raw.as_bytes(), binding).ok_or(InputError::Literal)?;
         Ok(Some(value))
     }
