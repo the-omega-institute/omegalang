@@ -929,9 +929,11 @@ the return shape together. The body reader uses that shape after the
 witness has been read. The [opening rule](bootstrap/body.omega) tests the
 exact count, register tag, word count and bit width for a single state
 parameter.
-[Omega](bootstrap/decl.omega) directs one loop from the signature through
-function assembly. It reads explicit conditions, skips empty tables of
-narrow bounds or predicate nodes, saves the clause up to the first opening
+[Omega](bootstrap/statement.omega) directs one loop from the signature through
+function assembly. After explicit conditions it asks whether the narrow bounds
+are empty. It asks about predicate nodes only when it needs their reply.
+Rust visits the requested table and uses the next phase returned by Omega.
+The reader saves the clause up to the first opening
 brace and requests the body. Only a successful body can reach assembly.
 After an error the only request is to return that error. A bad name in
 the precondition takes precedence over a missing body. A bad name in
@@ -1059,7 +1061,7 @@ the original parameters, both equation tables and both SSA outputs.
 from the expression mode, call scope and node store. For example, the
 success block can call `math::keep(x)` in a local binding or a return.
 Moving that call into the fallback fails even with the full module path.
-For the input precondition, [the function reader](bootstrap/decl.omega)
+For the input precondition, [the function reader](bootstrap/statement.omega)
 sends the current stream and clause number to the same branch rule.
 For example, after defining `keep`, a body can use `return keep(x);`.
 The same call in `requires keep(x) <= 9` is out of scope.
