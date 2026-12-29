@@ -1,5 +1,13 @@
 module compiler::decl;
 
+// The first nonzero reply stops the span. Four commits all marks.
+fn first_mark(r:Reg[4]) -> U64
+    witness(r=[0,0,1,4]) requires 0<=r[0]
+    ensures result==select(r[0]==0,select(r[1]==0,select(r[2]==0,select(r[3]==0,4,3),2),1),0)
+{
+    return select(r[0]==0,select(r[1]==0,select(r[2]==0,select(r[3]==0,4,3),2),1),0);
+}
+
 // Replies are unread (0), missing (1), or found (2). Requests 8 and 9
 // inspect the accumulator and surrounding names in that order. Calls
 // and expanded lanes finish before any lookup. A completed binding
