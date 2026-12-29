@@ -68,10 +68,12 @@ pub fn omega_statement_mark(x: [u64; 3]) -> (bool, [u64; 1]) {
                 let t25 = if (x[5] as int) <= (40u64 as int) { t24 as int } else { 0u64 as int };
                 let t26 = if (0u64 as int) <= (t13 as int) { t25 as int } else { 0u64 as int };
                 let t27 = if (t13 as int) <= (0u64 as int) { t26 as int } else { 0u64 as int };
-                r.1[0] == t7 && r.1[1] == t13 && r.1[2] == t21 && r.1[3] == t23 && r.1[4] == t27
+                let t28 = if (0u64 as int) <= (t13 as int) { 0u64 as int } else { 1u64 as int };
+                let t29 = if (t13 as int) <= (0u64 as int) { t28 as int } else { 1u64 as int };
+                r.1[0] == t7 && r.1[1] == t13 && r.1[2] == t21 && r.1[3] == t23 && r.1[4] == t27 && r.1[5] == t29
             },
 ))]
-pub fn omega_statement_span(x: [u64; 9]) -> (bool, [u64; 5]) {
+pub fn omega_statement_span(x: [u64; 9]) -> (bool, [u64; 6]) {
     assert!(x[8] <= 4u64);
     let t0 = 4u64;
     let t1 = if x[3] <= 0u64 { t0 } else { 3u64 };
@@ -101,7 +103,29 @@ pub fn omega_statement_span(x: [u64; 9]) -> (bool, [u64; 5]) {
     let t25 = if x[5] <= 40u64 { t24 } else { 0u64 };
     let t26 = t25;
     let t27 = if t13 <= 0u64 { t26 } else { 0u64 };
-    (true, [t7, t13, t21, t23, t27])
+    let t28 = 0u64;
+    let t29 = if t13 <= 0u64 { t28 } else { 1u64 };
+    (true, [t7, t13, t21, t23, t27, t29])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1u64 <= x[0] && x[0] <= 39u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (40u64 as int) <= (x[1] as int) { 1u64 as int } else { 4u64 as int };
+                let t1 = if (x[1] as int) <= (40u64 as int) { t0 as int } else { 4u64 as int };
+                let t2 = if (x[2] as int) <= (x[0] as int) { t1 as int } else { 4u64 as int };
+                let t3 = if (x[0] as int) <= (x[2] as int) { t2 as int } else { 4u64 as int };
+                r.1[0] == t3
+            },
+))]
+pub fn omega_statement_binding(x: [u64; 3]) -> (bool, [u64; 1]) {
+    assert!(1u64 <= x[0] && x[0] <= 39u64);
+    let t0 = if 40u64 <= x[1] { 1u64 } else { 4u64 };
+    let t1 = if x[1] <= 40u64 { t0 } else { 4u64 };
+    let t2 = if x[2] <= x[0] { t1 } else { 4u64 };
+    let t3 = if x[0] <= x[2] { t2 } else { 4u64 };
+    (true, [t3])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -165,10 +189,12 @@ pub fn omega_statement_span(x: [u64; 9]) -> (bool, [u64; 5]) {
                 let t54 = if (x[1] as int) <= (40u64 as int) { t53 as int } else { 0u64 as int };
                 let t55 = if (0u64 as int) <= (t42 as int) { t54 as int } else { 0u64 as int };
                 let t56 = if (t42 as int) <= (0u64 as int) { t55 as int } else { 0u64 as int };
-                r.1[0] == t36 && r.1[1] == t42 && r.1[2] == t50 && r.1[3] == t52 && r.1[4] == t56
+                let t57 = if (0u64 as int) <= (t42 as int) { 0u64 as int } else { 1u64 as int };
+                let t58 = if (t42 as int) <= (0u64 as int) { t57 as int } else { 1u64 as int };
+                r.1[0] == t36 && r.1[1] == t42 && r.1[2] == t50 && r.1[3] == t52 && r.1[4] == t56 && r.1[5] == t58
             },
 ))]
-pub fn omega_statement(x: [u64; 10]) -> (bool, [u64; 5]) {
+pub fn omega_statement(x: [u64; 10]) -> (bool, [u64; 6]) {
     assert!(x[8] <= 4u64 && x[9] <= 4u64);
     let t0 = 10u64.checked_add(x[8]).unwrap();
     let t1 = if 4u64 <= x[8] { 4u64 } else { t0 };
@@ -227,8 +253,10 @@ pub fn omega_statement(x: [u64; 10]) -> (bool, [u64; 5]) {
     let t54 = if x[1] <= 40u64 { t53 } else { 0u64 };
     let t55 = t54;
     let t56 = if t42 <= 0u64 { t55 } else { 0u64 };
+    let t57 = 0u64;
+    let t58 = if t42 <= 0u64 { t57 } else { 1u64 };
     assert!(x[8] <= 4u64);
     assert!(x[9] <= 4u64);
-    (true, [t36, t42, t50, t52, t56])
+    (true, [t36, t42, t50, t52, t56, t58])
 }
 

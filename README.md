@@ -840,10 +840,10 @@ the third instance. The [operand rule](bootstrap/operand.omega) also keeps
 the unselected increment in range when a call has reached its last slot.
 
 [Omega](bootstrap/body.omega) specifies the tokens around each expression.
-[The statement module](bootstrap/statement.omega) classifies up to four marks
-and returns the first incomplete slot, its event and the expected mark.
-If that slot requests a name, Rust looks it up and submits the reply.
-Omega returns the cursor advance and name capture when the whole span passes.
+[The statement module](bootstrap/statement.omega) uses the first mark to
+decide whether to request a name lookup. Rust supplies the requested name
+status, and Omega checks up to four marks in one pass. It selects the first
+error or commits the span with a cursor advance and optional name capture.
 In `let a+x`, the
 reader captures `a` and reports the missing `=` at `+`, leaving the cursor
 at the start of the prefix. A bare `let` at the end of input reports
