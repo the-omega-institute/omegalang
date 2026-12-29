@@ -145,8 +145,8 @@ fn byte_space(kind:U64,total:U64) -> U64
 
 // Action, next cursor, file, template, byte limit, field range and decimal request.
 // The declaration must fit before the script template is consulted.
-fn proof_part(pos:U64,w:Reg[28]) -> Reg[8]
-    witness(pos=1,w=[2,1,0,5,1,3,3,4,5,1,3,2,5,3,6,0,1,2,5,0,6,0,1,0,0,1,1,0])
+fn proof_part(pos:U64,w:Reg[24]) -> Reg[8]
+    witness(pos=1,w=[0,1,0,5,1,3,3,4,5,1,3,2,5,3,6,0,1,2,5,0,6,0,1,0])
     requires pos<=2 && 1<=w[4] && w[4]<=2 && w[5]<=3 && 1<=w[11] && w[11]<=2 && w[12]<=5
     ensures result==select(pos<=0,[1,1,w[2],w[3],byte_limit(w[4]),6,6+w[5],0],
         select(pos==1,[1,2,w[9],w[10],byte_limit(w[11]),13,13+w[12],1],[0,2,0,0,0,0,0,0]))
@@ -156,14 +156,17 @@ fn proof_part(pos:U64,w:Reg[28]) -> Reg[8]
     return select(pos<=0,declaration,select(pos==1,script,[0,2,0,0,0,0,0,0]));
 }
 
-// The first slot selects the unformatted MM0 bytes. The next four
-// select a layout, field count and field order for MM1 or a replay name.
-// Sources are genesis, tactic, decimal row index and the empty slice.
-fn proof_frame(form:U64) -> Reg[5]
-    witness(form=0) requires form<=2
-    ensures result==select(form==0,[0,7,2,0,1],select(form==1,[3,8,0,3,3],[3,4,1,2,3]))
+// Return the raw MM0 source, layout, field count, two field sources
+// and decimal request. Sources are literal text, tactic, decimal index
+// and the empty slice. Forms 3..5 follow the conversion slot order.
+fn proof_frame(form:U64) -> Reg[6]
+    witness(form=4) requires form<=5
+    ensures result==select(form==0,[0,7,2,0,1,0],select(form==1,[3,8,0,3,3,0],
+        select(form==2,[3,4,1,2,3,1],select(form==3,[3,0,1,0,3,0],
+        select(form==4,[3,1,2,0,2,1],[3,2,1,0,3,0])))))
 {
-    return select(form==0,[0,7,2,0,1],select(form==1,[3,8,0,3,3],[3,4,1,2,3]));
+    let name=select(form==3,[3,0,1,0,3,0],select(form==4,[3,1,2,0,2,1],[3,2,1,0,3,0]));
+    return select(form==0,[0,7,2,0,1,0],select(form==1,[3,8,0,3,3,0],select(form==2,[3,4,1,2,3,1],name)));
 }
 
 // Action, committed count and first unavailable slot relative to this row.

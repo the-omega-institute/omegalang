@@ -730,10 +730,9 @@ struct ProofPart {
 
 struct ProofOutput {
     value: [u64;2],
-    words: [u64; 28],
+    words: [u64;24],
     numbers: [u128;3],
     carry: u64,
-    name: (usize,usize,usize),
 }
 
 #[cfg(verus_keep_ghost)]
@@ -744,21 +743,12 @@ verus! {
         ((words[1] as i128) << 64) | words[0] as i128
     }
 
-    impl ProofOutput {
-        spec fn name_ordered(self) -> bool {
-            let w = self.words;
-            self.name == (w[25] as usize,26usize,(26+w[0]) as usize) &&
-            w[25] <= 2 && w[0] == (if w[25] == 1 { 2int } else { 1 }) &&
-            w[26] == 1 && w[27] == 0
-        }
-    }
-
-    pub open spec fn row_value(w: [u64;28], i: int) -> int {
+    pub open spec fn row_value(w: [u64;24], i: int) -> int {
         w[18+2*i] + w[19+2*i] * 18446744073709551616
     }
 
-    pub open spec fn ordered_pair(w: [u64;28], n: i128) -> bool {
-        &&& w[24] == 0
+    pub open spec fn ordered_pair(w: [u64;24], n: i128) -> bool {
+        &&& w[0] == 0
         &&& w[2] == 0 && w[3] == 5 && w[4] == 1 && w[5] == 3
         &&& w[6] == 3 && w[7] == 4 && w[8] == 5
         &&& w[9] == 1 && w[10] == (if n < 0 { 3int } else { 6 }) && w[11] == 2 && w[12] == 5
@@ -775,20 +765,19 @@ fn row_number(low: u64, high: u64) -> u128 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires slot <= 2,
     ensures ordered_pair(r.words,signed_words(r.value)),
-        r.name_ordered(), r.words[25] == slot, r.carry == 0,
+        r.carry == 0,
         signed_words(r.value) == conversion(c.op,c.x as int,c.y as int,0),
         forall|j:int| 0 <= j < 3 ==> #[trigger] r.numbers[j] == row_value(r.words,j),
         r.numbers[0] == c.x, r.numbers[1] == c.y,
         r.numbers[2] == absolute(signed_words(r.value) as int),
 ))]
-fn row_output(slot: u64, c: Cell) -> ProofOutput {
+fn row_output(c: Cell) -> ProofOutput {
     let (_, input) = generated_rewrite::omega_row_input([
-        slot, matches!(c.op, Op::Sub) as u64, c.x, c.y,
+        matches!(c.op, Op::Sub) as u64, c.x, c.y,
     ]);
     let words = generated_rewrite::omega_row_output(input).1;
-    let [x,hx,y,hy,z,hz,negative,carry,name,start,end] =
+    let [x,hx,y,hy,z,hz,negative,carry] =
         generated_program::omega_proof_read(words).1;
     let value = generated_proof_bits::omega_proof_value([z,hz,negative]).1;
     #[cfg(verus_keep_ghost)]
@@ -813,7 +802,6 @@ fn row_output(slot: u64, c: Cell) -> ProofOutput {
         value,
         numbers: [row_number(x,hx),row_number(y,hy),magnitude],
         carry,
-        name: (name as usize,start as usize,end as usize),
         words,
     }
 }
@@ -904,67 +892,51 @@ verus! {
 const PROLOGUE: u64 = 0;
 const EPILOGUE: u64 = 1;
 const REPLAY_LABEL: u64 = 2;
+const FIRST_CONVERSION_NAME: u64 = 3;
 
-// Return the parallel MM0 bytes without interpreting their contents as
-// template characters. A replay name consumes only the decimal source.
+// Return the raw MM0 prefix and render the selected proof or name frame.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires form <= 2,
+    requires form <= 5, form >= 2 ==> old(out)@ == seq![],
     ensures preserves(old(out)@,final(out)@),
         r.is_err() ==> r.unwrap_err() is Layout,
         r.is_ok() ==> match form {
-            0 => r.unwrap()@ == genesis@ &&
-                row_text(t@,7,seq![genesis@,tactic@],old(out)@,final(out)@),
+            0 => r.unwrap()@ == text@ &&
+                row_text(t@,7,seq![text@,tactic@],old(out)@,final(out)@),
             1 => r.unwrap()@ == seq![] && row_text(t@,8,seq![],old(out)@,final(out)@),
-            _ => r.unwrap()@ == seq![] && row_text(t@,4,seq![index@],old(out)@,final(out)@),
+            2 => r.unwrap()@ == seq![] && replay_label(t@,index as int,final(out)@),
+            _ => r.unwrap()@ == seq![] && theorem_name(t@,form - 3,index as int,text@,final(out)@),
         },
 ))]
 fn proof_frame<'a>(out: &mut Vec<u8>, t: &ProofTemplates, form: u64,
-                   genesis: &'a [u8], tactic: &'a [u8], index: &'a [u8])
+                   text: &'a [u8], tactic: &[u8], index: usize)
     -> Result<&'a [u8], PairError>
 {
     let frame = generated_emit::omega_proof_frame([form]).1;
-    let sources = [genesis,tactic,index,&[]];
+    let (decimal_bytes, at) = if frame[5] == 1 {
+        decimal(index as u128, false)
+    } else {
+        ([0u8;40],40)
+    };
+    let suffix = &decimal_bytes[at..];
+    let sources = [text,tactic,suffix,&[]];
     let fields = Fields::Parts(&sources,&frame[3..3 + frame[2] as usize]);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(ext_equal(fields.values(), match form {
-            0 => seq![genesis@,tactic@], 1 => seq![], _ => seq![index@],
+            0 => seq![text@,tactic@], 1 => seq![], 2 => seq![suffix@],
+            4 => seq![text@,suffix@], _ => seq![text@],
         }));
     }
     proof_line(out, t, frame[1] as usize, fields)?;
-    Ok(sources[frame[0] as usize])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires plan.name_ordered(),
-    ensures r.is_ok() ==> theorem_name(t@,plan.words[25] as int,i as int,label@,r.unwrap()@),
-        r.is_err() ==> r.unwrap_err() is Layout,
-))]
-fn trace_name(t: &ProofTemplates, plan: &ProofOutput, i: usize, label: &[u8])
-    -> Result<Vec<u8>, PairError>
-{
-    let (index, at) = if plan.words[0] == 2 {
-        decimal(i as u128, false)
-    } else {
-        ([0u8;40],40)
-    };
-    let sources = [&index[at..], label];
-    let (slot,start,end) = plan.name;
-    let fields = Fields::Parts(&sources,&plan.words[start..end]);
-    let mut name = Vec::new();
-    proof_line(&mut name, t, slot, fields)?;
     #[cfg(verus_keep_ghost)]
     proof! {
         reveal(theorem_name);
-        let ds = sources[0]@;
-        if slot == 1 {
-            assert(digits(ds, i as int));
-        }
-        assert(ext_equal(fields.values(),
-            if slot == 1 { seq![label@,ds] } else { seq![label@] }));
-        assert(theorem_name(t@,slot as int,i as int,label@,name@));
+        if form == 2 || form == 4 { assert(digits(suffix@, index as int)); }
+        if form == 2 { assert(replay_label(t@, index as int, out@)); }
+        if form >= 3 { assert(theorem_name(t@,form - 3,index as int,text@,out@)); }
     }
-    Ok(name)
+    let raw: [&[u8]; 4] = [text,&[],&[],&[]];
+    Ok(raw[frame[0] as usize])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1061,7 +1033,7 @@ verus! {
             first: 13, end: 18, next: 2, decimals: true,
         }) },
 ))]
-fn proof_part(words: &[u64;28], pos: usize, #[cfg(verus_keep_ghost)] value: Ghost<i128>)
+fn proof_part(words: &[u64;24], pos: usize, #[cfg(verus_keep_ghost)] value: Ghost<i128>)
     -> Option<ProofPart>
 {
     let [action,next,file,template,limit,first,end,decimals] = generated_emit::omega_proof_part([
@@ -1069,7 +1041,7 @@ fn proof_part(words: &[u64;28], pos: usize, #[cfg(verus_keep_ghost)] value: Ghos
         words[0],words[1],words[2],words[3],words[4],words[5],words[6],
         words[7],words[8],words[9],words[10],words[11],words[12],words[13],
         words[14],words[15],words[16],words[17],words[18],words[19],words[20],
-        words[21],words[22],words[23],words[24],words[25],words[26],words[27],
+        words[21],words[22],words[23],
     ]).1;
     if action == 0 { return None; }
     Some(ProofPart {
@@ -1109,8 +1081,9 @@ fn write_part(t: &ProofTemplates, part: ProofPart, fields: Fields<'_>,
 fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, slot: u64,
               target: &mut Vec<u8>, proof: &mut Vec<u8>,
               expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<(), PairError> {
-    let plan = row_output(slot,c);
-    let name = trace_name(t,&plan,i,label)?;
+    let plan = row_output(c);
+    let mut name = Vec::new();
+    proof_frame(&mut name,t,FIRST_CONVERSION_NAME + slot,label,&[],i)?;
     let n = plan.value;
     expected.clear();
     actual.clear();
@@ -1287,7 +1260,7 @@ pub enum BlockError {
 pub fn proof_block(t: &ProofTemplates, genesis: &[u8], tactic: &[u8]) -> Result<ProofBlock, PairError> {
     let mut target = Vec::new();
     let mut script = Vec::new();
-    let prefix = proof_frame(&mut script, t, PROLOGUE, genesis, tactic, &[])?;
+    let prefix = proof_frame(&mut script, t, PROLOGUE, genesis, tactic, 0)?;
     target.extend_from_slice(prefix);
     Ok(ProofBlock { target, script, used: 0 })
 }
@@ -1301,7 +1274,7 @@ impl ProofBlock {
     pub fn finish(self, t: &ProofTemplates) -> Result<(Vec<u8>, Vec<u8>), PairError> {
         let mut target = self.target;
         let mut script = self.script;
-        let suffix = proof_frame(&mut script, t, EPILOGUE, &[], &[], &[])?;
+        let suffix = proof_frame(&mut script, t, EPILOGUE, &[], &[], 0)?;
         target.extend_from_slice(suffix);
         Ok((target, script))
     }
@@ -1367,14 +1340,7 @@ verus! {
 ))]
 fn replay_name(t: &ProofTemplates, index: usize, name: &mut Vec<u8>) -> Result<(), PairError> {
     name.clear();
-    let (decimal, at) = decimal(index as u128, false);
-    let suffix = &decimal[at..];
-    proof_frame(name, t, REPLAY_LABEL, &[], &[], suffix)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(digits(suffix@,index as int));
-        assert(row_text(t@,4,seq![suffix@],seq![],name@));
-    }
+    proof_frame(name, t, REPLAY_LABEL, &[], &[], index)?;
     Ok(())
 }
 

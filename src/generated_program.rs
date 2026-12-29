@@ -1912,17 +1912,15 @@ pub fn omega_dispatch_rows(x: [u64; 1]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2u64,
+    requires x[0] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = (26u64 as int) + (x[0] as int);
-                r.1[0] == x[18] && r.1[1] == x[19] && r.1[2] == x[20] && r.1[3] == x[21] && r.1[4] == x[22] && r.1[5] == x[23] && r.1[6] == x[1] && r.1[7] == x[24] && r.1[8] == x[25] && r.1[9] == 26u64 && r.1[10] == t0
+                r.1[0] == x[18] && r.1[1] == x[19] && r.1[2] == x[20] && r.1[3] == x[21] && r.1[4] == x[22] && r.1[5] == x[23] && r.1[6] == x[1] && r.1[7] == x[0]
             },
 ))]
-pub fn omega_proof_read(x: [u64; 28]) -> (bool, [u64; 11]) {
-    assert!(x[0] <= 2u64);
-    let t0 = 26u64.checked_add(x[0]).unwrap();
-    (true, [x[18], x[19], x[20], x[21], x[22], x[23], x[1], x[24], x[25], 26u64, t0])
+pub fn omega_proof_read(x: [u64; 24]) -> (bool, [u64; 8]) {
+    assert!(x[0] <= 1u64);
+    (true, [x[18], x[19], x[20], x[21], x[22], x[23], x[1], x[0]])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
