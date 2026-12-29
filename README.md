@@ -814,7 +814,8 @@ declaration order. Qualified calls can still reach earlier modules.
 
 [The declaration plan](bootstrap/decl.omega) selects each width and the
 next instance. [The commit rule](bootstrap/delivery.omega) chooses the
-export action, expansion charge, retained node total and source advance.
+export action, expansion charge, retained node total and whether the
+group is ready to advance the source.
 Every instance starts at the same body with the same visible exports.
 The host advances by the last instance's measured span after registering
 its export successfully.
