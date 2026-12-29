@@ -1,6 +1,6 @@
 # OmegaLang
 
-[完整命令、输入语法与核验范围](README.md) · [八槽转移](examples/fire.omega)
+[完整命令、输入语法与核验范围](README.md) · [三仓架构](docs/ARCHITECTURE.zh-CN.md) · [八槽转移](examples/fire.omega)
 
 在仓库根运行 `./verify.sh`。需要 Rust 2024、Cargo、GCC、curl、tar 和 sha256sum。程序构建固定版本的 MM0 工具，在每个样例函数上执行 5,000 次差分，再用 L0 候选与 mm0-c 交叉核验。使用 `--workspace` 时从当前目录读取 `workspace.omega`。
 
