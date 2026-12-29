@@ -226,35 +226,6 @@ fn check_step(phase:U64,ready:U64) -> Reg[3]
         select(phase<=1,phase,0),select(phase<=2,phase+1,3)];
 }
 
-// Ordered passes over postconditions, fallback equalities, predicate
-// nodes, active premises, ordinary nodes and local bounds. Zero skips
-// a vacant pass. Active premises still apply to a body with only checks.
-fn schedule(post:U64,failed:U64,prefix:U64,size:U64,guards:U64,checks:U64) -> Reg[6]
-    witness(post=1,failed=1,prefix=2,size=3,guards=1,checks=1)
-    requires prefix<=size
-    ensures result==[select(post==0,0,1),select(failed==0,0,2),
-        select(prefix==0,0,3),select(guards==0,0,4),
-        select(prefix==size,0,5),select(checks==0,0,6)]
-{
-    return [select(post==0,0,1),select(failed==0,0,2),
-        select(prefix==0,0,3),select(guards==0,0,4),
-        select(prefix==size,0,5),select(checks==0,0,6)];
-}
-
-// Operation, source table or segment, first node, end, visible guards.
-// Operations 1, 3 and 6 identify the error on a missed obligation.
-// 0 skips an empty pass and 4 refines inputs after the predicate.
-fn instruction(phase:U64,split:U64,size:U64,count:U64) -> Reg[5]
-    witness(phase=5,split=1,size=3,count=1) requires phase<=6 && split<=size
-    ensures result==[select(phase==2,1,select(phase==5,3,phase)),
-        select(phase==2,1,select(phase==5,1,0)),select(phase==5,split,0),
-        select(phase==5,size,split),select(phase==5,count,0)]
-{
-    return [select(phase==2,1,select(phase==5,3,phase)),
-        select(phase==2,1,select(phase==5,1,0)),select(phase==5,split,0),
-        select(phase==5,size,split),select(phase==5,count,0)];
-}
-
 // Only an exact subtraction from a prior definition can cancel a summand.
 fn sum_index(op:U64,src:U64,idx:U64,n:U64) -> U64
     witness(op=3,src=2,idx=0,n=1)

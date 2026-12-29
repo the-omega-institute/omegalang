@@ -278,8 +278,10 @@ claim denotes zero under the original node and representative semantics.
 [Rust](src/proof.rs) supplies the bounded SSA,
 initial input intervals and ordered checks, then formats the diagnostic.
 
-[Omega](bootstrap/validation.omega) selects the error class with the operation.
-Rust runs the instruction and stops on the first failed reply. The
+[Omega](bootstrap/emit.omega) requests one validation pass at a time. Each
+request selects the operation, source table, node span, next cursor and
+the error class. A vacant pass advances without reading a table. Rust runs
+the requested operation and stops on the first failed reply. The
 [local check rule](bootstrap/validation.omega) reads both original
 operands before requesting evidence. Inherited call requirements can
 use a transitive order path. Other local bounds use direct evidence.
@@ -1645,8 +1647,8 @@ earlier cells. An invalid reference stops at the first unreadable pair.
 
 The compiler uses the same [Omega cursor](bootstrap/ssa.omega) to select
 an index or stop at the end of the supplied table. It covers comparisons,
-arithmetic records, contract equalities, node arguments, nodes, local checks,
-validation stages and proof collection. When a zero comparison needs
+arithmetic records, contract equalities, node arguments, nodes, local checks
+and proof collection. When a zero comparison needs
 the representative table, [the verdict](bootstrap/validation.omega)
 requests it once and retries the same equality before advancing.
 Verus checks every equality accepted so far, including those checked
