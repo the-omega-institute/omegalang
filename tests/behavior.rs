@@ -1456,7 +1456,6 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 } else {
                     [Some(Proof(proof)), Some(Rust(7, Program)), None, None]
                 };
-                assert_eq!(plan.writers, expected_writers);
                 let mut at = 0;
                 for (i,writer) in expected_writers.into_iter().flatten().enumerate() {
                     assert_eq!(plan.next_writer(&mut at), Some(writer));
@@ -1465,6 +1464,11 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 for _ in 0..2 {
                     assert_eq!(plan.next_writer(&mut at), None);
                     assert_eq!(at, if module { 4 } else { 2 });
+                }
+                for mut past in [4, usize::MAX] {
+                    let end = past;
+                    assert_eq!(plan.next_writer(&mut past), None);
+                    assert_eq!(past, end);
                 }
                 let expected_checks = if finite {
                     &[Circuit, Sample(true), Report(true)][..]
@@ -1479,7 +1483,9 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 assert_eq!(plan.next_check(&mut check_at), None);
                 assert_eq!(check_at, expected_checks.len());
                 if let Some(replay) = column::outputs(module, finite, true, count) {
-                    assert_eq!(replay.writers, expected_writers);
+                    let mut at = 0;
+                    assert_eq!(expected_writers.map(|_| replay.next_writer(&mut at)), expected_writers);
+                    assert_eq!(replay.next_writer(&mut at), None);
                     let mut check_at = 0;
                     for stage in [Circuit, Sample(true), Replay(proof), Report(true)] {
                         assert_eq!(replay.next_check(&mut check_at), Some(stage));
@@ -2828,7 +2834,8 @@ fn ordered_ssa_keeps_rust_definitions_and_driver_numbers_in_theorem_order() {
     fs.reverse();
     let (target, _) = proof::emit("", &fs).unwrap();
     let plan = column::outputs(true, true, false, fs.len()).unwrap();
-    let [_, lib, driver, program] = plan.writers.map(|w| match w.unwrap() {
+    let mut at = 0;
+    let [_, lib, driver, program] = [(); 4].map(|_| match plan.next_writer(&mut at).unwrap() {
         column::Writer::Rust(_, mode) => native::file(&fs, mode),
         column::Writer::Proof(_) => String::new(),
     });

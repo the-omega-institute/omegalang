@@ -4541,27 +4541,40 @@ fn check_stage(code: u64, proof: ProofFiles) -> Option<CheckStage> {
 
 pub struct OutputPlan {
     pub slots: [bool; 10],
-    pub writers: [Option<Writer>; 4],
     pub stages: [Option<CheckStage>; 4],
-    pub writer_count: usize,
+    pub module: bool,
     pub check_count: usize,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(super) open spec fn planned_writer(module: bool, pos: usize) -> Option<Writer> {
+        if pos == 0 { Some(Writer::Proof(ProofFiles { target:4, script:5, certificate:6 })) }
+        else if !module && pos == 1 { Some(Writer::Rust(7usize,RustFile::Program)) }
+        else if module && pos == 1 { Some(Writer::Rust(2usize,RustFile::Module)) }
+        else if module && pos == 2 { Some(Writer::Rust(3usize,RustFile::Driver)) }
+        else if module && pos == 3 { Some(Writer::Rust(7usize,RustFile::Program)) }
+        else { None }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires slot < 10, action <= 4,
-    ensures r == match action {
-        1 => Some(Writer::Proof(proof)),
-        2 => Some(Writer::Rust(slot as usize, RustFile::Program)),
-        3 => Some(Writer::Rust(slot as usize, RustFile::Module)),
-        4 => Some(Writer::Rust(slot as usize, RustFile::Driver)),
-        _ => None,
-    },
+    ensures r.0 == planned_writer(module,pos),
+        r.1 == if r.0.is_some() { pos + 1 } else { pos as int },
 ))]
-fn writer(slot: u64, action: u64, proof: ProofFiles) -> Option<Writer> {
+fn writer_step(module: bool, pos: usize) -> (Option<Writer>,usize) {
     use Writer::*;
-    let id = slot as usize;
-    [None, Some(Proof(proof)), Some(Rust(id,RustFile::Program)), Some(Rust(id,RustFile::Module)),
-        Some(Rust(id,RustFile::Driver))][action as usize]
+    let [action, slot, script, certificate, next] =
+        generated_emit::omega_writer_step([module as u64,pos as u64]).1;
+    let slot = slot as usize;
+    let writer = match action {
+        1 => Some(Proof(ProofFiles { target:slot, script:script as usize, certificate:certificate as usize })),
+        2 => Some(Rust(slot,RustFile::Program)),
+        3 => Some(Rust(slot,RustFile::Module)),
+        4 => Some(Rust(slot,RustFile::Driver)),
+        _ => None,
+    };
+    (writer,next as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4578,13 +4591,13 @@ fn next_output_step<T: Copy>(steps: &[Option<T>; 4], end: usize, at: &mut usize)
 
 impl OutputPlan {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires *old(at) <= 4, self.writer_count <= 4,
-        ensures *final(at) <= 4,
-            r == if *old(at) >= self.writer_count { None } else { self.writers[*old(at) as int] },
+        ensures r == planned_writer(self.module,*old(at)),
             *final(at) == if r.is_some() { *old(at) + 1 } else { *old(at) as int },
     ))]
     pub(crate) fn next_writer(&self, at: &mut usize) -> Option<Writer> {
-        next_output_step(&self.writers,self.writer_count,at)
+        let (writer,next) = writer_step(self.module,*at);
+        *at = next;
+        writer
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4602,14 +4615,9 @@ impl OutputPlan {
     ensures r.is_none() == (replay && (!finite || functions != 1)),
         r.is_some() ==> {
             let p = r.unwrap();
-            let program = Some(Writer::Rust(7usize, RustFile::Program));
             let proof = ProofFiles { target:4, script:5, certificate:6 };
             &&& p.slots == [replay, finite, module, module, true, true, true, true, true, true]
-            &&& p.writers[0] == Some(Writer::Proof(proof))
-            &&& p.writers[1] == if module { Some(Writer::Rust(2usize,RustFile::Module)) } else { program }
-            &&& p.writers[2] == if module { Some(Writer::Rust(3usize,RustFile::Driver)) } else { None }
-            &&& p.writers[3] == if module { program } else { None }
-            &&& p.writer_count == if module { 4usize } else { 2usize }
+            &&& p.module == module
             &&& p.check_count == if replay { 4usize } else if finite { 3usize } else { 2usize }
             &&& p.stages[0] == Some(if finite { CheckStage::Circuit } else { CheckStage::Sample(false) })
             &&& p.stages[1] == Some(if finite { CheckStage::Sample(true) } else { CheckStage::Report(false) })
@@ -4621,16 +4629,15 @@ impl OutputPlan {
 ))]
 pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Option<OutputPlan> {
     let (_, [ok, rows, circuits, lib, driver, mm0, mm1, mmb, program, native, report,
-        a,ma,b,mb,c,mc,d,md,script,certificate,writers,checks,e,f,g,h]) =
+        checks,e,f,g,h]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
-    let proof = ProofFiles { target:a as usize, script:script as usize, certificate:certificate as usize };
+    let (Some(Writer::Proof(proof)),_) = writer_step(module,0) else { unreachable!() };
     Some(OutputPlan {
         slots: [rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
             mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],
-        writers: [writer(a,ma,proof),writer(b,mb,proof),writer(c,mc,proof),writer(d,md,proof)],
+        module,
         stages: [check_stage(e,proof),check_stage(f,proof),check_stage(g,proof),check_stage(h,proof)],
-        writer_count: writers as usize,
         check_count: checks as usize,
     })
 }
