@@ -1180,6 +1180,10 @@ positions on either side, the default width and the order of both values
 passed to pairing. The expression evaluator supplies each value or the
 first expression error. A strict comparison must match its guard before
 the buffer is cleared. Only the last lane consumes the outer closes.
+The [group reader](bootstrap/statement.omega) requests each lookahead
+step and decides when to consume a close, stop or report a mismatch.
+The Rust cursor supplies the token at the requested position and
+leaves the first mismatched token available for the diagnostic.
 The proof assumes nonempty, correctly marked tokens. [Rust](src/front.rs)
 supplies the binder and extent and records bounds in the SSA.
 The operand reader uses the declared return shape. A single value uses

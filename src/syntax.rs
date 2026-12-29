@@ -2033,7 +2033,7 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires forall|k: int| 0 <= k < ts.len() ==>
+    requires ts.len() <= 4096, forall|k: int| 0 <= k < ts.len() ==>
         #[trigger] ts[k].body <= 33 && ts[k].raw.spec_bytes().len() > 0,
     ensures
         r.is_none() == groups(ts@, 0, true, 0, 0).is_none(),
@@ -2048,7 +2048,7 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= ts.len(), live <= 64, depth <= 64, live <= i as u64,
+            i <= ts.len(), ts.len() <= 4096, live <= 64, depth <= 64, live <= i as u64,
             !leading || (live == depth && live == i as u64),
             verus_proof_expr!(forall|k: int| 0 <= k < ts.len() ==>
                 #[trigger] ts[k].body <= 33 && ts[k].raw.spec_bytes().len() > 0),
@@ -2058,16 +2058,20 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(ts.len() - i);
-        let Some((slot,_,_,after)) = node_step(0,i,ts.len(),0) else { return Some(0); };
-        let t = &ts[slot];
-        let (_, [grow, left, next, stop]) = generated_scanner::omega_group_scan([
-            leading as u64, live, depth, t.body, t.raw.as_bytes()[0] as u64,
+        let (look, byte) = if i < ts.len() {
+            let t = &ts[i];
+            (t.body, t.raw.as_bytes()[0] as u64)
+        } else { (0, 0) };
+        let (_, [nested]) = generated_scanner::omega_nesting([depth, byte]);
+        let (_, [event, grow, left, next, after]) = generated_statement::omega_group_scan([
+            leading as u64, live, depth, look, nested, i as u64, ts.len() as u64,
         ]);
-        if stop == 1 { return Some(left); }
-        depth = checked_depth(next)?;
+        if event == 1 { return Some(left); }
+        if event == 2 { return None; }
+        depth = next;
         leading = grow == 1;
         live = left;
-        i = after;
+        i = after as usize;
     }
 }
 
@@ -2551,16 +2555,21 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(total - i);
-            let Some((_,_,_,next)) = node_step(0,i,total,0) else { return Ok(()); };
+            let look = if self.tokens.is_empty() { 0 } else { self.tokens[0].body };
+            let (_, [event,next]) = generated_statement::omega_group_close([
+                total as u64, i as u64, mark, look,
+            ]);
+            if event == 0 { return Ok(()); }
+            if event == 2 { return Err(ClauseError::Close); }
             #[cfg(verus_keep_ghost)]
             let before = *self;
-            if self.take(1, Slot::Body(mark)).is_err() { return Err(ClauseError::Close); }
+            self.take(1, Slot::Span).unwrap();
             #[cfg(verus_keep_ghost)]
             proof! {
                 suffix_step(*old(self), before, *self);
                 assert(old(self).tokens[i as int] == before.tokens[0]);
             }
-            i = next;
+            i = next as usize;
         }
     }
 
