@@ -7513,8 +7513,13 @@ fn module_and_call_match_only_when_all_path_components_match() {
         ("top::matx::limits::f(",false), ("top::math::limitz::f(",false),
         ("top::math::f(",false), ("top::math::limits::more::f(",false)] {
         let call = front::lex(s).unwrap();
-        let at = Cursor { tokens: &call, position: 4096 - call.len() };
+        let mut at = Cursor { tokens: &call, position: 4096 - call.len() };
         let value = at.enclosed_path(4096,false).unwrap();
+        let Ok(column::Primary::Qualified("f", parsed)) =
+            at.read_primary(None, false, false, false) else { panic!("expected a call for {s}") };
+        assert!(std::ptr::eq(parsed,value));
+        assert_eq!(at.position, 4096);
+        assert!(at.tokens.is_empty());
         assert_eq!(same_path(path,value),equal,"{s}");
         assert_eq!(same_path(value,path),equal,"{s}");
     }
@@ -7700,14 +7705,21 @@ fn operand_tail_rules_request_tokens_only_after_earlier_fields_pass() {
         assert_eq!(native::interpret(text,&input).unwrap(), (true,want.to_vec()));
         assert_eq!(text_circuit.observe(&input).unwrap(), (true,want.to_vec()));
     }
-    for (input, want) in [
-        ([1,14,0,7,0,2], [0,4]),
-        ([1,0,1,7,0,2], [2,4]),
-        ([1,0,0,7,0,2], [5,4]),
-        ([1,0,0,4,0,2], [1,4]),
-        ([1,0,0,6,1,2], [3,4]),
-        ([1,0,0,0,0,2], [4,4]),
+    for (stage,count,at,name,separator,opening,expected) in [
+        (0,0,0,0,false,false,(6,0,0,0)),
+        (0,5,2,2,true,true,(5,2,1,1)),
+        (1,3,2,0,true,true,(0,0,0,1)),
+        (1,3,2,2,true,true,(2,0,0,1)),
+        (1,3,2,1,false,false,(4,0,0,1)),
+        (1,4096,4094,1,false,false,(7,4095,2,4093)),
+        (2,6,2,1,true,true,(1,4,0,1)),
+        (2,4096,4094,1,false,true,(3,4096,0,4093)),
+        (2,6,4,1,false,false,(4,6,0,3)),
     ] {
+        assert_eq!(column::component_request(stage,count,at,name,separator,opening),expected);
+        let input = [stage,count as u64,at as u64,name,separator as u64,opening as u64];
+        let (action,slot,next,path) = expected;
+        let want = [action,slot as u64,next,path as u64];
         assert_eq!(native::interpret(component,&input).unwrap(), (true,want.to_vec()));
         assert_eq!(component_circuit.observe(&input).unwrap(), (true,want.to_vec()));
     }
@@ -15233,14 +15245,17 @@ fn primary_prefix_rejects_the_first_error_without_advancing() {
         ("", Operand), ("+", Operand), ("result", Projection), ("result.01", Projection),
         ("m::", Eof), ("m::1(", Identifier("1")), ("result::x(", Identifier("result")),
         ("m::B(", Shadow("B")), ("m::f", Open("")), ("a::b::f[0]", Open("[")),
+        ("a::b::", Eof), ("a::b::1", Identifier("1")), ("a::b::B[", Shadow("B")),
+        ("a::b::f", Open("")), ("a::b::f ]", Open("]")),
         ("a::::f(", Identifier("::")), ("a::result::f(", Identifier("result")),
         ("1<<", Eof), ("1<<x", Literal), ("18446744073709551616<<", Literal),
         ("1<<64", Shift), ("B<<61", Shift), ("fold(i in", Range),
     ] {
         let ts = front::lex(expr).unwrap();
-        let mut at = Cursor { tokens: &ts, position: 13 };
+        let start = 4096 - ts.len();
+        let mut at = Cursor { tokens: &ts, position: start };
         assert_eq!(at.read_primary(Some((b"B", 8)), true, true, true).err(), Some(expected), "{expr}");
-        assert_eq!(at.position, 13);
+        assert_eq!(at.position, start);
         assert!(std::ptr::eq(at.tokens, ts.as_slice()));
     }
 }
