@@ -6722,6 +6722,22 @@ verus! {
         forall|j:int| 0 <= j < i ==> (if j % 2 == 0 { well_named(#[trigger] ts[j], binding) }
             else { colon_pair(ts,j) })
     }
+
+    pub open spec fn path_failure(ts: Seq<Token<'_>>, binding: Option<(&[u8], u64)>,
+        i: int, error: PrefixError<'_>) -> bool {
+        &&& 0 <= i <= ts.len() && i % 2 == 0 && path_prefix(ts,binding,i)
+        &&& match error {
+            PrefixError::Eof => i == ts.len(),
+            PrefixError::Identifier(raw) => i < ts.len() && raw == ts[i].raw
+                && !well_named(ts[i],binding) && !names_width(raw.spec_bytes(),binding),
+            PrefixError::Shadow(raw) => i < ts.len() && raw == ts[i].raw
+                && names_width(raw.spec_bytes(),binding),
+            PrefixError::Open(raw) => i < ts.len() && well_named(ts[i],binding)
+                && !colon_pair(ts,i+1) && head_mark(ts,i+1) != 1
+                && raw == if i+1 < ts.len() { ts[i+1].raw } else { "" },
+            _ => false,
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6856,64 +6872,122 @@ fn primary_plan(ts: &[Token<'_>], binding: Option<(&[u8],u64)>, pair: bool, lane
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires stage <= 2, at <= count <= 4096, name <= 3,
+    ensures r.0 == if stage == 0 { if at == count { 6int } else { 5 } }
+        else if stage == 1 { if name == 1 { if count <= at+1 { 4int } else { 7 } }
+            else if name == 3 { 6 } else { name as int } }
+        else if separator { 1 } else if opening { 3 } else { 4 },
+        r.1 == if r.0 == 5 { at as int } else if r.0 == 7 { at+1 }
+            else if stage == 2 { at+2 } else { 0 },
+        r.2 == if r.0 == 5 { 1int } else if r.0 == 7 { 2 } else { 0 },
+        r.3 == if at == 0 { 0int } else { at-1 },
+        r.0 == 5 || r.0 == 7 ==> r.1 < count,
+))]
+pub(crate) fn component_request(stage: u64, count: usize, at: usize, name: u64, separator: bool, opening: bool)
+    -> (u64,usize,u64,usize)
+{
+    let [action,slot,next,path] = generated_terminal::omega_component([
+        stage,count as u64,at as u64,name,separator as u64,opening as u64,
+    ]).1;
+    (action,slot as usize,next,path as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires ts.len() <= 4096, colon_pair(ts@,1),
         forall|j:int| 0 <= j < ts.len() ==> #[trigger] ts[j].operand <= 20,
     ensures !(r matches Err(PrefixError::Projection)),
+        match r {
+            Err(e) => exists|i:int| #[trigger] path_failure(ts@,binding,i,e),
+            Ok(_) => true,
+        },
         r.is_ok() ==> {
             let i = r.unwrap().0 as int;
             &&& r.unwrap().1 == i + 2
+            &&& r.unwrap().2@ == ts@.take(i-1)
             &&& 2 <= i && i + 1 < ts.len() && i % 2 == 0
             &&& path_prefix(ts@, binding, i)
             &&& well_named(ts[i], binding) && ts[i+1].operand == 1
         },
 ))]
 fn call_head<'a>(ts: &'a [Token<'a>], binding: Option<(&[u8], u64)>)
-    -> Result<(usize,usize), PrefixError<'a>>
+    -> Result<(usize,usize,&'a [Token<'a>]), PrefixError<'a>>
 {
     let mut i = 0usize;
+    let mut stage = 0u64;
+    let mut name = 0u64;
+    let mut tail = "";
+    let mut separator = false;
+    let mut opening = false;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             ts.len() <= 4096, i % 2 == 0, i <= ts.len(),
+            stage <= 2, name <= 3,
             verus_proof_expr!(colon_pair(ts@,1) && path_prefix(ts@, binding, i as int)),
+            verus_proof_expr!(stage >= 1 ==> i < ts.len()
+                && (name == 1) == well_named(ts[i as int],binding)
+                && (name == 2) == names_width(ts[i as int].raw.spec_bytes(),binding)
+                && name != 3),
+            verus_proof_expr!(stage == 1 ==> tail == ""),
+            verus_proof_expr!(stage == 2 ==> name == 1 && i+1 < ts.len()
+                && separator == colon_pair(ts@,i+1) && opening == (ts[i as int+1].operand == 1)
+                && tail == ts[i as int+1].raw),
             verus_proof_expr!(forall|j:int| 0 <= j < ts.len() ==> #[trigger] ts[j].operand <= 20),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(ts.len() - i);
-        let rest = &ts[i..];
-        let Some(head) = requested_operand(rest,1) else { return Err(PrefixError::Eof); };
-        let name = head.raw;
-        let shadow = bound_spelling(name,binding) as u64;
-        let [request,_] = generated_terminal::omega_component([
-            head.kind,head.operand,shadow,7,0,i as u64,
-        ]).1;
-        match request {
-            0 => return Err(PrefixError::Identifier(name)),
-            2 => return Err(PrefixError::Shadow(name)),
-            5 => (),
-            _ => unreachable!(),
-        }
-        let second = requested_operand(rest,2);
-        let (next, mark, look) = match second {
-            Some(t) => (t.raw,t.operand,lead(t.raw.as_bytes())),
-            None => ("",0,0),
-        };
-        let [action, end] = generated_terminal::omega_component([
-            head.kind, head.operand, shadow,
-            look, mark, i as u64,
-        ]).1;
+        verus_builtin::decreases((ts.len() - i, 2-stage));
+        let (action,slot,next,path) = component_request(stage,ts.len(),i,name,separator,opening);
         match action {
-            3 => return Ok((i, end as usize)),
+            0 => {
+                let error = PrefixError::Identifier(ts[i].raw);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(path_failure(ts@,binding,i as int,error)); }
+                return Err(error);
+            }
             1 => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(colon_pair(ts@,i+1));
                     assert(path_prefix(ts@, binding, i+2));
                 }
-                i = end as usize;
+                i = slot;
             }
-            _ => return Err(PrefixError::Open(next)),
+            2 => {
+                let error = PrefixError::Shadow(ts[i].raw);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(path_failure(ts@,binding,i as int,error)); }
+                return Err(error);
+            }
+            3 => {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(i >= 2); }
+                return Ok((i,slot,&ts[..path]));
+            }
+            4 => {
+                let error = PrefixError::Open(tail);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(path_failure(ts@,binding,i as int,error)); }
+                return Err(error);
+            }
+            5 => {
+                let t = &ts[slot];
+                name = identifier(t.kind,t.operand,bound_spelling(t.raw,binding));
+                tail = "";
+            }
+            6 => {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(path_failure(ts@,binding,i as int,PrefixError::Eof)); }
+                return Err(PrefixError::Eof);
+            }
+            7 => {
+                let t = &ts[slot];
+                tail = t.raw;
+                separator = lead(tail.as_bytes()) == 4;
+                opening = t.operand == 1;
+            }
+            _ => unreachable!(),
         }
+        stage = next;
     }
 }
 
@@ -7086,9 +7160,8 @@ impl<'a> Cursor<'a> {
             },
             3 => Primary::Child(state,register == 1),
             5 => {
-                let (i, end) = call_head(ts, binding)?;
+                let (i, end, path) = call_head(ts, binding)?;
                 span = end;
-                let path = self.enclosed_path(self.position + span, false).unwrap();
                 Primary::Qualified(ts[i].raw, path)
             }
             7 => Primary::Fold,

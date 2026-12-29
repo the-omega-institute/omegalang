@@ -341,9 +341,10 @@ token marks, width lookup and separator comparison needed for the current
 lexical class and caller context. It chooses the prefix and its length together. A bound
 width wins first. `select(x`, `byte(x` and `fold(i in` consume the opening
 parenthesis with the name. `fold(x)` can still call a function. In
-`m::select(x`, the [path rule](bootstrap/terminal.omega) checks the name
-of each component before requesting its separator. `select +` reads a name.
-Rust supplies the actual tokens and commits the chosen span once.
+`m::select(x`, the [path rule](bootstrap/terminal.omega) requests each name
+and then its separator. The closing reply sets the call's consumed span and
+the end of the module prefix. `select +` reads a name. Rust supplies the
+requested tokens, borrows that prefix and commits the span once.
 
 The [literal rule](bootstrap/statement.omega) requests the left token first.
 Only a valid left operand and a complete shift request the count at offset
@@ -357,7 +358,8 @@ remain. For example, shifting by 1 accepts values up to `2^63-1`.
 The host reads the requested token and applies the machine shift after both checks pass.
 
 [Verus](src/syntax.rs) checks the successful cursor advance, the complete
-path and export name, projections and shifted literals against the tokens.
+path and export name, the first rejected component, projections and shifted
+literals against the tokens.
 A rejected prefix leaves the cursor unchanged. This assumes correct token
 marks and the caller's width binding, return shape and fold context.
 
