@@ -144,13 +144,13 @@ fn instance(count:U64,index:U64) -> Reg[3]
 
 // 0/1 reject before formatting, 2 keeps the plain name, 3 requests
 // decimal digits, and 4 appends the suffix at the supplied offset.
-fn export_name(action:U64,ready:U64,first:U64) -> Reg[4]
-    witness(action=3,ready=1,first=38)
-    requires action<=3 && ready<=1 && first<=40
-    ensures result[0]==select(action<=2,action,select(ready==1,4,3))
+fn export_name(action:U64,exists:U64,ready:U64,first:U64) -> Reg[4]
+    witness(action=3,exists=1,ready=1,first=38)
+    requires action<=3 && exists<=1 && ready<=1 && first<=40
+    ensures result[0]==select(action<=2,action,select(exists==0,2,select(ready==1,4,3)))
         && result[1]==select(result[0]==4,first,40) && result[2]==95 && result[3]==98
 {
-    let route=select(action<=2,action,select(ready==1,4,3));
+    let route=select(action<=2,action,select(exists==0,2,select(ready==1,4,3)));
     return [route,select(route==4,first,40),95,98];
 }
 

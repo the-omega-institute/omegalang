@@ -1214,7 +1214,8 @@ verus! {
         r.is_ok() ==> named_export(name.spec_bytes(),width,r.unwrap()@),
 ))]
 pub(crate) fn export_key(name: &str, width: Option<u64>, action: u64) -> Result<Vec<u8>,ExportError> {
-    let [request,_,_,_] = generated_decl::omega_export_name([action,0,40]).1;
+    let present = width.is_some() as u64;
+    let [request,_,_,_] = generated_decl::omega_export_name([action,present,0,40]).1;
     match request {
         0 => return Err(ExportError::Unused),
         1 => return Err(ExportError::Capacity),
@@ -1227,7 +1228,7 @@ pub(crate) fn export_key(name: &str, width: Option<u64>, action: u64) -> Result<
     if request == 3 {
         let (digits,first) = decimal(width.unwrap() as u128,false);
         let [_,offset,sep,letter] =
-            generated_decl::omega_export_name([action,1,first as u64]).1;
+            generated_decl::omega_export_name([action,present,1,first as u64]).1;
         key.push(sep as u8);
         key.push(letter as u8);
         key.extend_from_slice(&digits[offset as usize..]);
