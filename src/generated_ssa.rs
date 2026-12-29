@@ -139,7 +139,7 @@ pub fn omega_reuse(x: [u64; 3]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 4096u64 && x[1] <= 4096u64 && x[2] <= x[1] && x[3] <= 4096u64 && x[4] <= 1u64 && x[5] <= 3u64,
+    requires x[0] <= 4096u64 && x[1] <= 4096u64 && x[2] <= x[1] && x[3] <= 4096u64 && x[4] <= 1u64 && x[5] <= 3u64 && x[7] <= x[1],
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = (x[0] as int) + (x[1] as int);
@@ -160,11 +160,13 @@ pub fn omega_reuse(x: [u64; 3]) -> (bool, [u64; 2]) {
                 let t15 = if (x[3] as int) <= (x[1] as int) { t14 as int } else { x[1] as int };
                 let t16 = if (x[1] as int) <= (x[2] as int) { t15 as int } else { x[2] as int };
                 let t17 = if (x[2] as int) <= (x[1] as int) { t16 as int } else { x[2] as int };
-                r.1[0] == t13 && r.1[1] == t17
+                let t18 = if (4u64 as int) <= (t13 as int) { x[7] as int } else { 0u64 as int };
+                let t19 = if (t13 as int) <= (4u64 as int) { t18 as int } else { 0u64 as int };
+                r.1[0] == t13 && r.1[1] == t17 && r.1[2] == t19
             },
 ))]
-pub fn omega_intern(x: [u64; 7]) -> (bool, [u64; 2]) {
-    assert!(x[0] <= 4096u64 && x[1] <= 4096u64 && x[2] <= x[1] && x[3] <= 4096u64 && x[4] <= 1u64 && x[5] <= 3u64);
+pub fn omega_intern(x: [u64; 8]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= 4096u64 && x[1] <= 4096u64 && x[2] <= x[1] && x[3] <= 4096u64 && x[4] <= 1u64 && x[5] <= 3u64 && x[7] <= x[1]);
     let t0 = x[0].checked_add(x[1]).unwrap();
     let t1 = if t0 <= 4095u64 { 4u64 } else { 0u64 };
     let t2 = 0u64;
@@ -183,7 +185,9 @@ pub fn omega_intern(x: [u64; 7]) -> (bool, [u64; 2]) {
     let t15 = if x[3] <= x[1] { t14 } else { x[1] };
     let t16 = if x[1] <= x[2] { t15 } else { x[2] };
     let t17 = if x[2] <= x[1] { t16 } else { x[2] };
-    (true, [t13, t17])
+    let t18 = if 4u64 <= t13 { x[7] } else { 0u64 };
+    let t19 = if t13 <= 4u64 { t18 } else { 0u64 };
+    (true, [t13, t17, t19])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

@@ -265,14 +265,15 @@ fn sum_index(op:U64,src:U64,idx:U64,n:U64) -> U64
 }
 
 // Commit only a checked sum match. Return the retained node count and
-// both output operand slots. A miss keeps the original pair and suffix.
-fn equation_commit(body:U64,size:U64,side:U64,hit:U64) -> Reg[3]
+// both output operand slots, and whether to rewind. A miss keeps the suffix.
+fn equation_commit(body:U64,size:U64,side:U64,hit:U64) -> Reg[4]
     witness(body=2,size=4,side=2,hit=1)
     requires body<=size && size<=4096 && side<=2 && hit<=1
-    ensures result==[select(side==0,size,select(hit==1,body,size)),
-        select(side==2,hit,0),
-        select(side==1,1-hit,1)]
+    ensures result==[select(select(side==0,0,hit)==1,body,size),
+        select(side==2,hit,0),select(side==1,1-hit,1),
+        select(body==size,0,select(side==0,0,hit))]
 {
-    return [select(side==0,size,select(hit==1,body,size)),
-        select(side==2,hit,0),select(side==1,1-hit,1)];
+    let commit=select(side==0,0,hit);
+    return [select(commit==1,body,size),select(side==2,hit,0),
+        select(side==1,1-hit,1),select(body==size,0,commit)];
 }

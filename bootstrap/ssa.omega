@@ -62,22 +62,25 @@ fn reuse(plan:U64,shared:U64,direct:U64) -> Reg[2]
     return [select(plan==1,scalar,lane),select(shared<=0,0,direct)];
 }
 
-// Return (action, slot). 0 full, 1 read the frozen body, 2 return a
-// typed source, 3 use an existing node, 4 append to both tables.
+// Return (action, slot, insertion rank). 0 full, 1 read the frozen body,
+// 2 return a typed source, 3 use an existing node, 4 append to both tables.
 // An exact hit takes precedence even when no space remains.
-fn intern(base:U64,used:U64,earlier:U64,body:U64,enabled:U64,view:U64,other:U64) -> Reg[2]
-    witness(base=4095,used=1,earlier=1,body=1,enabled=1,view=3,other=0)
-    requires base<=4096 && used<=4096 && earlier<=used && body<=4096 && enabled<=1 && view<=3
+fn intern(base:U64,used:U64,earlier:U64,body:U64,enabled:U64,view:U64,other:U64,gap:U64) -> Reg[3]
+    witness(base=4095,used=1,earlier=1,body=1,enabled=1,view=3,other=0,gap=1)
+    requires base<=4096 && used<=4096 && earlier<=used && body<=4096 && enabled<=1 && view<=3 && gap<=used
     ensures result==[select(earlier==used,select(body==used,
         select(select(view==0,0,enabled)==0,select(base+used<=4095,4,0),view),
         select(base+used<=4095,4,0)),3),
-        select(earlier==used,select(body==used,select(view==3,select(enabled==1,other,used),used),used),earlier)]
+        select(earlier==used,select(body==used,select(view==3,select(enabled==1,other,used),used),used),earlier),
+        select(select(earlier==used,select(body==used,
+        select(select(view==0,0,enabled)==0,select(base+used<=4095,4,0),view),
+        select(base+used<=4095,4,0)),3)==4,gap,0)]
 {
     let fresh=select(base+used<=4095,4,0);
     let lookup=select(select(view==0,0,enabled)==0,fresh,view);
     let slot=select(view==3,select(enabled==1,other,used),used);
-    return [select(earlier==used,select(body==used,lookup,fresh),3),
-        select(earlier==used,select(body==used,slot,used),earlier)];
+    let action=select(earlier==used,select(body==used,lookup,fresh),3);
+    return [action,select(earlier==used,select(body==used,slot,used),earlier),select(action==4,gap,0)];
 }
 
 // Keep the source tag and its full value. A materialized temporary
