@@ -233,3 +233,13 @@ fn result_header(pair:U64,stage:U64,mark:U64) -> Reg[6]
     let next=select(action==6,1,select(action==7,2,select(action==8,3,0)));
     return [action,offset,span,select(stage==3,1,0),next,select(action==7,3,2)];
 }
+
+// An absent operand reads again. A value returns, a lookup or completed
+// call requests evaluation, and a fold opens scope.
+fn fetch_reply(value:U64,lookup:U64,fold:U64,call:U64,ready:U64) -> U64
+    witness(value=0,lookup=0,fold=0,call=1,ready=1)
+    requires value<=1 && lookup<=1 && fold<=1 && call<=1 && ready<=2
+    ensures result==select(call==1,select(ready==2,5,ready+ready),select(fold==1,7,select(lookup==1,2,value)))
+{
+    return select(call==1,select(ready==2,5,ready+ready),select(fold==1,7,select(lookup==1,2,value)));
+}

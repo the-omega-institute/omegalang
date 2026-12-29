@@ -4545,14 +4545,23 @@ pub(crate) enum Operand<'a,'v> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires form <= 5,
-    ensures r == if form == 0 { 0int } else if form <= 2 { 1 }
-        else if form == 3 { 2 } else if form == 4 { 7 }
-        else { match prepared { None => 5, Some(false) => 0, Some(true) => 2 } },
+    ensures r == match *item {
+        Operand::Read => 0u64,
+        Operand::Whole(_) | Operand::Word(..) => 1u64,
+        Operand::Dynamic(_) => 2u64,
+        Operand::Fold => 7u64,
+        Operand::Call(..) => match prepared { None => 5u64, Some(false) => 0u64, Some(true) => 2u64 },
+    },
 ))]
-fn fetch_action(form: u64, prepared: Option<bool>) -> u64 {
+fn fetch_action(item: &Operand<'_,'_>, prepared: Option<bool>) -> u64 {
     let reply = match prepared { Some(done) => done as u64, None => 2 };
-    generated_body::omega_fetch_reply([form,reply]).1[0]
+    generated_operand::omega_fetch_reply([
+        matches!(item,Operand::Whole(_) | Operand::Word(..)) as u64,
+        matches!(item,Operand::Dynamic(_)) as u64,
+        matches!(item,Operand::Fold) as u64,
+        matches!(item,Operand::Call(..)) as u64,
+        reply,
+    ]).1[0]
 }
 
 #[derive(Debug)]
@@ -7282,15 +7291,7 @@ impl<'s> Expression<'s> {
                     src.env.pair,folding,src.expected@.0.is_some(),src.expected@.1,item));
             }
         }
-        let form = match &item {
-            Operand::Read => 0,
-            Operand::Whole(_) => 1,
-            Operand::Word(..) => 2,
-            Operand::Dynamic(_) => 3,
-            Operand::Fold => 4,
-            Operand::Call(..) => 5,
-        };
-        *route = fetch_action(form,None);
+        *route = fetch_action(&item,None);
         let task = match (*route,&item) {
             (0,Operand::Read) => return Ok(Fetched::Child(None)),
             (1,Operand::Whole(v)) => {
@@ -7332,7 +7333,7 @@ impl<'s> Expression<'s> {
                 let pending = result?;
                 #[cfg(verus_keep_ghost)]
                 proof! { type_suffix(*old(c),mid@,*c); }
-                *route = fetch_action(form,Some(pending.is_some()));
+                *route = fetch_action(&item,Some(pending.is_some()));
                 match (*route,pending) {
                     (0,None) => return Ok(Fetched::Child(None)),
                     (2,Some(call)) => EvalRequest::Inline(token,call),
