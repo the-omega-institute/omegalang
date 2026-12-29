@@ -4494,19 +4494,31 @@ impl<'a> Cursor<'a> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn contract_outcome(phase: u64, count: usize, expected: usize, actual: usize, nodes: usize) -> u64 {
+        match phase {
+            1 => if expected == actual && count > 0 { 1u64 } else { 4u64 },
+            3 => if nodes == 0 { 2u64 } else { 5u64 },
+            4 => if expected == actual && count == 0 { 3u64 } else { 6u64 },
+            _ => 0u64,
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires phase <= 4,
-    ensures r == match phase {
-        1 => if expected == actual && count > 0 { 1u64 } else { 4u64 },
-        3 => if nodes == 0 { 2u64 } else { 5u64 },
-        4 => if expected == actual && count == 0 { 3u64 } else { 6u64 },
-        _ => 0u64,
-    },
+    requires phase <= 4, done <= 3,
+    ensures r[0] == contract_outcome(phase,count,expected,actual,nodes),
+        r[1] == if r[0] == 1 { 1u64 } else if phase == 2 { 2 } else if r[0] == 2 { 3 } else { done },
+        r[2] == (if r[0] == 1 || phase == 2 { 1u64 } else { 0 }),
+        r[3] == (if r[0] == 3 { if pair { 2u64 } else { 1 } } else { 0 }),
+        r[4] == (if r[0] == 3 && pair { 1u64 } else { 0 }),
 ))]
-fn contract_commit(phase: u64, count: usize, expected: usize, actual: usize, nodes: usize) -> u64 {
-    generated_validation::omega_contract_commit([
-        phase,count as u64,expected as u64,actual as u64,nodes as u64,
-    ]).1[0]
+pub(crate) fn contract_commit(phase: u64, done: u64, count: usize, expected: usize,
+                             actual: usize, nodes: usize, pair: bool) -> [u64;5] {
+    generated_statement::omega_contract_commit([
+        phase,done,count as u64,expected as u64,actual as u64,nodes as u64,pair as u64,
+    ]).1
 }
 
 // Operand marks are the one-based positions in the generated vocabulary.
@@ -9505,9 +9517,9 @@ impl Symbols<Value> {
 }
 struct ContractEffect {
     action: u64,
-    observe: bool,
-    output: (u64,u64),
-    guard: u64,
+    guard: bool,
+    compare: bool,
+    exchange: bool,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -9527,11 +9539,9 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires done <= 3, phase.is_some() ==> phase.unwrap().is_contract_marker(),
     ensures r.action <= 6,
-        r.observe == (r.action == 1 || r.action == 2),
-        r.output == if r.action == 4 {
-            if pair { (2u64,1u64) } else { (1u64,0u64) }
-        } else { (0u64,0u64) },
-        r.guard == if r.action == 1 { 2u64 } else if r.action == 2 { 1 } else { 0 },
+        r.guard == (r.action == 1 || r.action == 2),
+        r.compare == (r.action == 1),
+        r.exchange == (r.action == 2),
         (r.action == 1) == (bound && done == 0 && phase == Some(Phase::Clause(equality_clause(!pair)))),
         (r.action == 2) == (bound && done == 1 && pair && phase == Some(Phase::Clause(complement_clause()))),
         (r.action == 3) == (bound && done == 2 && pair && phase == Some(Phase::Clause(fallback_clause()))),
@@ -9541,9 +9551,9 @@ verus! {
 ))]
 fn contract_effect(bound: bool, pair: bool, done: u64, phase: Option<Phase>) -> ContractEffect {
     let mode = match phase { None => 5, Some(Phase::Clause(q)) => q.mode, _ => 0 };
-    let [action,guard,observe,result,fallback] =
-        generated_delivery::omega_contract_effect([bound as u64,pair as u64,done,mode]).1;
-    ContractEffect { action, observe: observe == 1, output: (result,fallback), guard }
+    let [action,guard,compare,exchange] =
+        generated_statement::omega_contract_effect([bound as u64,pair as u64,done,mode]).1;
+    ContractEffect { action, guard: guard == 1, compare: compare == 1, exchange: exchange == 1 }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -9681,10 +9691,12 @@ impl Procedure {
             match action {
                 0 => return Err(Return(Suffix)),
                 4 => {
-                    if contract_commit(action,post.tokens.len(),size,observed,0) != 3 {
+                    let [commit,_,_,result,fallback] =
+                        contract_commit(action,done,post.tokens.len(),size,observed,0,pair);
+                    if commit != 3 {
                         return Err(Return(Suffix));
                     }
-                    output = step.output;
+                    output = (result,fallback);
                     continue;
                 }
                 5 => {
@@ -9718,7 +9730,7 @@ impl Procedure {
                 _ => {}
             }
             let Some(Phase::Clause(read)) = phase.take() else { unreachable!(); };
-            if action == 2 {
+            if step.exchange {
                 let other = spare.take().unwrap();
                 spare = Some(names.switch_result(other));
                 #[cfg(verus_keep_ghost)]
@@ -9731,7 +9743,7 @@ impl Procedure {
             }
             #[cfg(verus_keep_ghost)]
             let before = *post;
-            let scope: &[(Atom,Atom)] = if step.guard != 0 { guard } else { &[] };
+            let scope: &[(Atom,Atom)] = if step.guard { guard } else { &[] };
             // A postcondition cannot establish use of the signature width.
             let (rows,nodes) = match read_conditions(&mut reader.store,post,&names,
                 reader.env,read,scope,&mut false) {
@@ -9748,8 +9760,10 @@ impl Procedure {
                 type_suffix(before,before,*post);
                 assert(reader.reads@[done as int].1 == names);
             }
-            let matched = step.guard == 2 && success_guard(guard,&enabled);
-            match contract_commit(action,values.len(),1,matched as usize,nodes) {
+            let matched = step.compare && success_guard(guard,&enabled);
+            let [commit,next,observe,_,_] =
+                contract_commit(action,done,values.len(),1,matched as usize,nodes,pair);
+            match commit {
                 0 => {}
                 1 => {
                     #[cfg(verus_keep_ghost)]
@@ -9761,8 +9775,8 @@ impl Procedure {
                 5 => return Err(Return(Otherwise)),
                 _ => unreachable!(),
             }
-            if step.observe { observed = nodes; }
-            done = action;
+            if observe == 1 { observed = nodes; }
+            done = next;
         }
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(reader.store.ordered@,old(reader).store.ordered@)); }

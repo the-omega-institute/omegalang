@@ -15797,6 +15797,24 @@ fn definition_entry_preserves_wide_preconditions_across_adjacent_functions() {
 }
 
 #[test]
+fn contract_replies_advance_only_accepted_clauses_and_release_checked_results() {
+    use column::contract_commit as reply;
+    for pair in [false, true] {
+        assert_eq!(reply(1, 0, 2, 1, 1, 4, pair), [1, 1, 1, 0, 0]);
+        assert_eq!(reply(1, 0, 0, 1, 1, 4, pair), [4, 0, 0, 0, 0]);
+        assert_eq!(reply(1, 0, 2, 1, 0, 4, pair), [4, 0, 0, 0, 0]);
+        let done = if pair { 3 } else { 1 };
+        assert_eq!(reply(4, done, 1, 4, 4, 0, pair), [6, done, 0, 0, 0]);
+        assert_eq!(reply(4, done, 0, 4, 5, 0, pair), [6, done, 0, 0, 0]);
+        let outputs = if pair { [3, 3, 0, 2, 1] } else { [3, 1, 0, 1, 0] };
+        assert_eq!(reply(4, done, 0, 4, 4, 0, pair), outputs);
+    }
+    assert_eq!(reply(2, 1, 0, 1, 0, 4, true), [0, 2, 1, 0, 0]);
+    assert_eq!(reply(3, 2, 2, 1, 0, 1, true), [5, 2, 0, 0, 0]);
+    assert_eq!(reply(3, 2, 2, 1, 0, 0, true), [2, 3, 0, 0, 0]);
+}
+
+#[test]
 fn deferred_contracts_use_formals_and_leave_the_next_definition_intact() {
     let source = "fn prior(x:U64)->U64 witness(x=5) requires x<=9 ensures result==x {return x;}
         @instantiate(W=[16,8]) fn<const W:usize> take(x:Nat[W],y:Nat[W])->(bool,Nat[W])

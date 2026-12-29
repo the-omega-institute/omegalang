@@ -1042,13 +1042,14 @@ requested table operations and Verus checks the encounter order, source
 counts and retained table. [Clause scope](bootstrap/operand.omega) handles
 cache use and restoring the table for detached equalities.
 
-[The contract effect](bootstrap/delivery.omega) requests the initial
+[The contract reader](bootstrap/statement.omega) requests the initial
 success binding before reading the first contract marker. It selects
 the clause, the exchange to the fallback binding, the guard scope and
 when to compare the success guard or record the shared SSA length.
-[The commit rule](bootstrap/validation.omega) uses the guard match and
-actual counts to select a table write, result delivery or the first
-rejection. Two slots independently name the source of
+The same module uses the guard match and actual counts to select a table
+write, result delivery or the first rejection. An accepted clause reply
+gives the next phase and says whether to record the shared SSA length.
+Rejection keeps the current phase. Two slots independently name the source of
 each output, with absent (0), live (1) or saved (2). Only a completed
 contract with no remaining tokens and unchanged
 shared SSA length can deliver either value. An ordinary
