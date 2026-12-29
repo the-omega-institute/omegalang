@@ -429,10 +429,10 @@ tokens, operand sources, saved stack prefix and operand order. One loop
 uses [reduction](bootstrap/expr.omega) to read an operand, apply
 pending arithmetic, or check a delimiter. It also supplies the absolute
 token position after the step. For `x + (y - z)`, the outer
-addition must wait for the grouped value. [Omega](bootstrap/word.omega)
-assigns the current value and the saved values to operand slots in source
-order. Rust moves them from the stack. The [expression request](bootstrap/body.omega)
-checks the comparison before the two alternatives. Verus checks each source,
+addition must wait for the grouped value. [Omega](bootstrap/statement.omega)
+assigns the current value and requests the saved values in turn. Rust
+moves them from the stack. The pair schedule requests the comparison before
+the two alternatives. Verus checks each source,
 destination and untouched stack prefix. Without reading tokens or advancing a fold,
 each step requests an operand, removes a parent or clears a pending
 operation at the same depth. Verus checks this progress measure and
@@ -482,9 +482,11 @@ supplying the correct value. These records are erased before execution.
 Two operands select addition or subtraction. Four select a comparison
 and two arms. With no pair, the request carries a table or a call.
 A call whose argument and result layout fails to match its schedule
-stops before expansion. Rust supplies the operands, reads tables and
-executes the chosen action. Verus checks that a comparison error
-precedes an arm error and that a pair error leaves the SSA trace empty.
+stops before expansion. [Omega](bootstrap/statement.omega) places the current value
+and requests each saved operand in turn. The [pair schedule](bootstrap/statement.omega)
+waits for the comparison's reply before requesting the arms. Rust moves
+and checks the requested operands. Verus checks the saved stack prefix
+and that a pair error preserves the first diagnostic and leaves the SSA trace empty.
 After successful pairing, only a recorded host error can stop the operation.
 
 Both sides of a comparison take their mode from the same contract scope.
@@ -549,8 +551,8 @@ selection chain reads the requested slot assumes the host binds the
 original operands and constants, records the requested SSA nodes and
 enforces their local checks.
 
-Arithmetic and selection share a stack. [Omega](bootstrap/word.omega)
-gives the request size, saved positions and destination slots. Rust
+Arithmetic and selection share a stack. [Omega](bootstrap/statement.omega)
+requests one saved position and its destination slot at a time. Rust
 moves those values into source order. For
 `20-select(x<=4,select(x==4,7,8),9)-2`, the inner selection leaves
 the outer comparison and the pending 20 intact. The results for
@@ -559,14 +561,14 @@ the outer comparison and the pending 20 intact. The results for
 saves in distinct states for `<=` and `==`. For example, in
 [xor_site](bootstrap/rewrite.omega) the inputs `[3,6,3,4,5,6,7]` must
 return a zero first lane. Reading `3 == 4` as `3 <= 4` would return 7.
-[The expression request](bootstrap/body.omega)
+[The pair schedule](bootstrap/statement.omega)
 reads slots 0 and 1 for arithmetic. For a selection it first checks slots
 0 and 1 at a default width of 64 bits, then slots 2 and 3 at the enclosing
 width. In an 8-bit context, `select(256<=1,0,1)` is well typed. Moving
 256 into either unsized result arm would exceed the 8-bit limit. Verus
 checks the preserved stack prefix, the comparison mode, both pairs and
-the first error. One call to the generated rule selects the host operation,
-operator and both pair locations. Rust checks the requested pairs before
+the first error. Omega selects the host operation and operator. Each
+pair reply controls the next request. Rust checks the requested pairs before
 looking up a projection or writing any SSA node. The projection proof requires an index over
 the original body and sound stored views.
 

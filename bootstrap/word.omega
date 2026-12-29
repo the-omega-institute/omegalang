@@ -41,17 +41,6 @@ fn operand_row(used:U64,inputs:U64,prior:U64,wire:U64,w:Reg[8]) -> Reg[9]
         w[1],w[3],w[5],w[7]];
 }
 
-// Return the arity, then the slots to remove and their destinations.
-// The current value goes in the last slot. Older frames retain their prefix.
-fn request_slots(top:U64,kind:U64) -> Reg[8]
-    witness(top=4,kind=7) requires 1<=top
-    ensures result==[select(kind==7,4,2),top-1,select(top<=1,2,top)-2,select(top<=2,3,top)-3,
-        result[0]-1,result[0]-2,1,0]
-{
-    let n=select(kind==7,4,2);
-    return [n,top-1,select(top<=1,2,top)-2,select(top<=2,3,top)-3,n-1,n-2,1,0];
-}
-
 fn same_key(a:Reg[2],b:Reg[2]) -> U64
     witness(a=[0,1],b=[0,0]) requires a[0]<=2 && b[0]<=2
     ensures result==select(a[0]==b[0],select(a[1]==b[1],1,0),0)
