@@ -6982,10 +6982,14 @@ verus! {
             else if count < 3 { 2 } else { 3 },
         r.1 == if stage == 1 && r.0 == 3 { 2int } else { 0 },
         r.0 == 3 ==> r.1 < count,
+        r.2 == if r.0 == 3 { stage + 1 } else { 0int },
+        r.3 == if r.0 == 1 { 1int } else if r.0 == 4 { 3 } else { 0 },
 ))]
-pub(crate) fn literal_request(stage: u64, span: u64, count: usize, source: u64) -> (u64, usize) {
-    let [action, at] = generated_layout::omega_literal([stage, span, count as u64, source]).1;
-    (action, at as usize)
+pub(crate) fn literal_request(stage: u64, span: u64, count: usize, source: u64)
+    -> (u64, usize, u64, usize)
+{
+    let [action, at, next, used] = generated_statement::omega_literal([stage, span, count as u64, source]).1;
+    (action, at as usize, next, used as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -6995,33 +6999,53 @@ pub(crate) fn literal_request(stage: u64, span: u64, count: usize, source: u64) 
         r.is_ok() ==> {
             let value = argument_value(type_arg(ts@,0), binding);
             let amount = argument_value(type_arg(ts@,2), binding);
-            &&& size <= ts.len() && value.is_some()
-            &&& if size == 1 { r.unwrap() == value.unwrap() } else {
+            &&& r.unwrap().1 == size && size <= ts.len() && value.is_some()
+            &&& if size == 1 { r.unwrap().0 == value.unwrap() } else {
                 &&& amount.is_some() && amount.unwrap() < 64
                 &&& value.unwrap() <= (u64::MAX >> amount.unwrap())
-                &&& r.unwrap() == (value.unwrap() << amount.unwrap())
+                &&& r.unwrap().0 == (value.unwrap() << amount.unwrap())
             }
         },
 ))]
 fn read_literal<'a>(ts: &[Token<'a>], size: u64, binding: Option<(&[u8], u64)>)
-    -> Result<u64, PrefixError<'a>>
+    -> Result<(u64, usize), PrefixError<'a>>
 {
-    let (_, at) = literal_request(0, size, ts.len(), 0);
-    let [left, value] = number_source(ts[at].raw.as_bytes(), binding);
-    let (action, at) = literal_request(1, size, ts.len(), left);
-    match action {
-        0 => Err(PrefixError::Literal),
-        1 => Ok(value),
-        2 => Err(PrefixError::Eof),
-        3 => {
-            let [right, amount] = number_source(ts[at].raw.as_bytes(), binding);
-            match literal_request(2, size, ts.len(), right).0 {
-                0 => Err(PrefixError::Literal),
-                4 => shifted_literal(value, amount).ok_or(PrefixError::Shift),
-                _ => unreachable!(),
+    let mut stage = 0;
+    let mut origin = 0;
+    let mut numbers = [0;3];
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            ts.len() > 0, stage <= 2, origin <= 2,
+            verus_proof_expr!(size == if head_mark(ts@,1) == 11 { 3int } else { 1 }),
+            verus_proof_expr!(stage == 1 ==> (origin != 0) ==
+                argument_value(type_arg(ts@,0),binding).is_some()),
+            verus_proof_expr!(stage >= 1 ==> match argument_value(type_arg(ts@,0),binding) {
+                Some(v) => numbers[0] == v, None => stage == 1 && origin == 0,
+            }),
+            verus_proof_expr!(stage == 2 ==> size == 3 && ts.len() >= 3
+                && (origin != 0) == argument_value(type_arg(ts@,2),binding).is_some()
+                && (origin != 0 ==> numbers[2] == argument_value(type_arg(ts@,2),binding).unwrap())),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(2-stage);
+        let (action, at, next, used) = literal_request(stage,size,ts.len(),origin);
+        match action {
+            0 => return Err(PrefixError::Literal),
+            1 => return Ok((numbers[0],used)),
+            2 => return Err(PrefixError::Eof),
+            3 => {
+                let [source, value] = number_source(ts[at].raw.as_bytes(), binding);
+                numbers[at] = value;
+                origin = source;
+                stage = next;
             }
+            4 => match shifted_literal(numbers[0],numbers[2]) {
+                Some(value) => return Ok((value,used)),
+                None => return Err(PrefixError::Shift),
+            },
+            _ => unreachable!(),
         }
-        _ => unreachable!(),
     }
 }
 
@@ -7055,7 +7079,11 @@ impl<'a> Cursor<'a> {
         let [action,state,register] = generated_terminal::omega_frame([kind]).1;
         let value = match action {
             1 => Primary::Name(ts[0].raw),
-            2 => Primary::Literal(read_literal(ts, size, binding)?),
+            2 => {
+                let (value, used) = read_literal(ts, size, binding)?;
+                span = used;
+                Primary::Literal(value)
+            },
             3 => Primary::Child(state,register == 1),
             5 => {
                 let (i, end) = call_head(ts, binding)?;
