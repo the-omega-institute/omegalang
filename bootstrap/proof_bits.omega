@@ -161,3 +161,33 @@ fn bit_slices(closing:U64,cut:U64,split:U64) -> Reg[4]
 {
     return select(closing==0,[0,cut,0,split],[cut,7,split,14]);
 }
+
+// A node has two (binary), three (limb) or four (selection) live
+// operands. These numbers encode the operation before key sorting.
+fn opcode(kind:U64,sub:U64,high:U64) -> U64
+    witness(kind=1,sub=1,high=1) requires kind<=2 && sub<=1 && high<=1
+    ensures result==select(kind==2,6,select(sub==1,3,0)+select(kind==1,1+high,0))
+{
+    return select(kind==2,6,select(sub==1,3,0)+select(kind==1,1+high,0));
+}
+
+// Bind a word (1), check exactness (2), check the top width (3), or finish (0).
+// The command carries its next phase, node tag, width, carry and result slot.
+fn limb_plan(left:U64,n:U64,bits:U64,tail:U64,sub:U64,phase:U64) -> Reg[6]
+    witness(left=1,n=2,bits=65,tail=1,sub=1,phase=2) requires sub<=1 && phase<=4
+    ensures result[0]==select(left==0,0,select(phase==0,1,select(bits<=64,0,
+        select(phase==1,1,select(left==1,select(phase==2,2,select(phase==3,select(tail<=63,3,0),0)),0))))) &&
+        result==[result[0],select(result[0]==0,phase,phase+1),
+        select(phase==0,opcode(select(bits<=64,0,1),sub,0),opcode(1,sub,1)),
+        select(phase==0,select(bits<=64,bits,0),select(phase==3,tail,0)),
+        select(bits<=64,0,select(n<=left,0,1)),select(phase==1,1,select(phase==2,1,0))]
+{
+    let check=select(phase==2,2,select(phase==3,select(tail<=63,3,0),0));
+    let wide=select(phase==1,1,select(left==1,check,0));
+    let action=select(left==0,0,select(phase==0,1,select(bits<=64,0,wide)));
+    let low=opcode(select(bits<=64,0,1),sub,0);
+    let high=opcode(1,sub,1);
+    let width=select(phase==0,select(bits<=64,bits,0),select(phase==3,tail,0));
+    return [action,select(action==0,phase,phase+1),select(phase==0,low,high),
+        width,select(bits<=64,0,select(n<=left,0,1)),select(phase==1,1,select(phase==2,1,0))];
+}

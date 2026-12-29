@@ -13,6 +13,8 @@ pub mod generated_operand;
 pub(crate) mod generated_wiring;
 #[path = "generated_ssa.rs"]
 pub(crate) mod generated_ssa;
+#[path = "generated_proof_bits.rs"]
+pub mod generated_proof_bits;
 #[path = "generated_terminal.rs"]
 pub(crate) mod generated_terminal;
 #[path = "generated_text.rs"]
@@ -1028,7 +1030,7 @@ impl Node {
             Node::Limb { op, x, y, carry, high } => (1, matches!(op, Op::Sub), high, x, y, carry, pad),
             Node::Select { left, right, yes, no } => (2, false, false, left, right, yes, no),
         };
-        let tag = generated_ssa::omega_opcode([kind, sub as u64, high as u64]).1[0];
+        let tag = generated_proof_bits::omega_opcode([kind, sub as u64, high as u64]).1[0];
         (tag, a, b, c, d)
     }
 
