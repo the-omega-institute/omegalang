@@ -177,3 +177,34 @@ fn literal(stage:U64,span:U64,count:U64,source:U64) -> Reg[4]
     return [action,select(stage==1,select(action==3,2,0),0),
         select(action==3,stage+1,0),select(action==1,1,select(action==4,3,0))];
 }
+
+// A comparison reply must succeed before reading the arms. The result
+// pair is also the only pair for arithmetic. A nonzero reply rejects
+// before any other request. Return action, cursor, slots, width and error.
+fn expression_pair(test:U64,pos:U64,width:U64,reply:U64) -> Reg[6]
+    witness(test=1,pos=1,width=8,reply=0)
+    requires test<=1 && pos<=2 && 1<=width && width<=4096
+    ensures result==select(reply==0,
+        select(pos==0,select(test==1,[1,1,0,1,64,0],[2,2,0,1,width,0]),
+        select(pos==1,[2,2,2,3,width,0],[0,2,0,0,0,0])),
+        [3,pos,0,0,0,reply])
+{
+    let first=select(test==1,[1,1,0,1,64,0],[2,2,0,1,width,0]);
+    let tail=select(pos==1,[2,2,2,3,width,0],[0,2,0,0,0,0]);
+    return select(reply==0,select(pos==0,first,tail),[3,pos,0,0,0,reply]);
+}
+
+// Bind the current value first, then pop one saved value per request.
+// At completion the saved prefix belongs to the previous frame.
+fn request_slots(top:U64,kind:U64,pos:U64) -> Reg[5]
+    witness(top=4,kind=7,pos=2) requires pos<=4
+    ensures result==[select(pos==0,1,select(select(kind==7,4,2)<=pos,0,2)),select(kind==7,4,2),
+        select(top==0,1,top)-1,select(select(kind==7,4,2)<=pos,0,
+        select(kind==7,select(pos==0,3,select(pos==1,2,select(pos==2,1,0))),select(pos==0,1,0))),
+        select(select(kind==7,4,2)<=pos,pos,pos+1)]
+{
+    let n=select(kind==7,4,2);
+    let slot=select(kind==7,select(pos==0,3,select(pos==1,2,select(pos==2,1,0))),select(pos==0,1,0));
+    return [select(pos==0,1,select(n<=pos,0,2)),n,select(top==0,1,top)-1,
+        select(n<=pos,0,slot),select(n<=pos,pos,pos+1)];
+}
