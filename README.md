@@ -2531,16 +2531,17 @@ The isolated translator and the full compiler follow one
 [output plan](bootstrap/emit.omega). Its first action writes MM0 and MM1.
 With module output enabled, the remaining actions write the library,
 driver and standalone program in that order. Without it, only the
-standalone program follows the proof. Both paths use
-[`render_next`](src/column.rs) to render one complete output before moving
-the writer cursor. The same byte limit applies to Rust files in both paths.
+standalone program follows the proof. At each position, Omega returns the
+writer, its output slots and the next position. Both paths use
+[`render_next`](src/column.rs) to advance only after rendering succeeds.
+The same byte limit applies to Rust files in both paths.
 The complete definition table precedes both writers. A missing final
 function body therefore fails before an invalid witness in an earlier
 function. The [Omega cursor](bootstrap/ssa.omega) selects the columns of
 both template tables, including position 128, and stops before the next read.
 The full compiler builds and checks the initial MMB certificate before
-requesting the first Rust file. Omega supplies the lengths of both
-schedules and the verification steps in order. A plain build samples
+requesting the first Rust file. Omega supplies the ordered verification
+steps and their count. A plain build samples
 and reports. `--finite` first checks a circuit, then requires that circuit
 for sampling and the report. Replay inserts checked input rows between
 sampling and the report. The host resolves each requested circuit against

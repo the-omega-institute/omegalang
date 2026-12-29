@@ -1,26 +1,37 @@
 module compiler::emit;
 
-// Both translators use this order. Each writer has a destination and
-// an action. 0 stops, 1 writes MM0 and MM1, 2 writes a standalone
-// program, 3 a module and 4 its driver. The proof pair comes first.
-// After the writers come the MM1 and MMB destinations, two lengths,
-// and the checks in execution order. 1 builds the circuit, 3 replays
-// against it, 2 and 4 sample and report without a circuit, and 5 and 6
-// sample and report with one. Zero fills the unused tail.
-fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[27]
+// Both translators request an action and its destination by position.
+// Zero stops. The proof pair comes first, then the optional module and
+// driver, then the standalone program. Only an active writer advances.
+fn writer_step(lib:U64,pos:U64) -> Reg[5]
+    witness(lib=1,pos=2) requires lib<=1
+    ensures result==select(pos==0,[1,4,5,6,1],
+        select(pos==1,select(lib==1,[3,2,0,0,2],[2,7,0,0,2]),
+        select(lib==1,select(pos==2,[4,3,0,0,3],
+            select(pos==3,[2,7,0,0,4],[0,0,0,0,pos])),[0,0,0,0,pos])))
+{
+    let stop=[0,0,0,0,pos];
+    let tail=select(pos==2,[4,3,0,0,3],select(pos==3,[2,7,0,0,4],stop));
+    return select(pos==0,[1,4,5,6,1],
+        select(pos==1,select(lib==1,[3,2,0,0,2],[2,7,0,0,2]),
+            select(lib==1,tail,stop)));
+}
+
+// Admission, publication slots, then the length and order of the checks.
+// 1 builds the circuit, 3 replays against it, 2 and 4 sample and report
+// without a circuit, and 5 and 6 sample and report with one.
+fn outputs(lib:U64,finite:U64,replay:U64,functions:U64) -> Reg[16]
     witness(lib=1,finite=1,replay=1,functions=1)
     requires lib<=1 && finite<=1 && replay<=1
     ensures result==[select(replay<=0,1,select(functions==1,finite,0)),
         replay,finite,lib,lib,1,1,1,1,1,1,
-        4,1,select(lib==1,2,7),select(lib==1,3,2),3,select(lib==1,4,0),7,select(lib==1,2,0),5,6,
-        select(lib==1,4,2),select(finite==0,2,select(replay==0,3,4)),
+        select(finite==0,2,select(replay==0,3,4)),
         select(finite==0,2,1),select(finite==0,4,5),select(finite==0,0,select(replay==0,6,3)),
         select(finite==0,0,select(replay==0,0,6))]
 {
     return [select(replay<=0,1,select(functions==1,finite,0)),
         replay,finite,lib,lib,1,1,1,1,1,1,
-        4,1,select(lib==1,2,7),select(lib==1,3,2),3,select(lib==1,4,0),7,select(lib==1,2,0),5,6,
-        select(lib==1,4,2),select(finite==0,2,select(replay==0,3,4)),
+        select(finite==0,2,select(replay==0,3,4)),
         select(finite==0,2,1),select(finite==0,4,5),select(finite==0,0,select(replay==0,6,3)),
         select(finite==0,0,select(replay==0,0,6))];
 }
