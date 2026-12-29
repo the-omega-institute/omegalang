@@ -2669,18 +2669,6 @@ pub(crate) fn local_comparison(call: bool) -> Comparison {
 
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires prefix <= size,
-    ensures r@ == scheduled(post as int,failed as int,prefix as int,size as int,guards as int,checks as int),
-))]
-pub(crate) fn validation_plan(post: usize, failed: usize, prefix: usize, size: usize,
-    guards: usize, checks: usize) -> [u64;6]
-{
-    generated_validation::omega_schedule([
-        post as u64, failed as u64, prefix as u64, size as u64, guards as u64, checks as u64,
-    ]).1
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == if state == Some(true) { 1int } else if state.is_none() && !retried { 2 } else { 0 },
 ))]
 fn validation_verdict(state: Option<bool>, retried: bool) -> u64 {
@@ -2896,19 +2884,38 @@ verus! {
     }
 }
 
+pub(crate) struct ValidationPass {
+    pub(crate) op: u64,
+    pub(crate) source: usize,
+    pub(crate) span: (usize,usize,usize),
+    pub(crate) next: usize,
+    pub(crate) phase: u64,
+    pub(crate) diagnostic: u64,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires phase <= 6, split <= size,
-    ensures r.0 == if phase == 2 { 1int } else if phase == 5 { 3 } else { phase as int },
-        r.1 == if phase == 2 || phase == 5 { 1usize } else { 0usize },
-        r.2 == if phase == 5 { (split,size,count) } else { (0usize,split,0usize) },
+    requires pos <= 6, split <= size,
+    ensures r.next == if pos == 6 { 6int } else { pos + 1 },
+        ({
+            let phase = if pos == 6 { 7u64 } else {
+                scheduled(post as int,failed as int,split as int,size as int,count as int,checks as int)[pos as int]
+            };
+            &&& r.phase == phase
+            &&& r.op == if phase == 2 { 1u64 } else if phase == 5 { 3 } else { phase }
+            &&& r.source == if phase == 2 || phase == 5 { 1usize } else { 0usize }
+            &&& r.span == if phase == 5 { (split,size,count) } else { (0usize,split,0usize) }
+            &&& r.diagnostic == if phase == 1 || phase == 2 { 1u64 }
+                else if phase == 3 || phase == 5 { 2 } else if phase == 6 { 3 } else { 0 }
+        }),
 ))]
-fn validation_instruction(phase: u64, split: usize, size: usize, count: usize)
-    -> (u64,usize,(usize,usize,usize))
+pub(crate) fn validation_read(pos: usize, post: usize, failed: usize, split: usize, size: usize,
+    count: usize, checks: usize) -> ValidationPass
 {
-    let [op,source,a,b,c] = generated_validation::omega_instruction([
-        phase,split as u64,size as u64,count as u64,
+    let [op,source,a,b,c,next,phase,diagnostic] = generated_emit::omega_validation_read([
+        pos as u64,post as u64,failed as u64,split as u64,size as u64,count as u64,checks as u64,
     ]).1;
-    (op,source as usize,(a as usize,b as usize,c as usize))
+    ValidationPass { op, source: source as usize, span: (a as usize,b as usize,c as usize),
+        next: next as usize, phase, diagnostic }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3656,7 +3663,9 @@ impl Compiled {
         let (split,count) = input_scope(nodes.len(),prefix,paired,looped,guard.len());
         let (active,_) = guard.split_at(count);
         let scope = ValidationScope { pre,active,prefix,paired,looped };
-        let plan = validation_plan(self.post.len(),self.otherwise.len(),split,nodes.len(),count,checks.len());
+        #[cfg(verus_keep_ghost)]
+        let plan: Ghost<Seq<u64>> = verus_exec_expr!(Ghost(scheduled(self.post.len() as int,
+            self.otherwise.len() as int,split as int,nodes.len() as int,count as int,checks.len() as int)));
         let mut roots = Vec::new();
         let mut limits = Vec::with_capacity(nodes.len());
         let mut p = 0usize;
@@ -3684,15 +3693,17 @@ impl Compiled {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(6-p);
-            let Some((index,_,_,next)) = node_step(0,p,plan.len(),0) else {
+            let ValidationPass { op, source, span, next, phase: _phase, diagnostic } =
+                validation_read(p,self.post.len(),self.otherwise.len(),split,nodes.len(),count,checks.len());
+            if op == 7 {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(log@[5].result().is_ok()); }
                 return Ok(());
-            };
-            let phase = plan[index];
+            }
+            #[cfg(verus_keep_ghost)]
+            let phase = _phase;
             #[cfg(verus_keep_ghost)]
             proof! { assert(phase <= 6); }
-            let (op,source,span) = validation_instruction(phase,split,nodes.len(),count);
             let issue = match op {
                 1 => {
                     let other = source != 0;
@@ -3740,9 +3751,9 @@ impl Compiled {
                 assert forall|j:int| 0 <= j < p implies #[trigger] log@[j].result().is_ok() by {}
             }
             if let Some((i,code)) = issue {
-                return Err(match op {
+                return Err(match diagnostic {
                     1 => ValidationError::Post,
-                    3 => ValidationError::Node(i,code),
+                    2 => ValidationError::Node(i,code),
                     _ => ValidationError::Check(i),
                 });
             }

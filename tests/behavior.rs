@@ -1180,9 +1180,19 @@ fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
     use column::Atom::*;
     for mask in 0usize..64 {
         let bit = |i: usize| (mask >> i) & 1;
-        let plan = column::validation_plan(bit(0),bit(1),bit(2),bit(2)+bit(4),bit(3),bit(5));
-        for (i,phase) in plan.into_iter().enumerate() {
-            assert_eq!(phase,if bit(i)==1 { i as u64 + 1 } else { 0 });
+        let (split,size,guards) = (bit(2),bit(2)+bit(4),bit(3));
+        let mut at = 0;
+        for i in 0..=6 {
+            let pass = column::validation_read(at,bit(0),bit(1),split,size,guards,bit(5));
+            let phase = if i == 6 || bit(i) == 1 { i as u64 + 1 } else { 0 };
+            let op = match phase { 2 => 1, 5 => 3, _ => phase };
+            assert_eq!(pass.phase,phase);
+            assert_eq!(pass.op,op);
+            assert_eq!(pass.source,usize::from(phase == 2 || phase == 5));
+            assert_eq!(pass.span,if phase == 5 { (split,size,guards) } else { (0,split,0) });
+            assert_eq!(pass.diagnostic,match phase { 1 | 2 => 1, 3 | 5 => 2, 6 => 3, _ => 0 });
+            assert_eq!(pass.next,(i+1).min(6));
+            at = pass.next;
         }
     }
     let mut f = front::Function {
