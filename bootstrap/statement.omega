@@ -158,3 +158,22 @@ fn label(stage:U64,sep:U64,named:U64,reply:U64) -> Reg[3]
         select(stage==2,select(reply==0,[3,select(sep==0,1,2),0],[5,select(sep==0,0,1),0]),
         select(reply==19,[0,select(sep==0,2,3),0],[6,select(sep==0,1,2),19]))));
 }
+
+// Request a numeric token (3), or finish with the original (1) or shifted
+// value (4). Zero rejects a number and 2 rejects a missing shift amount.
+// Requests carry the source slot and next stage. Success carries the
+// admitted prefix. A shift still needs to pass the arithmetic check.
+fn literal(stage:U64,span:U64,count:U64,source:U64) -> Reg[4]
+    witness(stage=1,span=3,count=3,source=2)
+    requires stage<=2 && source<=2
+    ensures result[0]==select(stage==0,3,select(source==0,0,
+        select(stage==2,4,select(span==1,1,select(count<=2,2,3)))))
+        && result[1]==select(stage==1,select(result[0]==3,2,0),0)
+        && result[2]==select(result[0]==3,stage+1,0)
+        && result[3]==select(result[0]==1,1,select(result[0]==4,3,0))
+{
+    let more=select(span==1,1,select(count<=2,2,3));
+    let action=select(stage==0,3,select(source==0,0,select(stage==2,4,more)));
+    return [action,select(stage==1,select(action==3,2,0),0),
+        select(action==3,stage+1,0),select(action==1,1,select(action==4,3,0))];
+}

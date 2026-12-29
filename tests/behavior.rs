@@ -7994,24 +7994,25 @@ fn operand_shift_checks_amount_and_value_before_execution() {
 
 #[test]
 fn literal_requests_choose_only_the_needed_token_and_number_source() {
-    let layout = front::parse(include_str!("../bootstrap/layout.omega")).unwrap();
-    let literal = finite::encode(layout.iter().find(|f| f.name == "literal").unwrap()).unwrap();
+    let statements = front::parse(include_str!("../bootstrap/statement.omega")).unwrap();
+    let literal = finite::encode(statements.iter().find(|f| f.name == "literal").unwrap()).unwrap();
     for (stage, span, count, source, expected) in [
-        (0, 1, 1, 0, (3, 0)),
-        (0, 3, 2, 0, (3, 0)),
-        (1, 1, 4, 1, (1, 0)),
-        (1, 3, 2, 2, (2, 0)),
-        (1, 3, 2, 0, (0, 0)),
-        (1, 3, 3, 1, (3, 2)),
-        (1, 3, 6, 2, (3, 2)),
-        (1, 3, 6, 0, (0, 0)),
-        (2, 3, 3, 0, (0, 0)),
-        (2, 3, 3, 1, (4, 0)),
-        (2, 3, 3, 2, (4, 0)),
+        (0, 1, 1, 0, (3, 0, 1, 0)),
+        (0, 3, 2, 0, (3, 0, 1, 0)),
+        (1, 1, 4, 1, (1, 0, 0, 1)),
+        (1, 3, 2, 2, (2, 0, 0, 0)),
+        (1, 3, 2, 0, (0, 0, 0, 0)),
+        (1, 3, 3, 1, (3, 2, 2, 0)),
+        (1, 3, 6, 2, (3, 2, 2, 0)),
+        (1, 3, 6, 0, (0, 0, 0, 0)),
+        (2, 3, 3, 0, (0, 0, 0, 0)),
+        (2, 3, 3, 1, (4, 0, 0, 3)),
+        (2, 3, 3, 2, (4, 0, 0, 3)),
     ] {
         assert_eq!(column::literal_request(stage, span, count, source), expected);
+        let (action, slot, next, consumed) = expected;
         assert_eq!(literal.observe(&[stage, span, count as u64, source]).unwrap(),
-            (true, vec![expected.0, expected.1 as u64]));
+            (true, vec![action, slot as u64, next, consumed as u64]));
     }
     let declarations = front::parse(include_str!("../bootstrap/decl.omega")).unwrap();
     let number = finite::encode(declarations.iter().find(|f| f.name == "number").unwrap()).unwrap();
@@ -15297,6 +15298,15 @@ fn equal_numbers_keep_their_role_in_the_type_and_the_shift() {
         assert!(matches!(at.read_primary(binding, false, false, false), Ok(Primary::Literal(8))));
         assert_eq!((at.position, at.tokens[0].raw), (9, ","));
     }
+    for (text, expected, used) in [("2, tail", 2, 1), ("B << B, tail", 8, 3)] {
+        let tokens = front::lex(text).unwrap();
+        let start = 4096 - tokens.len();
+        let mut at = Cursor { tokens: &tokens, position: start };
+        assert!(matches!(at.read_primary(binding, false, false, false),
+            Ok(Primary::Literal(value)) if value == expected));
+        assert_eq!(at.position, start + used);
+        assert!(std::ptr::eq(at.tokens, &tokens[used..]));
+    }
     for (text, error) in [
         ("18446744073709551616 << B", PrefixError::Literal),
         ("B <<", PrefixError::Eof),
@@ -15305,9 +15315,10 @@ fn equal_numbers_keep_their_role_in_the_type_and_the_shift() {
         ("B << 64", PrefixError::Shift),
     ] {
         let tokens = front::lex(text).unwrap();
-        let mut at = Cursor { tokens: &tokens, position: 17 };
+        let start = 4096 - tokens.len();
+        let mut at = Cursor { tokens: &tokens, position: start };
         assert_eq!(at.read_primary(binding, false, false, false).err(), Some(error), "{text}");
-        assert_eq!(at.position, 17);
+        assert_eq!(at.position, start);
         assert!(std::ptr::eq(at.tokens, tokens.as_slice()));
     }
 }

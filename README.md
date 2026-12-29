@@ -345,9 +345,11 @@ parenthesis with the name. `fold(x)` can still call a function. In
 of each component before requesting its separator. `select +` reads a name.
 Rust supplies the actual tokens and commits the chosen span once.
 
-The [literal rule](bootstrap/layout.omega) requests the left token first.
+The [literal rule](bootstrap/statement.omega) requests the left token first.
 Only a valid left operand and a complete shift request the count at offset
-2. The [number rule](bootstrap/decl.omega) returns an exact width binding
+2. Each request carries its next stage. A successful literal returns the
+exact number of tokens to consume. The [number rule](bootstrap/decl.omega)
+returns an exact width binding
 before requesting decimal input. With `B=2`, both operands of `B << B`
 come from the binding and the expression gives 8. The layout rules reject
 counts above 63 and check the value against the mask for the bits that will
@@ -2386,7 +2388,7 @@ reading the index token. A valid index requests the
 closing bracket at its own position. An invalid index stops before it.
 For a byte expression, an invalid comma stops before the text token, and
 invalid text stops before the closing parenthesis. The fourth token distinguishes `fold(i in` from a
-call starting with `fold(i`. The [literal rule](bootstrap/layout.omega)
+call starting with `fold(i`. The [literal rule](bootstrap/statement.omega)
 reports an invalid value before a missing shift amount. For `byte(i,"AB"]`
 the text rule points to `]` and consumes none of the suffix.
 [Verus](src/syntax.rs) checks the actual tokens, literal errors and
