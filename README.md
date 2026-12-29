@@ -1669,7 +1669,9 @@ expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. [row_fields](bootstrap/proof_bits.omega) selects the arithmetic
 templates and orders their arguments. [proof_part](bootstrap/emit.omega) returns the
-next cursor, destination, template, field range, exact byte limit and decimal request.
+next cursor, destination, template, field range and decimal request. Rust
+returns the destination's byte length after writing each line. Omega uses
+that reply to request the next line, finish the pair or report which file overflowed.
 The [writer](src/backend.rs) writes the MM0 declaration before requesting
 the matching MM1 instruction. If the declaration exceeds its limit,
 that error takes precedence over an invalid MM1 template or an MM1 overflow.
@@ -1682,7 +1684,7 @@ when the MM1 compiler reads the name.
 
 For each conversion, [proof_read](bootstrap/program.omega) reads the three
 numbers, sign and initial carry from `row_output`.
-`proof_part` uses that same row to request each line in order and reserves
+`proof_part` uses that same row and the reported length to advance and reserves
 three bytes for the MM1 closing delimiter. Rust joins each low and high word.
 MM0 uses those numbers for its bit expression. Once the declaration fits,
 the MM1 part requests decimal encodings of the same operands and result magnitude.

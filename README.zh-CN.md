@@ -532,7 +532,7 @@ Rust 按编号取出对应定义。[Verus](src/backend.rs) 对照原始 SSA，�
 
 [Omega](bootstrap/proof_bits.omega) 指定每次转换的两组字段。MM0 依次读取定理名、预期数字和实际位表达式。MM1 依次读取同一个名字、运算、左值、右值和结果的绝对值。例如交换加数 1 和 2，和仍为 3，位表达式和 MM1 指令都会改变。
 
-[proof_rows](bootstrap/emit.omega) 提供九个模板，其中三个用于定理名 `@_witness`、`@_trace@` 和 `@_sound`。[row_fields](bootstrap/proof_bits.omega) 提供算术模板与字段次序，[proof_part](bootstrap/emit.omega) 给出下一位置、目标文件、模板、字段范围、实际字节上限，以及是否需要十进制参数。[写入程序](src/backend.rs) 先写 MM0 声明，再请求 MM1 指令。声明超限时优先报告该错误，即使 MM1 模板也损坏或将要超限。两份缓冲均恢复原内容。
+[proof_rows](bootstrap/emit.omega) 提供九个模板，其中三个用于定理名 `@_witness`、`@_trace@` 和 `@_sound`。[row_fields](bootstrap/proof_bits.omega) 提供算术模板与字段次序，[proof_part](bootstrap/emit.omega) 给出下一位置、目标文件、模板、字段范围，以及是否需要十进制参数。[写入程序](src/backend.rs) 每写一行就把目标缓冲长度交回 Omega，由它决定请求下一行、结束这一对输出，还是报告哪个文件超限。声明超限时优先报告该错误，即使 MM1 模板也损坏或将要超限。两份缓冲均恢复原内容。
 
 三种名字都先填标签。中间一种请求第二个字段，Rust 此时才把序号转成十进制。例如把 `xor_site_trace1` 的两个字段反过来，会得到 `1_tracexor_site`。即使两份文件写出相同的错名，编译 MM1 时仍会报错。
 
