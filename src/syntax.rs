@@ -1214,18 +1214,21 @@ verus! {
         r.is_ok() ==> named_export(name.spec_bytes(),width,r.unwrap()@),
 ))]
 pub(crate) fn export_key(name: &str, width: Option<u64>, action: u64) -> Result<Vec<u8>,ExportError> {
-    if action == 0 { return Err(ExportError::Unused); }
-    if action == 1 { return Err(ExportError::Capacity); }
-    let (digits,first) = match width {
-        Some(w) => decimal(w as u128,false),
-        None => ([0u8;40],40usize),
-    };
-    let [sep,letter,offset] = generated_decl::omega_export_name([action,first as u64]).1;
+    let present = width.is_some() as u64;
+    let [request,_,_,_] = generated_decl::omega_export_name([action,present,0,40]).1;
+    match request {
+        0 => return Err(ExportError::Unused),
+        1 => return Err(ExportError::Capacity),
+        _ => {}
+    }
     let mut key = Vec::new();
     key.extend_from_slice(name.as_bytes());
     #[cfg(verus_keep_ghost)]
     proof! { assert(ext_equal(key@,name.spec_bytes())); }
-    if offset < 40 {
+    if request == 3 {
+        let (digits,first) = decimal(width.unwrap() as u128,false);
+        let [_,offset,sep,letter] =
+            generated_decl::omega_export_name([action,present,1,first as u64]).1;
         key.push(sep as u8);
         key.push(letter as u8);
         key.extend_from_slice(&digits[offset as usize..]);

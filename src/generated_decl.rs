@@ -434,19 +434,29 @@ pub fn omega_instance(x: [u64; 2]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 3u64 && x[1] <= 40u64,
+    requires x[0] <= 3u64 && x[1] <= 1u64 && x[2] <= 1u64 && x[3] <= 40u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (3u64 as int) <= (x[0] as int) { x[1] as int } else { 40u64 as int };
-                let t1 = if (x[0] as int) <= (3u64 as int) { t0 as int } else { 40u64 as int };
-                r.1[0] == 95u64 && r.1[1] == 98u64 && r.1[2] == t1
+                let t0 = if (1u64 as int) <= (x[2] as int) { 4u64 as int } else { 3u64 as int };
+                let t1 = if (x[2] as int) <= (1u64 as int) { t0 as int } else { 3u64 as int };
+                let t2 = if (0u64 as int) <= (x[1] as int) { 2u64 as int } else { t1 as int };
+                let t3 = if (x[1] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
+                let t4 = if (x[0] as int) <= (2u64 as int) { x[0] as int } else { t3 as int };
+                let t5 = if (4u64 as int) <= (t4 as int) { x[3] as int } else { 40u64 as int };
+                let t6 = if (t4 as int) <= (4u64 as int) { t5 as int } else { 40u64 as int };
+                r.1[0] == t4 && r.1[1] == t6 && r.1[2] == 95u64 && r.1[3] == 98u64
             },
 ))]
-pub fn omega_export_name(x: [u64; 2]) -> (bool, [u64; 3]) {
-    assert!(x[0] <= 3u64 && x[1] <= 40u64);
-    let t0 = if 3u64 <= x[0] { x[1] } else { 40u64 };
-    let t1 = if x[0] <= 3u64 { t0 } else { 40u64 };
-    (true, [95u64, 98u64, t1])
+pub fn omega_export_name(x: [u64; 4]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 3u64 && x[1] <= 1u64 && x[2] <= 1u64 && x[3] <= 40u64);
+    let t0 = if 1u64 <= x[2] { 4u64 } else { 3u64 };
+    let t1 = if x[2] <= 1u64 { t0 } else { 3u64 };
+    let t2 = 2u64;
+    let t3 = if x[1] <= 0u64 { t2 } else { t1 };
+    let t4 = if x[0] <= 2u64 { x[0] } else { t3 };
+    let t5 = if 4u64 <= t4 { x[3] } else { 40u64 };
+    let t6 = if t4 <= 4u64 { t5 } else { 40u64 };
+    (true, [t4, t6, 95u64, 98u64])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

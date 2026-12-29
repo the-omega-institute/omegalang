@@ -11615,6 +11615,7 @@ fn exported_names_keep_the_whole_spelling_and_canonical_width() {
     }
     assert_eq!(export_key("f",Some(8),0),Err(ExportError::Unused));
     assert_eq!(export_key("f",Some(8),1),Err(ExportError::Capacity));
+    assert_eq!(export_key("f",None,3).unwrap(),b"f");
     let generic = "@instantiate(B=[008]) fn<const B:usize> copy(x:Nat[B])->Nat[B]
         witness(x=1) requires x<=5 ensures result==x {return x;}";
     let plain = "fn copy_b8(x:U64)->U64 witness(x=1) requires x<=5 ensures result==x {return x;}";

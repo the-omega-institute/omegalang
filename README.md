@@ -826,6 +826,10 @@ cursors and divides the remaining copy count by two. Verus checks the
 exact total against both cursors and the copy count.
 For example, width `008` adds the suffix `_b8` to `copy`, so an existing
 `copy_b8` prevents publication even in a different module.
+[The export-name rule](bootstrap/decl.omega) handles the export outcome
+before formatting. It can reject the declaration, keep the plain name,
+or request decimal digits and return the suffix layout. The host joins
+the selected bytes to the original name.
 
 Verus checks progress, width order, capacity and the complete export key.
 The declaration loop and call lookup share one table. Each successful
