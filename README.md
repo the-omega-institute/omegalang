@@ -2613,8 +2613,10 @@ updates nesting and selects the next read. It requests a batch only when
 eight bytes fit. `block` accepts the length of the ASCII prefix. Both
 return mode, cursor, start, action, next read and depth. `begin_scan`
 selects the entry error from the source size, position and entry mode.
-Rust supplies windows and checks UTF-8 slice boundaries. The same scanner
-loop executes batch, ordinary and quoted requests. Entering a quote
+Rust supplies the requested windows. The same scanner loop executes
+batch, ordinary and quoted requests. Omega's reply rule selects the
+terminal event and its diagnostic offset for both ordinary and quoted
+input. Entering a quote
 changes phase at the same cursor and preserves the token's opening byte.
 In `abc"water"` a batch can read zero bytes at the quote.
 The scanner delivers `abc` and starts the next token at that same quote.
@@ -2647,9 +2649,12 @@ The encoder accepts zero and rejects surrogates and values above U+10FFFF.
 The text grammar rejects escaped zero separately. The scalar and width
 agree with UTF-8 when the window starts with a valid character. The
 scanner pads missing bytes with zero. [Rust](src/front.rs) supplies a
-valid `str` and formats the first error. The verified collection loop
-resumes at each returned end with the actual count and depth. It checks
-UTF-8 boundaries and appends at most 4,096 tokens. Their original
+valid `str` and formats the first error. The collection loop resumes at
+each returned end with the actual count and depth. `token_span` uses the
+first byte and the byte after the token to decide whether to borrow the
+span. At EOF the second byte is zero. The same rule supplies the first-byte
+class. Verus checks both boundaries before Rust borrows the slice, and
+the loop appends at most 4,096 tokens. Their original
 spellings match nonempty, ordered, disjoint source slices. A decoded
 value belongs to a quoted slice and occupies at most 128 bytes. This
 does not prove that the scanner finds every token required by the

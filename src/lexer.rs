@@ -10,9 +10,9 @@ pub(crate) mod generated_vocabulary;
 use super::generated_text;
 #[path = "generated_tokens.rs"]
 pub(crate) mod generated_tokens;
-pub use self::generated_tokens::{omega_ascii_run, omega_kind};
+pub use self::generated_tokens::omega_ascii_run;
 #[cfg(test)]
-pub use self::generated_tokens::{omega_action, omega_advance, omega_compound, omega_scan};
+pub use self::generated_tokens::{omega_action, omega_advance, omega_compound, omega_kind, omega_scan};
 #[cfg(test)]
 pub use self::generated_scanner::{omega_span, omega_block, omega_deliver};
 
@@ -653,6 +653,46 @@ pub struct Lexeme {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires event <= 7,
+    ensures r.0 == if quoted {
+        match event { 2 => 0u64, 1 | 7 => 2, 5 => 9, 6 => 10, _ => 8 }
+    } else {
+        match event { 1 | 3 => 0u64, 2 => 1, 7 => 3, 0 => 7, _ => event }
+    },
+    r.1 == if !quoted && event == 0 { pos } else { origin },
+))]
+fn scan_reply(quoted: bool, event: u64, origin: usize, pos: usize) -> (u64, usize) {
+    let [action, at] = generated_scanner::omega_scan_reply([
+        quoted as u64, event, origin as u64, pos as u64,
+    ]).1;
+    (action, at as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 4 <= action <= 10,
+    ensures r == match action {
+        4 => ScanError::Tokens(at),
+        5 => ScanError::Span(at),
+        6 => ScanError::Depth(at),
+        7 => ScanError::Symbol(at, scalar),
+        8 => ScanError::Text(at),
+        9 => ScanError::Zero(at),
+        _ => ScanError::Full(at),
+    },
+))]
+fn scan_failure(action: u64, at: usize, scalar: u32) -> ScanError {
+    match action {
+        4 => ScanError::Tokens(at),
+        5 => ScanError::Span(at),
+        6 => ScanError::Depth(at),
+        7 => ScanError::Symbol(at, scalar),
+        8 => ScanError::Text(at),
+        9 => ScanError::Zero(at),
+        _ => ScanError::Full(at),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires pos <= src.len(), phase <= 3,
     ensures r.0 == (if phase <= 1 { phase as int } else { 2 }),
         forall|i:int| 0 <= i < 8 ==> #[trigger] r.1[i] ==
@@ -753,13 +793,14 @@ fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
         let (request, packet) = scan_input(src,pos,phase);
         if request == 2 {
             let c = packet[0];
-            let ([action, end, decoder, pending, prefix, count], buf) =
+            let ([event, end, decoder, pending, prefix, count], buf) =
                 quote_step(state, high, unit, c, bytes.len(), phase, pos, size);
+            let (action, at) = scan_reply(true, event, start, pos);
             match action {
-                1 | 7 => return Ok(Some(Lexeme {
-                    start, end: end as usize, depth, decoded: Some(bytes),
+                2 => return Ok(Some(Lexeme {
+                    start: at, end: end as usize, depth, decoded: Some(bytes),
                 })),
-                2 => {
+                0 => {
                     let mut i = 0;
                     loop {
                         #[cfg(verus_keep_ghost)]
@@ -776,14 +817,12 @@ fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
                     high = pending;
                     unit = prefix;
                 }
-                5 => return Err(ScanError::Zero(start)),
-                6 => return Err(ScanError::Full(start)),
-                _ => return Err(ScanError::Text(start)),
+                _ => return Err(scan_failure(action, at, 0)),
             }
             continue;
         }
         let mut scalar = 0;
-        let [after, end, origin, action, next, level] = if request == 1 {
+        let [after, end, origin, event, next, level] = if request == 1 {
             scanner_block(size, pos, start, mode, packet, depth)
         } else {
             let [a,b,c,d,_,_,_,_] = packet;
@@ -795,25 +834,66 @@ fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
                 code as u64, width, pos as u64, start as u64, used as u64,
             ], depth)
         };
+        let (action, at) = scan_reply(false, event, origin as usize, pos);
         start = origin as usize;
         match action {
-            1 | 3 => {
+            0 => {
                 mode = after;
                 pos = end as usize;
                 phase = next;
             }
-            2 => return Ok(Some(Lexeme { start, end: end as usize, depth: level, decoded: None })),
-            4 => return Err(ScanError::Tokens(start)),
-            5 => return Err(ScanError::Span(start)),
-            6 => return Err(ScanError::Depth(start)),
-            7 => return Ok(None),
-            _ => return Err(ScanError::Symbol(pos, scalar)),
+            1 => return Ok(Some(Lexeme { start: at, end: end as usize, depth: level, decoded: None })),
+            3 => return Ok(None),
+            _ => return Err(scan_failure(action, at, scalar)),
         }
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start < end <= src.spec_bytes().len(),
+    ensures r.0 == (vstd::utf8::is_char_boundary(src.spec_bytes(), start as int)
+        && vstd::utf8::is_char_boundary(src.spec_bytes(), end as int)),
+        r.1 <= 5,
+        (r.1 == 1) == (65 <= src.spec_bytes()[start as int] <= 90
+            || 97 <= src.spec_bytes()[start as int] <= 122),
+        (r.1 == 2) == (48 <= src.spec_bytes()[start as int] <= 57),
+))]
+fn token_span(src: &str, start: usize, end: usize) -> (bool, u64) {
+    let bytes = src.as_bytes();
+    let first = bytes[start];
+    let after = decl_byte(bytes, end);
+    let [admit, kind] = generated_tokens::omega_token_span([first as u64, after]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        use vstd::utf8::{encode_utf8_valid_utf8, is_char_boundary_iff_not_is_continuation_byte,
+            is_char_boundary_start_end_of_seq};
+        let s = src.spec_bytes();
+        encode_utf8_valid_utf8(src@);
+        is_char_boundary_iff_not_is_continuation_byte(s,start as int);
+        if end < bytes.len() {
+            is_char_boundary_iff_not_is_continuation_byte(s,end as int);
+        } else {
+            is_char_boundary_start_end_of_seq(s);
+        }
+    }
+    (admit == 1, kind)
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
+    proof fn split_boundary(bytes: Seq<u8>, start: int, end: int)
+        requires vstd::utf8::valid_utf8(bytes), 0 <= start < end <= bytes.len(),
+            vstd::utf8::is_char_boundary(bytes,start), vstd::utf8::is_char_boundary(bytes,end),
+        ensures vstd::utf8::is_char_boundary(bytes.subrange(0,end),start),
+    {
+        use vstd::utf8::{is_char_boundary_iff_not_is_continuation_byte, valid_utf8_split};
+        valid_utf8_split(bytes,end);
+        let prefix = bytes.subrange(0,end);
+        assert(prefix[start] == bytes[start]);
+        is_char_boundary_iff_not_is_continuation_byte(bytes,start);
+        is_char_boundary_iff_not_is_continuation_byte(prefix,start);
+    }
+
     pub open spec fn token_at(t: Token<'_>, src: Seq<u8>, start: int, end: int, words: &Vocabulary) -> bool {
         let raw = t.raw.spec_bytes();
         let m = words.marks(raw);
@@ -886,13 +966,17 @@ pub fn lex<'a>(src: &'a str, words: &Vocabulary) -> Result<Vec<Token<'a>>, ScanE
             }
             Ok(Some(t)) => t,
         };
-        if !src.is_char_boundary(t.end) { return Err(ScanError::Span(t.start)); }
+        let (admit, kind) = token_span(src, t.start, t.end);
+        if !admit { return Err(ScanError::Span(t.start)); }
         let (prefix, _) = src.split_at(t.end);
-        if !prefix.is_char_boundary(t.start) { return Err(ScanError::Span(t.start)); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::utf8::encode_utf8_valid_utf8(src@);
+            split_boundary(src.spec_bytes(),t.start as int,t.end as int);
+        }
         let (_, raw) = prefix.split_at(t.start);
         let bytes = raw.as_bytes();
         let [operand, body, header] = words.recognize(bytes);
-        let kind = omega_kind([bytes[0] as u64]).1[0];
         #[cfg(verus_keep_ghost)]
         proof! {
             vstd::assert_seqs_equal!(bytes@, src.spec_bytes().subrange(t.start as int,t.end as int));

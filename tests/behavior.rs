@@ -13488,6 +13488,25 @@ fn scanner_original_spans_keep_the_delimiter_and_pending_word() {
 }
 
 #[test]
+fn scanner_token_delivery_only_borrows_complete_utf8_scalars() {
+    let source = "one　x,\"水💧\"";
+    let bytes = source.as_bytes();
+    for start in 0..bytes.len() {
+        for end in start + 1..=bytes.len() {
+            let first = u64::from(bytes[start]);
+            let after = u64::from(bytes.get(end).copied().unwrap_or(0));
+            let (valid, [admit, _]) = column::generated_tokens::omega_token_span([first, after]);
+            assert!(valid);
+            assert_eq!(admit == 1, source.get(start..end).is_some(), "{start}..{end}");
+        }
+    }
+    let tokens = front::lex(source).unwrap();
+    assert_eq!(tokens.iter().map(|token| token.raw).collect::<Vec<_>>(),
+               ["one", "x", ",", "\"水💧\""]);
+    assert_eq!(tokens.last().unwrap().decoded.as_deref(), Some("水💧".as_bytes()));
+}
+
+#[test]
 fn scanner_original_error_order_and_capacity() {
     let error = |s: &str| front::lex(s).err().unwrap();
     let full = ",".repeat(4096);
