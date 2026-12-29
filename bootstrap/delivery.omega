@@ -35,6 +35,15 @@ fn statement_effect(kind:U64,first_end:U64,last_end:U64) -> Reg[6]
     return select(kind==0,[0,0,0,0,0,0],[1,3,first_end,select(kind==1,1,0),7,last_end]);
 }
 
+// After the expression, request the binding (1) before the trailer (2).
+// A failed binding (reply 2) rejects without reading the trailer.
+fn statement_commit(bind:U64,reply:U64) -> U64
+    witness(bind=1,reply=2) requires bind<=1 && reply<=2
+    ensures result==select(bind==0,2,select(reply==0,1,select(reply==1,2,0)))
+{
+    return select(bind==0,2,select(reply==0,1,select(reply==1,2,0)));
+}
+
 // Reply 0 begins the part, 1 commits an appended row, and 2 defers it.
 // Return the next cursor, whether to clear recorded cells, whether to
 // read again in this part, and whether a continuation remains.

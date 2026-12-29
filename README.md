@@ -868,9 +868,9 @@ including the failed token and the unchanged cursor on a mismatch.
 
 The [statement grammar](bootstrap/body.omega) gives the required tokens.
 [Omega's execution rule](bootstrap/delivery.omega) returns both token
-ranges and the local installation flag in one request. The reader checks
-the opening, evaluates the expression, installs a requested binding and
-checks the closing range.
+ranges and the local installation flag in one request. After the expression,
+Omega requests a binding or the closing range. The binding reply determines
+whether the reader reports a duplicate or proceeds to the closing tokens.
 Suppose `x` is
 already in scope. In `let x=missing` the unknown name comes first. Fixing
 the right side to `x` exposes the duplicate. With a fresh destination,
