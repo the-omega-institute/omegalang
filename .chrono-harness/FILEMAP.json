@@ -2163,6 +2163,47 @@
           "to": "test:compiler-tests"
         }
       ]
+    },
+    {
+      "path": "bootstrap/statement.omega",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        }
+      ]
+    },
+    {
+      "path": "src/generated_statement.rs",
+      "owner": "compiler",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:compiler-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:compiler"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "src/column.rs",
+            "operation": "verify.columns"
+          }
+        ]
+      }
     }
   ],
   "project_edges": [

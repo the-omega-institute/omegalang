@@ -840,10 +840,11 @@ the third instance. The [operand rule](bootstrap/operand.omega) also keeps
 the unselected increment in range when a call has reached its last slot.
 
 [Omega](bootstrap/body.omega) specifies the tokens around each expression.
-[The statement rule](bootstrap/tokens.omega) classifies up to four marks.
-[The declaration module](bootstrap/decl.omega) picks the first incomplete
-slot. If that slot requests a name, Rust looks it up and submits the reply.
-The cursor advances only when the whole span passes. In `let a+x`, the
+[The statement module](bootstrap/statement.omega) classifies up to four marks
+and returns the first incomplete slot, its event and the expected mark.
+If that slot requests a name, Rust looks it up and submits the reply.
+Omega returns the cursor advance and name capture when the whole span passes.
+In `let a+x`, the
 reader captures `a` and reports the missing `=` at `+`, leaving the cursor
 at the start of the prefix. A bare `let` at the end of input reports
 unexpected EOF. Verus checks the first failure, the captured name and
@@ -2671,7 +2672,7 @@ every byte before accepting a candidate.
 The production [front end](src/front.rs) can parse source into typed SSA
 without the Rust writer, solver, circuits or proof generator. Its
 [syntax module](src/syntax.rs) and [SSA definitions](src/ir.rs) use the
-generated modules for `tokens`, `scanner`, `text`, `vocabulary`, `terminal`, `word`, `decl`,
+generated modules for `tokens`, `scanner`, `text`, `vocabulary`, `terminal`, `word`, `decl`, `statement`,
 `validation`, `body`, `operand`, `wiring`, `ssa`, `expr` and `layout`. The full compiler
 reuses these definitions through [column.rs](src/column.rs). Omega selects
 identifier, type and decimal checks for a declaration. A missing semicolon
