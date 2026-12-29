@@ -68,3 +68,37 @@ fn range_step(frame:U64,pc:U64) -> Reg[3]
         select(pc==3,32,select(pc==5,select(frame==2,8,28),select(pc==7,18,select(pc==9,19,0)))))));
     return [action,mark,select(end<=pc,pc,pc+1)];
 }
+
+// Consume one checked close. A mismatch and the end leave the cursor alone.
+fn group_close(count:U64,at:U64,mark:U64,look:U64) -> Reg[2]
+    witness(count=2,at=1,mark=9,look=9)
+    requires at<=count && count<=64 && 1<=mark && mark<=33
+    ensures result[0]==select(at==count,0,select(look==mark,1,2))
+        && result[1]==select(result[0]==1,at+1,at)
+{
+    let event=select(at==count,0,select(look==mark,1,2));
+    return [event,select(event==1,at+1,at)];
+}
+
+// Return the group-prefix event and next cursor without deciding from Rust.
+fn group_scan(leading:U64,live:U64,depth:U64,look:U64,nested:U64,at:U64,end:U64) -> Reg[5]
+    witness(leading=0,live=2,depth=1,look=16,nested=1,at=3,end=4)
+    requires leading<=1 && live<=64 && depth<=64 && look<=33 && nested<=65 && at<=end && end<=4096
+    ensures result[1]==select(leading==1,select(look==5,1,0),0)
+        && result[2]==select(at==end,0,select(result[1]==1,depth+1,select(depth<=live,depth,live)))
+        && result[3]==select(result[1]==1,depth+1,nested)
+        && result[0]==select(at==end,1,select(select(result[1]==1,0,select(depth<=0,1,select(depth<=live,
+            select(look==28,1,select(15<=look,select(look<=18,1,0),0)),0)))==1,1,
+            select(result[3]<=64,0,2)))
+        && result[4]==select(result[0]==0,at+1,at)
+{
+    let grow=select(leading==1,select(look==5,1,0),0);
+    let relation=select(15<=look,select(look<=18,1,0),0);
+    let group=select(look==28,1,relation);
+    let stop=select(depth<=0,1,select(depth<=live,group,0));
+    let level=select(grow==1,depth+1,nested);
+    let accept=select(grow==1,0,stop);
+    let event=select(at==end,1,select(accept==1,1,select(level<=64,0,2)));
+    let prefix=select(grow==1,depth+1,select(depth<=live,depth,live));
+    return [event,grow,select(at==end,0,prefix),level,select(event==0,at+1,at)];
+}
