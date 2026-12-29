@@ -104,15 +104,6 @@ fn equation_read(body:U64,size:U64,enabled:U64,same:U64,view:U64) -> Reg[2]
     return [1-view,select(enabled==0,0,select(same+view<=0,select(body==size,1,0),0))];
 }
 
-// A node has two (binary), three (limb) or four (selection) live
-// operands. These numbers encode the operation before key sorting.
-fn opcode(kind:U64,sub:U64,high:U64) -> U64
-    witness(kind=1,sub=1,high=1) requires kind<=2 && sub<=1 && high<=1
-    ensures result==select(kind==2,6,select(sub==1,3,0)+select(kind==1,1+high,0))
-{
-    return select(kind==2,6,select(sub==1,3,0)+select(kind==1,1+high,0));
-}
-
 // Family, subtraction, high word, predicate permission, live operand count
 // and arithmetic form (exact, low, flag). Selection ignores the last slot.
 // Inlining, validation and OC01 read the same ordered prefix, including both arms.
@@ -168,24 +159,6 @@ fn trace_kind(tag:U64,pred:U64,at:U64,first:U64) -> Reg[4]
     let repeated=select(p[0]==1,5,base);
     let record=select(pred==1,select(tag==5,3,6),select(at<=first,base,repeated));
     return [record,select(p[0]==0,0,select(tag==6,1,2+p[2])),p[1],select(record==6,0,p[4])];
-}
-
-// Stop before reading any operand when all words have been written.
-// Otherwise bind the low word (1), the high word (2), then check exactness (3)
-// and the top width (4). Only the final word can need either check.
-fn limb_plan(left:U64,n:U64,bits:U64,tail:U64,sub:U64) -> Reg[10]
-    witness(left=1,n=2,bits=65,tail=1,sub=1) requires sub<=1
-    ensures result==[select(left==0,0,1),select(bits<=64,0,2),
-        select(bits<=64,0,select(left==1,3,0)),
-        select(bits<=64,0,select(result[8]<=63,4,0)),
-        opcode(select(bits<=64,0,1),sub,0),opcode(1,sub,1),
-        select(bits<=64,bits,0),select(bits<=64,0,select(n<=left,0,1)),select(left==1,tail,64),sub]
-{
-    let width=select(left==1,tail,64);
-    return [select(left==0,0,1),select(bits<=64,0,2),
-        select(bits<=64,0,select(left==1,3,0)),select(bits<=64,0,select(width<=63,4,0)),
-        opcode(select(bits<=64,0,1),sub,0),opcode(1,sub,1),
-        select(bits<=64,bits,0),select(bits<=64,0,select(n<=left,0,1)),width,sub];
 }
 
 // Mode 3 rejects before any operand read. The first seven fields select

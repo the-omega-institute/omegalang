@@ -1,14 +1,18 @@
 module compiler::body;
 
-// Each lane uses the comparison result (1), a cached lane (2), or a new
-// projection (3), followed by an optional check (4) and append (5).
-// The last slot requests an initial comparison. Zero skips an action.
-fn select_output(mode:U64) -> Reg[4]
-    witness(mode=3) requires 1<=mode && mode<=3
-    ensures result==[mode,select(mode==1,0,4),select(mode==2,0,5),select(mode==2,0,1)]
+// Read a cached lane (2) or bind a projection (3). Check when needed (4),
+// then append a fresh result (5). Phase zero can request the comparison (6).
+fn select_output(mode:U64,phase:U64) -> Reg[2]
+    witness(mode=3,phase=1) requires 1<=mode && mode<=3 && phase<=4
+    ensures result==[select(phase==0,select(mode==2,0,6),
+        select(phase==1,select(mode==1,5,mode),
+        select(phase==2,select(mode==1,0,4),select(phase==3,select(mode==3,5,0),0)))),
+        select(phase==1,select(mode==1,4,2),select(phase==2,select(mode==3,3,4),4))]
 {
-    let fresh=select(mode==2,0,1);
-    return [mode,select(mode==1,0,4),select(mode==2,0,5),fresh];
+    let lane=select(phase==1,select(mode==1,5,mode),
+        select(phase==2,select(mode==1,0,4),select(phase==3,select(mode==3,5,0),0)));
+    let next=select(phase==1,select(mode==1,4,2),select(phase==2,select(mode==3,3,4),4));
+    return [select(phase==0,select(mode==2,0,6),lane),next];
 }
 
 // Only a single formal of the exact return type can carry loop state.

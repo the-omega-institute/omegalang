@@ -7,8 +7,6 @@ use vstd::string::StringSliceAdditionalSpecFns;
 mod generated;
 #[path = "generated_emit.rs"]
 pub mod generated_emit;
-#[path = "generated_proof_bits.rs"]
-pub mod generated_proof_bits;
 use super::ir::*;
 use super::delivery::{countdown_row,generated_delivery,proof_result,proof_row_plan,replay_cursor};
 #[path = "generated_interval.rs"]
