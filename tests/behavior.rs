@@ -11704,7 +11704,7 @@ fn visiting_the_last_operand_does_not_increment_a_finished_cursor() {
     let n = usize::MAX;
     use column::Walk::*;
     for (walk,reverse) in [(Forward,false),(Reverse,true),(Roots,false),(Expand,true),
-                           (Compare,false),(Path,true),(Checks,false)] {
+                           (Path,true),(Checks,false)] {
         for size in [0,1,2,7,4096] {
             for done in 0..size {
                 let slot = if reverse {size - done - 1} else {done};
@@ -11715,6 +11715,11 @@ fn visiting_the_last_operand_does_not_increment_a_finished_cursor() {
         assert_eq!(column::operand_step(n,n-1,walk),Some((if reverse {0} else {n-1}, n)));
         assert_eq!(column::operand_step(n,n,walk),None);
     }
+    let last = u64::MAX;
+    let compare = |at, left, right| column::generated_word::omega_sum_equal_step([at,last,left,right]).1;
+    assert_eq!(compare(last-1,last,last),[1,last]);
+    assert_eq!(compare(last-1,last,last-1),[2,last-1]);
+    assert_eq!(compare(last,0,last),[0,last]);
     let mut call = column::Call { phase:5, done:n-1 };
     assert_eq!(call.step([0,0,0,0,n]),Some(column::CallItem::Result(n-1)));
     assert_eq!(call.step([0,0,0,0,n]),None);

@@ -43,7 +43,7 @@ pub(crate) fn node_step(first: usize, pos: usize, end: usize, split: usize)
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Walk { Forward, Reverse, Roots, Expand, Compare, Path, Checks }
+pub(crate) enum Walk { Forward, Reverse, Roots, Expand, Path = 5, Checks }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires done <= count,
@@ -1390,10 +1390,20 @@ impl SumTable {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((self.rows.len() - i,));
-            let Some((slot, next)) = operand_step(self.rows.len(), i, Walk::Compare) else { break };
-            let (_, l, r) = self.rows[slot];
-            if !same_atom(Atom::Const(l),Atom::Const(r)) { return false; }
-            i = next;
+            let len = self.rows.len();
+            let (left, right) = if i < len {
+                let (_, left, right) = self.rows[i];
+                (left, right)
+            } else { (0, 0) };
+            let [action, next] = generated_word::omega_sum_equal_step([
+                i as u64, len as u64, left, right,
+            ]).1;
+            match action {
+                0 => break,
+                1 => {},
+                _ => return false,
+            }
+            i = next as usize;
         }
         #[cfg(verus_keep_ghost)]
         proof! {

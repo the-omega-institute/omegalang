@@ -116,7 +116,7 @@ fn lookup(reg:U64,n:U64,width:U64,fallback:U64) -> Reg[3]
 
 
 // 0/1 walk operands in the planned direction. 2 builds roots, 3 expands
-// sums, 4 compares terms, 5 restores a path, 6 collects local checks.
+// sums, 5 restores a path, 6 collects local checks.
 fn step(count:U64,done:U64,mode:U64,named:U64) -> Reg[4]
     witness(count=2,done=1,mode=0,named=1)
     requires done<=count && mode<=6 && named<=1
