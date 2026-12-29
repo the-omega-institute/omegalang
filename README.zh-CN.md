@@ -191,7 +191,7 @@ fn<const B: usize> reflect(x: Nat[B], span: Nat[B]) -> Nat[B]
 
 Verus 核对游标推进、位宽次序、容量和完整导出名。声明循环和调用查找共用一张表。每次登记成功时，函数和模块路径追加在同一个下标。登记失败时保留原表。[compile_source](src/syntax.rs) 把扫描器产生的词元直接交给声明循环。每次实例化都从同一个位置读函数体，节点数接着上一个实例累加。Verus 对照组装好的函数核验导出结果，只允许按位宽追加名称后缀，计算节点、检查项和返回值都要原样保留。例如三个实例各占一个节点，已有 4093 个时恰好装满，已有 4094 个时第三个实例会被拒绝。[实参遍历规则](bootstrap/operand.omega) 在最后一槽结束时也保证未选分支里的加一不会溢出。
 
-[Omega](bootstrap/body.omega) 指定表达式前后的词元。[语句规则](bootstrap/tokens.omega) 对最多四槽的标记分类，[声明模块](bootstrap/decl.omega) 选出第一个未通过的槽。该槽需要名称时，Rust 查询并回传。整段通过才移动游标。读到 `let a+x` 时，已认出 `a`，但第三个词元应为 `=`。编译器在 `+` 处报错，游标停在整段起点。`let` 后直接到文件末尾则报缺少输入。Verus 按原词元核对首错、捕获的名称和游标。
+[Omega](bootstrap/body.omega) 指定表达式前后的词元。[语句模块](bootstrap/statement.omega) 对最多四槽的标记分类，返回第一个未通过的槽、事件和预期标记。该槽需要名称时，Rust 查询并回传。整段通过后，Omega 返回游标步长和是否交付名称。读到 `let a+x` 时，已认出 `a`，但第三个词元应为 `=`。编译器在 `+` 处报错，游标停在整段起点。`let` 后直接到文件末尾则报缺少输入。Verus 按原词元核对首错、捕获的名称和游标。
 
 核对固定词元时，[Omega](bootstrap/tokens.omega) 先指定读取函数体或暂存契约。读完序列、捕获名称或数字时，跳过固定标记。被请求的词元缺失时仍返回零。Rust 只读选中的切片。Verus 按原切片核对失败词元和游标是否留在原位。
 
@@ -692,7 +692,7 @@ Rust 从同一份定义取出签名槽数、循环数值、谓词长度和节点
 
 [Omega](bootstrap/vocabulary.omega) 用 `首字节 + 3 × 尾字节 + 7 × 字节数` 为三张固定词表选择候选槽。空串和超过 9 字节的词元均不命中。这个上限只用于固定语法词，较长的标识符仍然合法。`result` 和 `resxlt` 落在同一槽，因此 Omega 会核对长度和每个字节再确认命中。
 
-生产[前端](src/front.rs)从源码构建有类型的 SSA，可以在缺少 Rust 输出、求解器、电路与证明后端时独立编译。[语法模块](src/syntax.rs)与[共用 SSA](src/ir.rs)合计使用 `tokens`、`scanner`、`text`、`vocabulary`、`terminal`、`word`、`decl`、`validation`、`body`、`operand`、`wiring`、`ssa`、`expr` 和 `layout` 十四个生成模块。整机通过 [column.rs](src/column.rs) 复用同一份定义。Omega 选择声明中需要检查的名字、类型和数字。缺少分号时，诊断和匹配读取同一份生成字节。实例名和两路输出共用 [text.omega](bootstrap/text.omega) 的十进制规则。手写 Rust 仍负责遍历、绑定、存储、类型节点组装和诊断。前端独立构建只验收依赖边界，整机独立自举仍待验证。
+生产[前端](src/front.rs)从源码构建有类型的 SSA，可以在缺少 Rust 输出、求解器、电路与证明后端时独立编译。[语法模块](src/syntax.rs)与[共用 SSA](src/ir.rs)合计使用 `tokens`、`scanner`、`text`、`vocabulary`、`terminal`、`word`、`decl`、`statement`、`validation`、`body`、`operand`、`wiring`、`ssa`、`expr` 和 `layout` 十五个生成模块。整机通过 [column.rs](src/column.rs) 复用同一份定义。Omega 选择声明中需要检查的名字、类型和数字。缺少分号时，诊断和匹配读取同一份生成字节。实例名和两路输出共用 [text.omega](bootstrap/text.omega) 的十进制规则。手写 Rust 仍负责遍历、绑定、存储、类型节点组装和诊断。前端独立构建只验收依赖边界，整机独立自举仍待验证。
 
 [两个生成器](src/backend.rs)借用 [ir.rs](src/ir.rs) 中的同一份有类型函数表。给定函数、契约和完整见证后，生成器可以在没有分词器和解析器源码的目录中构建与运行。证明生成还需要固定的 genesis 和策略文件。[整机入口](src/column.rs) 将前端与两路生成器一起交给 Rust 和 Verus。Rust 仍负责遍历表和分派生成动作。
 

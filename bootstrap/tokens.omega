@@ -245,13 +245,3 @@ fn signature_window(prior:U64) -> Reg[4]
     let at=select(prior==0,1,pair);
     return [pair,at,at+1,select(prior<=1,at+2,0)];
 }
-
-// Zero pads the expected marks. Name reply 4 reports an unread binder.
-fn statement_mark(want:U64,seen:U64,name:U64) -> U64
-    witness(want=40,seen=0,name=4) requires name<=4
-    ensures result==select(want==0,0,select(want==40,
-        select(name==1,0,select(name==4,4,10+name)),select(want==seen,0,1)))
-{
-    return select(want==0,0,select(want==40,
-        select(name==1,0,select(name==4,4,10+name)),select(want==seen,0,1)));
-}
