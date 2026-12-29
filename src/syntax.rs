@@ -8855,24 +8855,24 @@ pub(crate) enum ContractError<'a> {
     Host(String),
 }
 
-// The cursor owns the first error. A failed action can only request stop.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= 6,
-    ensures r.0 == (if failed { 0 } else if done == 2 && widths > 0 { 3 }
-        else if done == 2 || done == 3 { if nodes > 0 { 4 } else { 5 } }
+    requires done <= 6, widths <= 2, nodes <= 2,
+    ensures r.0 == (if failed { 0 } else if done == 2 && widths == 0 { 8 }
+        else if done == 2 && widths == 2 { 3 }
+        else if done == 2 || done == 3 { if nodes == 0 { 9 } else if nodes == 1 { 5 } else { 4 } }
         else { done + 1 }),
-        !failed ==> done < r.0 <= 7,
-        r.1 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
+        r.1 == (if 1 <= r.0 <= 6 { r.0 } else { done }),
+        r.2 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
 ))]
-pub(crate) fn function_request(done: u64, widths: usize, nodes: usize, failed: bool) -> (u64, Option<ReadPlan>) {
-    let (_, [step, post, request]) = generated_decl::omega_entrance([done, widths as u64, nodes as u64, failed as u64]);
+pub(crate) fn function_step(done: u64, widths: u64, nodes: u64, failed: bool) -> (u64, u64, Option<ReadPlan>) {
+    let (_, [step, phase, request]) = generated_statement::omega_entrance([done, widths, nodes, failed as u64]);
     let pre = if request == 0 { None } else {
-        match branch(post == 1, request) {
+        match branch(false, request) {
             Phase::Clause(plan) => Some(plan),
             _ => None,
         }
     };
-    (step, pre)
+    (step, phase, pre)
 }
 
 struct FunctionRead<'a,'s,H> {
@@ -8890,6 +8890,33 @@ struct FunctionRead<'a,'s,H> {
     prefix: usize,
     post: Cursor<'a>,
     body: Option<Definition>,
+}
+
+// Read only the table requested by Omega. On failure even a previously
+// populated table is out of scope and the caller returns the stored error.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires done <= 6, !failed && (done == 2 || done == 3) ==> read.is_some(),
+    ensures r.0 == (if failed { 0 }
+        else if done == 2 && read.unwrap().implicit.len() > 0 { 3 }
+        else if done == 2 || done == 3 {
+            if read.unwrap().reader.store.ordered.len() > 0 { 4 } else { 5 }
+        } else { done + 1 }),
+        !failed ==> done < r.0 <= 7,
+        r.1 == (if 1 <= r.0 <= 6 { r.0 } else { done }),
+        r.2 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
+))]
+fn function_request<H>(done: u64, read: Option<&FunctionRead<'_,'_,H>>, failed: bool) -> (u64, u64, Option<ReadPlan>) {
+    let mut widths = 0;
+    let mut plan = function_step(done, 0, 0, failed);
+    if plan.0 == 8 {
+        widths = if read.unwrap().implicit.is_empty() { 1 } else { 2 };
+        plan = function_step(done, widths, 0, failed);
+    }
+    if plan.0 == 9 {
+        let nodes = if read.unwrap().reader.store.ordered.is_empty() { 1 } else { 2 };
+        plan = function_step(done, widths, nodes, failed);
+    }
+    plan
 }
 
 // Capture the returned rows and cursor before adding any width bounds.
@@ -9080,11 +9107,7 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(if fault.is_some() { 0 } else { 7 - done });
-            let (widths,nodes) = match &read {
-                Some(f) if fault.is_none() => (f.implicit.len(), f.reader.store.predicate_nodes().len()),
-                _ => (0,0),
-            };
-            let (action, precondition) = function_request(done, widths, nodes, fault.is_some());
+            let (action, phase, precondition) = function_request(done, read.as_ref(), fault.is_some());
             match action {
                 0 => return Err(fault.unwrap()),
                 1 => match self.opening(types,binding,false) {
@@ -9204,7 +9227,7 @@ impl<'a> Cursor<'a> {
                     }
                 },
             }
-            done = action;
+            done = phase;
         }
     }
 }

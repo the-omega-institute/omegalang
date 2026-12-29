@@ -15683,20 +15683,36 @@ fn definition_entry_reuses_the_wide_precondition_for_the_guard() {
 #[test]
 fn function_reader_skips_only_empty_tables_and_stops_on_fault() {
     for (widths, nodes, requests) in [
-        (0, 0, &[1, 2, 5, 6, 7][..]),
-        (1, 0, &[1, 2, 3, 5, 6, 7]),
-        (0, 4096, &[1, 2, 4, 5, 6, 7]),
-        (64, 1, &[1, 2, 3, 4, 5, 6, 7]),
+        (1, 1, &[1, 2, 8, 9, 5, 6, 7][..]),
+        (2, 1, &[1, 2, 8, 3, 9, 5, 6, 7]),
+        (1, 2, &[1, 2, 8, 9, 4, 5, 6, 7]),
+        (2, 2, &[1, 2, 8, 3, 9, 4, 5, 6, 7]),
     ] {
         let mut done = 0;
+        let mut width_reply = 0;
+        let mut node_reply = 0;
         for &expected in requests {
-            assert_eq!(column::function_request(done, widths, nodes, true), (0, None));
-            let (next, clause) = column::function_request(done, widths, nodes, false);
+            for w in 0..=2 {
+                for n in 0..=2 {
+                    assert_eq!(column::function_step(done, w, n, true), (0, done, None));
+                }
+            }
+            let (next, phase, clause) = column::function_step(done, width_reply, node_reply, false);
+            assert_eq!(next, expected);
             assert_eq!(clause, (expected == 2).then_some(column::ReadPlan {
                 calls: false, mode: 0, detached: false, views: false,
             }));
-            done = next;
-            assert_eq!(done, expected);
+            match expected {
+                8 => { assert_eq!(phase, done); width_reply = widths; }
+                9 => { assert_eq!(phase, done); node_reply = nodes; }
+                7 => assert_eq!(phase, 6),
+                _ => {
+                    assert_eq!(phase, expected);
+                    width_reply = 0;
+                    node_reply = 0;
+                }
+            }
+            done = phase;
         }
     }
 }

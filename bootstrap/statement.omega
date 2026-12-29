@@ -1,5 +1,26 @@
 module compiler::statement;
 
+// Read a function in order. Replies are unread (0), empty (1), or
+// populated (2). Requests 8 and 9 ask for the width and predicate tables.
+// Stop, queries and delivery keep the phase. Only explicit preconditions
+// request clause 40 from the current input stream.
+fn entrance(done:U64,widths:U64,nodes:U64,failed:U64) -> Reg[3]
+    witness(done=2,widths=1,nodes=0,failed=0)
+    requires done<=6 && widths<=2 && nodes<=2 && failed<=1
+    ensures result[0]==select(failed==1,0,select(done==2,
+        select(widths==0,8,select(widths==2,3,select(nodes==0,9,select(nodes==1,5,4)))),
+        select(done==3,select(nodes==0,9,select(nodes==1,5,4)),done+1)))
+        && result[1]==select(1<=result[0],select(result[0]<=6,result[0],done),done)
+        && result[2]==select(result[0]==2,40,0)
+{
+    let check=select(nodes==0,9,select(nodes==1,5,4));
+    let narrow=select(widths==0,8,select(widths==2,3,check));
+    let next=select(done==2,narrow,select(done==3,check,done+1));
+    let step=select(failed==1,0,next);
+    let phase=select(1<=step,select(step<=6,step,done),done);
+    return [step,phase,select(step==2,40,0)];
+}
+
 // Request a fixed mark (2) or a binding (3). An accepted reply advances,
 // with event 6 carrying the binding. End commits the whole span.
 fn statement_step(want:U64,span:U64,at:U64,ready:U64,seen:U64) -> Reg[4]
