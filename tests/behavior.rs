@@ -10800,6 +10800,41 @@ fn checked_binding_separates_node_capacity_from_local_capacity() {
 }
 
 #[test]
+fn rejected_width_does_not_insert_a_node_or_claim_its_slot() {
+    use column::{Atom::*, Full, Node::Binary, Op::Add, WordCache};
+    let mut checks = front::Checks::default();
+    let mut nodes = Vec::new();
+    let mut index = column::node_index();
+    let views = column::projections();
+    let mut cache = WordCache::Off;
+    let first = Binary(Add, Param(0), Const(1));
+    let second = Binary(Add, Param(1), Const(1));
+    assert_eq!(
+        index.bind_checked(&mut nodes, first, 4094, 0, &mut cache, &views, false, Some(8), &mut checks),
+        Ok(Temp(0))
+    );
+    for i in 1..4096 {
+        assert!(column::register(&mut checks, (Param(i), Const(7)), column::Origin::Index));
+    }
+    let prior = checks.ordered();
+    assert_eq!(
+        index.bind_checked(&mut nodes, second, 4094, 1, &mut cache, &views, false, Some(8), &mut checks),
+        Err(Full::Bounds)
+    );
+    assert_eq!(nodes, [first]);
+    assert_eq!(index.get(&second.lookup_key()), None);
+    assert_eq!(checks.ordered(), prior);
+    assert_eq!(checks.prefix, 1);
+    assert_eq!(
+        index.bind_checked(&mut nodes, second, 4094, 1, &mut cache, &views, false, Some(64), &mut checks),
+        Ok(Temp(1))
+    );
+    assert_eq!(nodes, [first, second]);
+    assert_eq!(index.get(&second.lookup_key()), Some(1));
+    assert_eq!(checks.ordered(), prior);
+}
+
+#[test]
 fn local_bounds_keep_the_first_reason_for_the_same_borrow() {
     for (body, reason) in [
         ("return gap(a,b);", "call precondition"),

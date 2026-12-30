@@ -355,8 +355,20 @@ pub struct NodeIndex {
     order: Vec<u16>,
 }
 
+pub(crate) struct NodeInsertion {
+    key: NodeKey,
+    rank: usize,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
+    impl NodeInsertion {
+        pub(crate) closed spec fn ready(&self, index: &NodeIndex, node: Node) -> bool {
+            index.entries().len() < 4096 && node.has_key(self.key)
+                && index.gap(self.key,self.rank as int)
+        }
+    }
+
     pub open spec fn less_at(a: NodeKey, b: NodeKey, i: int) -> bool {
         0 <= i < 9 && a[i] < b[i] && forall|j: int| 0 <= j < i ==> a[j] == b[j]
     }
@@ -702,36 +714,29 @@ impl NodeIndex {
     // The ordinary table records the local SSA position. An equivalent
     // representative is only considered when the exact key is absent.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), old(self).entries().len() == old(nodes).len(),
-            forall|i:int| 0 <= i < old(nodes).len() ==>
-                old(self).entries()[i].1 == i && old(nodes)@[i].has_key(old(self).entries()[i].0),
-            base + old(nodes).len() <= 4096, body <= old(nodes).len(),
-            old(cache).aligned(old(nodes)@.take(body as int)),
-        ensures final(self).valid(), final(self).entries().len() == final(nodes).len(),
-            forall|i:int| 0 <= i < final(nodes).len() ==>
-                final(self).entries()[i].1 == i && final(nodes)@[i].has_key(final(self).entries()[i].0),
-            base + final(nodes).len() <= 4096,
-            final(cache).aligned(final(nodes)@.take(body as int)),
-            final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
-            (*old(cache) is Off || old(nodes).len() != body) ==> *final(cache) == *old(cache),
-            match r {
-                Intern::Source(_) => *final(cache) is Ready && old(nodes).len() == body && alternate(r,node,old(nodes)@),
-                Intern::Reuse(i) => old(nodes)@[i as int] == node || old(nodes)@[i as int] == node.exchanged()
-                    || alternate(r,node,old(nodes)@),
-                Intern::Full => base + old(nodes).len() == 4096,
-                _ => true,
+        requires self.valid(), self.entries().len() == nodes.len(),
+            forall|i:int| 0 <= i < nodes.len() ==>
+                self.entries()[i].1 == i && nodes@[i].has_key(self.entries()[i].0),
+            base + nodes.len() <= 4096, body <= nodes.len(),
+            old(cache).aligned(nodes@.take(body as int)),
+        ensures final(cache).aligned(nodes@.take(body as int)),
+            (*old(cache) is Off || nodes.len() != body) ==> *final(cache) == *old(cache),
+            r.1.is_some() == (r.0 is Append),
+            r.1.is_some() ==> r.1.unwrap().ready(self,node),
+            match r.0 {
+                Intern::Source(_) => *final(cache) is Ready && nodes.len() == body && alternate(r.0,node,nodes@),
+                Intern::Reuse(i) => i < nodes.len() && (
+                    nodes@[i as int] == node || nodes@[i as int] == node.exchanged()
+                    || alternate(r.0,node,nodes@)),
+                Intern::Full => base + nodes.len() == 4096,
+                Intern::Append(i) => i == nodes.len() && base + nodes.len() < 4096,
             },
-            match r {
-                Intern::Append(i) => i == old(nodes).len() && final(nodes)@ == old(nodes)@.push(node),
-                Intern::Reuse(i) => i < old(nodes).len() && final(nodes)@ == old(nodes)@,
-                _ => final(nodes)@ == old(nodes)@,
-            },
-            forall|i:int| 0 <= i < old(nodes).len()
-                && (old(nodes)@[i] == node || old(nodes)@[i] == node.exchanged())
-                ==> r == Intern::Reuse(i as usize),
+            forall|i:int| 0 <= i < nodes.len()
+                && (nodes@[i] == node || nodes@[i] == node.exchanged())
+                ==> r.0 == Intern::Reuse(i as usize),
     ))]
-    pub fn record(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
-                  cache: &mut WordCache) -> Intern {
+    pub(crate) fn prepare_record(&self, nodes: &[Node], node: Node, base: usize, body: usize,
+                  cache: &mut WordCache) -> (Intern, Option<NodeInsertion>) {
         let key = node.lookup_key();
         let found = self.lookup(&key);
         let (earlier, gap) = match found { Ok(slot) => (slot,0), Err(gap) => (nodes.len(),gap) };
@@ -753,11 +758,36 @@ impl NodeIndex {
             }
         }
         let (action, rank) = insertion_plan(nodes, node, base, body, earlier, gap, cache);
-        if let Intern::Append(i) = action {
-            self.insert(rank, key, i);
-            nodes.push(node);
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(ext_equal(nodes@.take(body as int),old(nodes)@.take(body as int))); }
+        let insertion = if matches!(action, Intern::Append(_)) {
+            Some(NodeInsertion { key, rank })
+        } else { None };
+        (action, insertion)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).entries().len() == old(nodes).len(),
+            insertion.ready(old(self),node),
+        ensures final(self).valid(), final(nodes)@ == old(nodes)@.push(node),
+            final(self).entries().len() == final(nodes).len(),
+            final(self).entries().take(old(nodes).len() as int) == old(self).entries(),
+            final(self).entries()[old(nodes).len() as int].1 == old(nodes).len(),
+            node.has_key(final(self).entries()[old(nodes).len() as int].0),
+    ))]
+    pub(crate) fn commit_record(&mut self, nodes: &mut Vec<Node>, node: Node, insertion: NodeInsertion) {
+        self.insert(insertion.rank, insertion.key, nodes.len());
+        nodes.push(node);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.entries().take(old(nodes).len() as int), old(self).entries()));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn record(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize, body: usize,
+                  cache: &mut WordCache) -> Intern {
+        let (action, insertion) = self.prepare_record(nodes,node,base,body,cache);
+        if let Some(insertion) = insertion {
+            self.commit_record(nodes,node,insertion);
         }
         action
     }
