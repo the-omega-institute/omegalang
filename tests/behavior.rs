@@ -22,6 +22,68 @@ const FIRE: &str = include_str!("../examples/fire.omega");
 const ADD: &str = include_str!("../examples/workspace.omega");
 
 #[test]
+fn finite_bundle_requires_each_actual_preceding_artifact() {
+    use column::BundleHost;
+    for (phase,expected) in [0,1,3,7,15].into_iter().enumerate() {
+        for ready in 0..=16 {
+            assert_eq!(column::bundle_stage(phase as u64,ready),
+                if ready == expected { phase as u64 + 1 } else { 0 });
+        }
+    }
+    struct Host {
+        calls: Vec<u64>,
+        fail: u64,
+    }
+    impl Host {
+        fn record(&mut self, stage: u64) -> Result<()> {
+            self.calls.push(stage);
+            if self.fail == stage { Err("failed".into()) } else { Ok(()) }
+        }
+    }
+    impl BundleHost for Host {
+        type Lowered = u64;
+        type Roots = u64;
+        type Circuit = u64;
+        type Proof = u64;
+        type Output = [u64;4];
+
+        fn lower(&mut self) -> Result<u64> { self.record(1)?; Ok(10) }
+        fn roots(&mut self, built: &u64) -> u64 {
+            self.record(2).unwrap();
+            assert_eq!(*built,10);
+            20
+        }
+        fn circuit(&mut self, built: &mut u64, roots: &mut u64) -> Result<u64> {
+            self.record(3)?;
+            assert_eq!((*built,*roots),(10,20));
+            *built = 11;
+            *roots = 21;
+            Ok(31)
+        }
+        fn certificate(&mut self, built: &u64, roots: &u64) -> Result<u64> {
+            self.record(4)?;
+            assert_eq!((*built,*roots),(11,21));
+            Ok(42)
+        }
+        fn deliver(&mut self, built: u64, roots: u64, graph: u64, proof: u64) -> [u64;4] {
+            self.record(5).unwrap();
+            [built,roots,graph,proof]
+        }
+    }
+    for fail in [0,1,3,4] {
+        let mut host = Host { calls: Vec::new(), fail };
+        let result = column::construct_bundle(&mut host,"invalid plan");
+        if fail == 0 {
+            assert_eq!(result.unwrap(),[11,21,31,42]);
+            assert_eq!(host.calls,vec![1,2,3,4,5]);
+        } else {
+            assert_eq!(result.unwrap_err(),"failed");
+            assert_eq!(host.calls,(1..=fail).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
 fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
     use column::call_request;
     let program = front::parse(include_str!("../bootstrap/program.omega")).unwrap();

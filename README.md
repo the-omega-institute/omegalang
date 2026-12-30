@@ -1521,6 +1521,13 @@ by order lemmas and the violation wire. A failed ordinary lowering can
 retry once with compact comparisons only on a capacity error at wire
 65,535 with a selection in the SSA. A fitting graph keeps its layout.
 
+[`bundle_stage`](bootstrap/program.omega) requests the lowered circuit,
+public roots, OC01 with any verified substitution, LRAT, and final
+artifact in that order. Each request receives the actual completed data
+from the preceding operations. [Verus](src/backend.rs) checks the ordered
+calls and their failure prefixes. The [host](src/finite.rs) binds the
+selected SSA, circuit, and roots to the existing producers.
+
 `circuit_path` also sets the number of witness blocks. Ordinary functions
 write the input words once. A countdown writes a second copy to initialize
 its independent state. For [drain](examples/countdown.omega), the compiler

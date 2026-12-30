@@ -384,6 +384,11 @@ Rust 按 SSA 顺序提供各区间的两个端点。[arithmetic_inputs](bootstra
 失败、线号已用到 65,535 且 SSA 含选择时，才用紧凑比较重建一次。能直接装下的
 电路保持原布局。
 
+[`bundle_stage`](bootstrap/program.omega) 依次请求电路降级、公开根、经核验替换后的
+OC01、LRAT 和最终产物。每次请求使用前面已实际生成的数据。[Verus](src/backend.rs)
+核对调用顺序及失败前的调用前缀。[宿主](src/finite.rs) 把选定的 SSA、电路和线号交给
+各生产器。
+
 `circuit_path` 同时决定见证写几份。普通函数按顺序写入一次输入字，倒计时再写一份作为独立状态的初值。
 例如 [drain](examples/countdown.omega) 写出 `[11,11]`。状态 0 满足循环不变量，内核也接受
 `[11,0]`，但会拒绝缺一项的 `[11]` 和状态越界的 `[11,12]`。Verus 另行核对编译器确实复制了原输入。
