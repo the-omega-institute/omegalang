@@ -3636,7 +3636,21 @@ impl Compiled {
     pub(crate) fn validate(&self, #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>)
         -> Result<(), ValidationError>
     {
-        admission(self.nodes.len(), self.witness.len(), self.inputs)?;
+        self.validate_count(self.witness.len(), #[cfg(verus_keep_ghost)] log)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(log)@.len() == 0,
+        ensures self.reported_count(count,final(log)@,r),
+            r.is_ok() ==> self.nodes.len() <= 4096 && count == self.inputs,
+            r == Err(ValidationError::Size) <==> self.nodes.len() > 4096,
+            r == Err(ValidationError::Witness) <==> self.nodes.len() <= 4096 && count != self.inputs,
+            forall|i:usize| r == Err(ValidationError::Check(i)) ==> i < self.checks.len(),
+    ))]
+    pub(crate) fn validate_count(&self, count: usize, #[cfg(verus_keep_ghost)] log: &mut Ghost<Seq<Reply>>)
+        -> Result<(), ValidationError>
+    {
+        admission(self.nodes.len(), count, self.inputs)?;
         let mut ranges = premise_ranges(self.inputs, &self.requires);
         self.validation_run(&mut ranges,
             #[cfg(verus_keep_ghost)] log)
@@ -3727,7 +3741,13 @@ verus! {
     }
 
     impl Compiled {
-        pub closed spec fn reported(&self, log: Seq<Reply>, result: Result<(),ValidationError>) -> bool {
+        pub open spec fn reported(&self, log: Seq<Reply>, result: Result<(),ValidationError>) -> bool {
+            self.reported_count(self.witness.len(),log,result)
+        }
+
+        pub closed spec fn reported_count(&self, count: usize, log: Seq<Reply>,
+            result: Result<(),ValidationError>) -> bool
+        {
             let size = self.nodes.len() as int;
             let full = Seq::new(self.inputs as nat, |i:int| Interval { lo:0, hi:u64::MAX });
             let rs = passes(self.requires@,seq![],full,self.inputs as int);
@@ -3740,7 +3760,7 @@ verus! {
             }
             &&& if size > 4096 {
                 log.len() == 0 && result == Err(ValidationError::Size)
-            } else if self.witness.len() != self.inputs {
+            } else if count != self.inputs {
                 log.len() == 0 && result == Err(ValidationError::Witness)
             } else if !countdown_ok(self.countdown,rs) {
                 log.len() == 0 && result == Err(ValidationError::Countdown)

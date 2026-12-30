@@ -27,6 +27,11 @@ pub fn validate(f: &Function) -> Result<()> {
     f.validate().map_err(|e| validation_error(f, e))
 }
 
+// verus-boundary 5cbeb84bfbcaea2c67dd23c18dac7ce72ba2a264ec48775b988950dd4bbe057a Validate a candidate witness count through the verified admission logic and format its first diagnostic.
+pub(crate) fn validate_count(f: &Function, count: usize) -> Result<()> {
+    f.validate_count(count).map_err(|e| validation_error(f, e))
+}
+
 // verus-boundary 21d3592d300030fba99aaa24c3e67e275249cb84524532b68bb803eadb7e5209 Resolve the first failing check against the original ordered diagnostic table.
 fn validation_error(f: &column::Compiled, error: column::ValidationError) -> String {
     use column::ValidationError::*;

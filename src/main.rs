@@ -376,9 +376,9 @@ impl SourceHost for FileSink<'_> {
 }
 
 impl SourcePreparation for FileSink<'_> {
-    // verus-boundary 7053e259cac72934f0f13147b459f1735cfdc174df8e71b02ab886b2b9d3ef53 Open the planned replay input and prepare witnesses in declaration order through the solver interface.
-    fn prepare_source(&mut self, plan: &column::OutputPlan, functions: &mut Vec<column::Compiled>)
-        -> std::result::Result<(), TranslationError>
+    // verus-boundary 80bda488952185c0654a7004cf3fd9c3dc28f1933bdc3f2671e7939c28cac14c Open the planned replay input and return optional witnesses in declaration order through the solver interface.
+    fn prepare_source(&mut self, plan: &column::OutputPlan, functions: &[column::Compiled])
+        -> std::result::Result<Vec<Option<Vec<u64>>>, TranslationError>
     {
         let failed = TranslationError::Storage;
         if plan.slots[REPLAY_DIR] {
@@ -386,15 +386,18 @@ impl SourcePreparation for FileSink<'_> {
             self.replay = Some(fs::File::open(path).map_err(|e| failed(io(e)))?);
         }
         let mut at = 0;
+        let mut replacements = Vec::with_capacity(functions.len());
         while let Some(id) = column::next_function(&mut at, functions.len()) {
-            let f = &mut functions[id];
-            scout::prepare(f, scout::run).map_err(|err| {
+            let f = &functions[id];
+            let mut witness = None;
+            scout::prepare_witness(f, &mut witness, scout::run).map_err(|err| {
                 failed(if err.starts_with("COUNTEREXAMPLE:") { err } else { format!("{err} ({})", f.name) })
             })?;
+            replacements.push(witness);
         }
         std::str::from_utf8(omegamm0_core::GENESIS)
             .map_err(|_| failed("GENESIS_MISMATCH: invalid UTF-8".into()))?;
-        Ok(())
+        Ok(replacements)
     }
 }
 

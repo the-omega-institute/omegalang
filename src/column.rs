@@ -118,18 +118,18 @@ pub(crate) trait SourceHost: SourceTrace {
     fn receive(&mut self, output: SourceOutput) -> Result<WriterReceipt,TranslationError>;
 }
 
-// Preparation may obtain a concrete witness, but cannot replace the SSA or
-// change the declaration order. Bootstrap retains the supplied witnesses.
+// The external preparation host borrows the original table and returns only
+// optional witnesses, in declaration order. An empty list keeps every witness.
 pub(crate) trait SourcePreparation: SourceHost {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(fs).len() > 0,
+        requires fs.len() > 0,
         ensures r.is_ok() ==> {
             &&& final(self).received() == old(self).received()
-            &&& prepared_source(old(fs)@,final(fs)@)
-            &&& Self::retains_witnesses() ==> final(fs)@ == old(fs)@
+            &&& Self::retains_witnesses() ==> r.unwrap().len() == 0
         },
     ))]
-    fn prepare_source(&mut self, plan: &OutputPlan, fs: &mut Vec<Compiled>) -> Result<(),TranslationError>;
+    fn prepare_source(&mut self, plan: &OutputPlan, fs: &[Compiled])
+        -> Result<Vec<Option<Vec<u64>>>,TranslationError>;
 }
 
 impl SourceHost for MemorySink {
@@ -153,11 +153,58 @@ impl SourceHost for MemorySink {
 
 impl SourcePreparation for MemorySink {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.is_ok(),))]
-    fn prepare_source(&mut self, _: &OutputPlan, _: &mut Vec<Compiled>) -> Result<(),TranslationError> {
+    fn prepare_source(&mut self, _: &OutputPlan, _: &[Compiled])
+        -> Result<Vec<Option<Vec<u64>>>,TranslationError>
+    {
         // Every bootstrap definition supplies its own witness. The proof
         // writer validates it in the same declaration order as the CLI.
-        Ok(())
+        Ok(Vec::new())
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> prepared_source(old(fs)@,final(fs)@),
+        r.is_err() || replacements.len() == 0 ==> final(fs)@ == old(fs)@,
+        r.is_ok() && replacements.len() > 0 ==> {
+            &&& replacements.len() == old(fs).len()
+            &&& forall|i:int| 0 <= i < replacements.len() ==>
+                #[trigger] final(fs)@[i].witness ==
+                    replacements@[i].unwrap_or(old(fs)@[i].witness)
+        },
+))]
+fn apply_witnesses(fs: &mut Vec<Compiled>, mut replacements: Vec<Option<Vec<u64>>>)
+    -> Result<(),TranslationError>
+{
+    if replacements.is_empty() { return Ok(()); }
+    if replacements.len() != fs.len() { return Err(TranslationError::Receipt); }
+    #[cfg(verus_keep_ghost)]
+    let original: Ghost<Seq<Option<Vec<u64>>>> = verus_exec_expr!(Ghost(replacements@));
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            replacements.len() <= fs.len(),
+            verus_proof_expr!(prepared_source(old(fs)@,fs@)),
+            verus_proof_expr!(original@.len() == fs.len()),
+            verus_proof_expr!(replacements@ == original@.take(replacements.len() as int)),
+            verus_proof_expr!(forall|i:int| 0 <= i < replacements.len()
+                ==> #[trigger] fs@[i] == old(fs)@[i]),
+            verus_proof_expr!(forall|i:int| replacements.len() <= i < fs.len()
+                ==> #[trigger] fs@[i].witness == original@[i].unwrap_or(old(fs)@[i].witness)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            verus_proof_expr!(prepared_source(old(fs)@,fs@)),
+            verus_proof_expr!(forall|i:int| 0 <= i < fs.len()
+                ==> #[trigger] fs@[i].witness == original@[i].unwrap_or(old(fs)@[i].witness)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(replacements.len());
+        let Some(replacement) = replacements.pop() else { break; };
+        if let Some(witness) = replacement {
+            fs[replacements.len()].witness = witness;
+        }
+    }
+    Ok(())
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -368,7 +415,8 @@ pub(crate) fn translate_into<D: Diagnostics,H: SourcePreparation>(src: &str, wor
             }
             3 if !prepared && !fs.is_empty() => {
                 let Some(p) = plan.as_ref() else { return Err(TranslationError::Receipt); };
-                host.prepare_source(p,fs)?;
+                let replacements = host.prepare_source(p,fs)?;
+                apply_witnesses(fs,replacements)?;
                 prepared = true;
             }
             4 if prepared && !written && !fs.is_empty() => {

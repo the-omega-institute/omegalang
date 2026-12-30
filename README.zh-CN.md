@@ -669,7 +669,7 @@ Rust、Verus、MM0、MM1 和 SMT 模板共用生成的 `render_step`。Omega 直
 
 隔离翻译器和完整编译器共用 [`produce`](src/column.rs) 的写出循环。隔离翻译器把生成结果放入内存缓冲，完整编译器把结果写入暂存目录。[Omega 回执规则](bootstrap/body.omega) 核对证明的两个槽或 Rust 的单个槽及文件数量，全部吻合才推进游标。两条路径都按同一个字节限额检查 Rust 文件。完整编译器先编译并核验 MMB，再确认初始证明的两个输出槽。Verus 核对两种输出模式的完整文件顺序，前提是宿主确实存储并确认对应字节。
 
-两条入口共用 [`translate_into`](src/column.rs)。[`bundle_stage`](bootstrap/program.omega) 依据已完成的实际结果，依次请求解析、选择写出计划、准备见证、写出和交付。完整编译器按声明顺序准备见证，隔离翻译器使用源码自带的见证。Verus 核对所有写出使用同一份有序 SSA，前提是宿主准备见证时只改变见证值。外部求解器和文件存储由宿主提供。
+两条入口共用 [`translate_into`](src/column.rs)。[`bundle_stage`](bootstrap/program.omega) 依据已完成的实际结果，依次请求解析、选择写出计划、准备见证、写出和交付。完整编译器只读借用定义表，按声明顺序返回可选的见证替换值，隔离翻译器使用源码自带的见证。共用入口拒绝替换数目不符的列表。Verus 证明每个替换值落在原函数，其余字段保持一致，所有写出使用同一份有序 SSA。外部求解器和文件存储由宿主提供。
 
 [Omega 条件作用域](bootstrap/statement.omega) 决定读取谓词前保护既有节点前缀，以及读取独立条件后恢复原存储。Rust 按请求维护节点表和缓存。
 
