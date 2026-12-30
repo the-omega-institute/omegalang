@@ -203,16 +203,6 @@ fn literal_scan(prior:U64,source:U64,target:U64,n:U64) -> Reg[2]
     return [select(target<=64,target,64),select(prior<=source,0,select(target<=0,0,n))];
 }
 
-// Use the word cache only for a shared clause. A detached clause must
-// restore the original store after the read.
-fn clause_scope(detached:U64,views:U64) -> Reg[3]
-    witness(detached=1,views=0)
-    requires detached<=1 && views<=1
-    ensures result==[detached,select(detached==1,0,views),select(detached==1,2,0)]
-{
-    return [detached,select(detached==1,0,views),select(detached==1,2,0)];
-}
-
 // A nonzero next stage requests a mark from the selected column.
 // With no request, action is the expected mark on failure or zero on success.
 fn result_header(pair:U64,stage:U64,mark:U64) -> Reg[6]

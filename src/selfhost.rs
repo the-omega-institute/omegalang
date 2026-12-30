@@ -10,7 +10,7 @@ use std::{env, fs, io::Read, path::PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
 
-// verus-boundary fb8ff55f20ef4919d4f7caabda12721b37e01e18a6995cd340206b012c0c6671 Read bounded input and frozen resources, format failures and write the five checked text slots using generated names to a fresh directory.
+// verus-boundary 5bb8de14c8602c027a2451213938a0e748cbbef534c2dae1ef1092e4fbba1c94 Read bounded input and frozen resources, format failures and write the five checked text slots using generated names to a fresh directory.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let (Some(source), Some(out), None) = (args.next(), args.next(), args.next()) else {
@@ -32,6 +32,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         TranslationError::Proof(e) => format!("bootstrap proof: {e:?}"),
         TranslationError::Layout(slot, e) => format!("bootstrap {}: {e:?}", OUTPUTS[slot]),
         TranslationError::Capacity(slot) => format!("CAPACITY: {} byte {OUTPUT_BYTES}", OUTPUTS[slot]),
+        TranslationError::Storage(e) => e,
+        TranslationError::Receipt => "PROOF_GAP: writer receipt does not match the current output".into(),
     })?;
     let out = PathBuf::from(out);
     fs::create_dir(&out)?;

@@ -2,8 +2,8 @@ module compiler::emit;
 
 // Both translators request an action and its destination by position.
 // Zero stops. The proof pair comes first, then the optional module and
-// driver, then the standalone program. Only a receipt naming the current
-// output slot advances. The proof pair uses the target slot as its receipt.
+// driver, then the standalone program. The host passes the primary slot
+// only after writer_reply has accepted the full receipt.
 fn writer_step(lib:U64,pos:U64,ack:U64) -> Reg[5]
     witness(lib=1,pos=2,ack=3) requires lib<=1
     ensures result==select(pos==0,[1,4,5,6,select(ack==4,1,pos)],

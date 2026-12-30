@@ -1,5 +1,19 @@
 module compiler::body;
 
+// A proof delivery acknowledges both files; a Rust delivery acknowledges
+// exactly one. Reject missing, extra or differently named outputs.
+fn writer_reply(kind:U64,target:U64,script:U64,actual:Reg[3]) -> U64
+    witness(kind=1,target=4,script=5,actual=[4,5,2])
+    requires kind<=2
+    ensures result==select(kind==0,0,select(actual[0]==target,
+        select(kind==1,select(actual[1]==script,select(actual[2]==2,1,0),0),
+            select(actual[1]==0,select(actual[2]==1,1,0),0)),0))
+{
+    let pair=select(actual[1]==script,select(actual[2]==2,1,0),0);
+    let one=select(actual[1]==0,select(actual[2]==1,1,0),0);
+    return select(kind==0,0,select(actual[0]==target,select(kind==1,pair,one),0));
+}
+
 // Read a cached lane (2) or bind a projection (3). Check when needed (4),
 // then append a fresh result (5). Phase zero can request the comparison (6).
 fn select_output(mode:U64,phase:U64) -> Reg[2]
