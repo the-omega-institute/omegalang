@@ -574,3 +574,22 @@ pub fn omega_chain(x: [u64; 8]) -> (bool, [u64; 14]) {
     (true, [t9, t10, t11, t12, t13, t14, t15, t16, t14, t17, t18, t19, t15, t20])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (18446744073709551614u64 as int) { x[0] as int } else { 0u64 as int };
+                let t1 = (t0 as int) + (1u64 as int);
+                let t2 = if (x[3] as int) <= (x[2] as int) { x[0] as int } else { t1 as int };
+                let t3 = if (x[1] as int) <= (x[0] as int) { x[0] as int } else { t2 as int };
+                r.1[0] == t3
+            },
+))]
+pub fn omega_root_shift(x: [u64; 4]) -> (bool, [u64; 1]) {
+    let t0 = if x[0] <= 18446744073709551614u64 { x[0] } else { 0u64 };
+    let t1 = t0.checked_add(1u64).unwrap();
+    let t2 = if x[3] <= x[2] { x[0] } else { t1 };
+    let t3 = if x[1] <= x[0] { x[0] } else { t2 };
+    (true, [t3])
+}
+

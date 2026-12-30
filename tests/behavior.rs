@@ -6219,7 +6219,16 @@ fn proof_rows_preserve_global_slots_and_reserve_the_closing_bytes() {
     for (kind, limit, error) in [(1, OUTPUT_BYTES, 3), (2, OUTPUT_BYTES - 3, 4)] {
         assert_eq!(column::byte_space(kind, limit - 2, 2), 1);
         assert_eq!(column::byte_space(kind, limit - 1, 2), error);
-        assert_eq!(column::byte_space(kind, usize::MAX, 2), error);
+        for used in [0, 1, limit - 1, limit, limit + 1, usize::MAX] {
+            for pending in [0, 1, limit - 1, limit, limit + 1, usize::MAX] {
+                let expected = if used as u128 + pending as u128 <= limit as u128 {
+                    1
+                } else {
+                    error
+                };
+                assert_eq!(column::byte_space(kind, used, pending), expected);
+            }
+        }
     }
     let limit = TRACE_CELLS;
     for replay in [false, true] {
@@ -16783,6 +16792,33 @@ fn expansion_checks_the_raw_value_before_fields_and_termination() {
     assert_eq!(render_step(127, 127, 128, 64), (2, 128, 128));
     assert_eq!(render_step(128, 127, 128, 64).0, 0);
     assert_eq!(render_step(128, 128, 128, 255).0, 0);
+
+    for pos in [0, 1, 127, 128, 129, usize::MAX] {
+        for slot in [0, 1, 127, 128, 129, usize::MAX] {
+            for count in [0, 1, 127, 128, 129, usize::MAX] {
+                for raw in [0, 1, 63, 64, 65, 255, 256, u64::MAX] {
+                    let expected = if pos > 128 || slot > 128 {
+                        (0, pos, slot)
+                    } else if raw > 255 {
+                        (4, pos, slot)
+                    } else if count > 128 {
+                        (0, pos, slot)
+                    } else {
+                        let event = match raw {
+                            0 if slot == count => 3,
+                            0 => 0,
+                            _ if pos == 128 => 0,
+                            64 if slot < count => 2,
+                            64 => 0,
+                            _ => 1,
+                        };
+                        (event, pos + 1, slot + usize::from(raw == 64))
+                    };
+                    assert_eq!(render_step(pos, slot, count, raw), expected);
+                }
+            }
+        }
+    }
 
     fn invalid([raw, pos]: [u64; 2]) -> (bool, [u64; 1]) {
         (true, [if pos == 0 { raw } else { 0 }])

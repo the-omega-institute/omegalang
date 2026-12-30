@@ -544,3 +544,16 @@ pub fn omega_signature_window(x: [u64; 1]) -> (bool, [u64; 4]) {
     (true, [t1, t3, t4, t6])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { 1u64 as int };
+                r.1[0] == t0
+            },
+))]
+pub fn omega_source_head(x: [u64; 1]) -> (bool, [u64; 1]) {
+    let t0 = if x[0] <= 0u64 { 0u64 } else { 1u64 };
+    (true, [t0])
+}
+

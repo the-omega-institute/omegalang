@@ -169,3 +169,11 @@ fn signature_window(prior:U64) -> Reg[4]
     let at=select(prior==0,1,pair);
     return [pair,at,at+1,select(prior<=1,at+2,0)];
 }
+
+// Request the head token only when the operand or type stream is nonempty.
+fn source_head(count:U64) -> U64
+    witness(count=1) requires 0<=count
+    ensures result==select(count<=0,0,1)
+{
+    return select(count<=0,0,1);
+}

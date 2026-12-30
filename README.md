@@ -1802,7 +1802,9 @@ For each complete row, `row_space` receives the replay flag, occupied slots
 and row length. It returns an action, the count after that action and the
 number of slots available before the row. A witness that needs one more
 slot fails at that offset. Only replay may move a complete row to another
-file. `byte_space` checks the separate byte limit of each file.
+file. `byte_space` checks the separate byte limit of each file using the
+actual stored and pending lengths. It caps both operands above the maximum
+budget before addition, so even a maximal word yields the correct rejection.
 [Verus](src/backend.rs) proves that a successful append commits exactly
 that many conversions in total. A split or error leaves the count and
 both byte buffers unchanged. The `replay_part` proof links the generated
@@ -2571,6 +2573,8 @@ Short names see only earlier functions in the current module block. Export names
 Rust stores the sorted index separately from declaration order. [Verus](src/syntax.rs) checks both positions and that a rejected binding leaves the table unchanged.
 
 Rust, Verus, MM0, MM1 and SMT layouts share the generated `render_step`.
+Omega rejects out-of-range cursors before any other check, including
+maximum-word positions.
 It checks each raw value before narrowing it to a byte. For example,
 320 is an error even though its low byte is `@`. A zero ends the
 template only after every field has been consumed. The first 128 bytes
@@ -2729,6 +2733,9 @@ only before `(`. The signature consumes five tokens for `) -> ( bool ,`.
 A misspelling such as `boolean` rejects that form. Empty grammar slots
 consume nothing, even at EOF. A mismatch or a short span leaves the cursor
 unchanged.
+The [source-head rule](bootstrap/statement.omega) requests the first token
+for both type and operand reads. An empty stream preserves the cursor and
+reports the corresponding missing-token error.
 
 [The terminal rule](bootstrap/terminal.omega) handles padding, short
 spans and unchecked spans before requesting a mark. A fitting checked

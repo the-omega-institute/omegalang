@@ -7511,7 +7511,9 @@ impl<'a> Cursor<'a> {
         -> Result<Primary<'a>, PrefixError<'a>>
     {
         let ts = self.tokens;
-        if ts.is_empty() { return Err(PrefixError::Operand); }
+        if generated_statement::omega_source_head([ts.len() as u64]).1[0] == 0 {
+            return Err(PrefixError::Operand);
+        }
         let (kind,size) = primary_plan(ts,binding,pair,lane,folding);
         let mut span = size as usize;
         let [action,state,register] = generated_terminal::omega_frame([kind]).1;
@@ -14120,7 +14122,9 @@ impl<'a> Cursor<'a> {
         -> Result<(TypeUse<'a>, bool), TypeError>
     {
         let ts = self.tokens;
-        if ts.is_empty() { return Err(TypeError::Eof); }
+        if generated_statement::omega_source_head([ts.len() as u64]).1[0] == 0 {
+            return Err(TypeError::Eof);
+        }
         let word = ts[0].raw;
         let head = type_head(word.as_bytes());
         let (mut stage, mut mark, mut name) = (0u64,0u64,3u64);
