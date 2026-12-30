@@ -1469,12 +1469,13 @@ back through the NAND gates and splits open inputs on those paths first.
 For `select(x<=x+1,0,1)` this prioritizes `x` even when other parameters
 come first. The same proof limits and independent LRAT check apply.
 
-[Omega](bootstrap/lrat.omega) schedules order and debit lemmas before
-fault and reflexive goals. Countdown proofs use induction bits directly.
-For a normal root, the highest open bit of the earliest relevant word
-comes first. After the explicit or comparison list runs out, the search
+[Omega](bootstrap/emit.omega) requests each order lemma, debit lemma, fault,
+and reflexive goal in that order. An empty or exhausted table advances to
+the next phase. Countdown proofs go directly to their induction root.
+For a normal root, Omega selects the live prefix to rotate so the highest
+open bit of the earliest relevant word comes first. After the explicit or comparison list runs out, the search
 can still use the remaining incident inputs in descending order.
-[Verus](src/backend.rs) checks the pass order, word boundary, decreasing
+[Verus](src/backend.rs) checks the next table index, word boundary, decreasing
 list index and the last eligible input over the entire fallback range.
 The fault and comparison passes both use [rewire](bootstrap/rewrite.omega)
 with no replacement site. They trace each live gate to both of its inputs.

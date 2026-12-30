@@ -9898,18 +9898,20 @@ impl<T: Copy> LratStack<T> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r[0] == (if bits == 0 {orders as int} else {0}),
-        r[1] == (if bits == 0 {debits as int} else {0}),
-        r[2] == (if bits == 0 {faults as int} else {0}),
-        r[3] == (if bits == 0 {reflexive as int} else {0}),
-        r[4] == (if bits == 0 {5int} else {6}),
+    requires phase <= 4,
+    ensures r == if induction { (6u64,0usize,phase,at) }
+        else if phase == 4 { (5u64,0usize,phase,at) }
+        else if at >= sizes[phase as int] { (0u64,0usize,(phase+1) as usize,0usize) }
+        else { ((phase+1) as u64,at,phase,(at+1) as usize) },
 ))]
-pub fn proof_passes(bits: usize, orders: usize, debits: usize, faults: usize, reflexive: usize)
-    -> [u64; 5]
+pub(crate) fn finite_pass(induction: bool, phase: usize, at: usize, sizes: [usize;4])
+    -> (u64,usize,usize,usize)
 {
-    generated_lrat::omega_passes([
-        bits as u64, orders as u64, debits as u64, faults as u64, reflexive as u64,
-    ]).1
+    let [action,index,next,cursor] = generated_emit::omega_finite_pass([
+        induction as u64, phase as u64, at as u64,
+        sizes[0] as u64,sizes[1] as u64,sizes[2] as u64,sizes[3] as u64,
+    ]).1;
+    (action,index as usize,next as usize,cursor as usize)
 }
 
 pub(crate) struct OrderBit {
@@ -9967,26 +9969,67 @@ fn lrat_unit<H:LratTarget>(host: &mut H, lit: i32, choice: Option<Atom>, direct:
     Ok(())
 }
 
-// Consume the first live word from its high end before other inputs.
-// The fallback still covers the whole input range.
+// Choose where to split the ordered live inputs. The fallback still
+// covers the whole input range.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if at < end && wire < stop { (at+1) as usize } else { at },
+))]
+pub(crate) fn root_shift(at: usize, end: usize, wire: u16, stop: usize) -> usize {
+    generated_emit::omega_root_shift([at as u64, end as u64, wire as u64, stop as u64]).1[0] as usize
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.len() == bits.len(),
         exists|k:int| 0 <= k <= bits.len() &&
+            (forall|i:int| 0 <= i < k ==> #[trigger] bits[i] < stop) &&
+            (k == bits.len() || bits[k] >= stop) &&
             r@ == bits@.skip(k) + bits@.take(k),
 ))]
 fn lrat_rotate(bits: &[u16], stop: usize) -> Vec<u16> {
     let mut count = 0;
-    while count < bits.len() && (bits[count] as usize) < stop {
+    loop {
         #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([count <= bits.len()]);
+        verus_builtin::invariant([
+            count <= bits.len(),
+            verus_proof_expr!(forall|i:int| 0 <= i < count ==> #[trigger] bits[i] < stop),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            count <= bits.len(),
+            verus_proof_expr!(forall|i:int| 0 <= i < count ==> #[trigger] bits[i] < stop),
+            verus_proof_expr!(count == bits.len() || bits[count as int] >= stop),
+        ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((bits.len()-count,));
-        count += 1;
+        let wire = if count < bits.len() { bits[count] } else { 0 };
+        let next = root_shift(count,bits.len(),wire,stop);
+        if next == count { break; }
+        count = next;
     }
     let mut result = Vec::with_capacity(bits.len());
     result.extend_from_slice(&bits[count..]);
     result.extend_from_slice(&bits[..count]);
     result
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r != Err(LratError::Conflict), r != Err(LratError::Width),
+))]
+fn lrat_reflexive<H:LratTarget>(host: &mut H) -> Result<(),LratError> {
+    let Some((goal,word)) = host.comparison() else { return Err(LratError::Reason) };
+    if learn(2,host.propagate(&[goal as i32]).is_ok(),false) != 3 { return Ok(()); }
+    let mut bit = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([bit <= word.len()]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases((word.len()-bit,));
+        let Some((slot,_,_,next)) = node_step(0,bit,word.len(),0) else { return Ok(()); };
+        if let Some(wire) = host.complement(word[slot]) {
+            lrat_unit(host,-(wire as i32),None,true)?;
+        }
+        bit = next;
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -9997,66 +10040,45 @@ pub(crate) fn lrat_proof<H:LratTarget>(host: &mut H, bits: &[u16], order: &[Orde
     debit: &[[u16;5]], faults: &[u16], reflexive: usize, inputs: u16) -> Result<usize,LratError>
 {
     use LratSource::Bits;
-    let [edges,pairs,goals,words,last] = proof_passes(bits.len(),order.len(),debit.len(),faults.len(),reflexive);
-    if last == 6 {
-        return lrat_search(host,&[],Bits(false,bits.len(),0),bits);
-    }
-    let mut i = 0usize;
-    while i < edges as usize {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([edges as usize == order.len(), i <= order.len()]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((order.len()-i,));
-        let row = lrat_order(order[i].borrow);
-        let id = lrat_search(host,&row,Bits(false,3,0),&order[i].inputs)?;
-        host.retain(&row,id);
-        i += 1;
-    }
-    let mut j = 0usize;
-    while j < pairs as usize {
+    let sizes = [order.len(),debit.len(),faults.len(),reflexive];
+    let mut phase = 0usize;
+    let mut at = 0usize;
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            pairs as usize == debit.len(), j <= debit.len(),
+            phase <= 4, verus_proof_expr!(phase < 4 ==> at <= sizes[phase as int]),
+            verus_proof_expr!(sizes == [order.len(),debit.len(),faults.len(),reflexive]),
             verus_proof_expr!(forall|k:int| 0 <= k < debit.len() ==> (#[trigger] debit@[k])[0] > 0 && debit@[k][1] > 0),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((debit.len()-j,));
-        let [carry,borrow,x,y,prior] = debit[j];
-        if let Some(row) = debit_assumptions(carry,borrow) {
-            let id = lrat_search(host,&row,Bits(false,3,0),&[x,y,prior])?;
-            host.retain(&row,id);
-        }
-        j += 1;
-    }
-    let mut g = 0usize;
-    while g < goals as usize {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([goals as usize == faults.len(), g <= faults.len()]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((faults.len()-g,));
-        let wire = faults[g];
-        let choice = host.call_goal(wire);
-        lrat_unit(host,wire as i32,choice,false)?;
-        g += 1;
-    }
-    let mut left = words;
-    while left != 0 {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((left,));
-        let Some((goal,word)) = host.comparison() else { return Err(LratError::Reason) };
-        left -= 1;
-        if learn(2,host.propagate(&[goal as i32]).is_ok(),false) != 3 { continue; }
-        let mut bit = 0;
-        while bit < 64 {
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::invariant([bit <= 64]);
-            #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases((64-bit,));
-            if let Some(wire) = host.complement(word[bit]) {
-                lrat_unit(host,-(wire as i32),None,true)?;
+        verus_builtin::decreases((4-phase,verus_proof_expr!(if phase < 4 { sizes[phase as int]-at } else { 0 })));
+        let (action,i,next,cursor) = finite_pass(!bits.is_empty(),phase,at,sizes);
+        match action {
+            0 => (),
+            1 => {
+                let row = lrat_order(order[i].borrow);
+                let id = lrat_search(host,&row,Bits(false,3,0),&order[i].inputs)?;
+                host.retain(&row,id);
             }
-            bit += 1;
+            2 => {
+                let [carry,borrow,x,y,prior] = debit[i];
+                if let Some(row) = debit_assumptions(carry,borrow) {
+                    let id = lrat_search(host,&row,Bits(false,3,0),&[x,y,prior])?;
+                    host.retain(&row,id);
+                }
+            }
+            3 => {
+                let wire = faults[i];
+                let choice = host.call_goal(wire);
+                lrat_unit(host,wire as i32,choice,false)?;
+            }
+            4 => lrat_reflexive(host)?,
+            5 => break,
+            6 => return lrat_search(host,&[],Bits(false,bits.len(),0),bits),
+            _ => unreachable!(),
         }
+        phase = next;
+        at = cursor;
     }
     let states = match host.propagate(&[]) {
         Ok(hints) => return lrat_record(host,&[],hints),

@@ -210,3 +210,32 @@ fn row_space(replay:U64,used:U64,count:U64) -> Reg[3]
     let next=used+select(count<=4072,count,0);
     return [action,select(count<=1,used,select(count<=room,next,used)),room];
 }
+
+// Read the next order, debit, fault or reflexive row in that order.
+// An exhausted table moves to the next phase. Induction goes directly
+// to its root, without reading any of those four tables.
+fn finite_pass(induction:U64,phase:U64,at:U64,sizes:Reg[4]) -> Reg[4]
+    witness(induction=0,phase=1,at=2,sizes=[1,4,3,2])
+    requires induction<=1 && phase<=4
+    ensures result==select(induction==1,[6,0,phase,at],
+        select(phase==4,[5,0,phase,at],
+        select(select(phase==0,sizes[0],select(phase==1,sizes[1],select(phase==2,sizes[2],sizes[3])))<=at,
+            [0,0,phase+1,0],[phase+1,at,phase,select(at<=18446744073709551614,at,0)+1])))
+{
+    let size=select(phase==0,sizes[0],select(phase==1,sizes[1],select(phase==2,sizes[2],sizes[3])));
+    let next=select(at<=18446744073709551614,at,0)+1;
+    let read=select(size<=at,[0,0,phase+1,0],[phase+1,at,phase,next]);
+    let root=select(phase==4,[5,0,phase,at],read);
+    return select(induction==1,[6,0,phase,at],root);
+}
+
+// Move exactly the live-wire prefix below the first word's end.
+// A missing wire at the end leaves the split cursor in place.
+fn root_shift(at:U64,end:U64,wire:U64,stop:U64) -> U64
+    witness(at=1,end=2,wire=65,stop=67)
+    requires 0<=at
+    ensures result==select(end<=at,at,select(stop<=wire,at,select(at<=18446744073709551614,at,0)+1))
+{
+    let next=select(at<=18446744073709551614,at,0)+1;
+    return select(end<=at,at,select(stop<=wire,at,next));
+}
