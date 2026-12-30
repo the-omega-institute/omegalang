@@ -2970,6 +2970,28 @@ fn shared_source_walk_stops_at_the_first_failed_or_incomplete_delivery() {
 }
 
 #[test]
+fn source_delivery_requires_the_terminal_cursor_and_all_receipts() {
+    for module in [false, true] {
+        let sequence = if module { [4,5,2,3,7] } else { [4,5,7,0,0] };
+        for at in (0..=7).chain([usize::MAX]) {
+            for files in (0..=7).chain([usize::MAX]) {
+                let end = if module { (4,5) } else { (2,3) };
+                assert_eq!(column::delivery_end(module,at,files,sequence),(at,files) == end);
+                for (i,slot) in sequence.iter().enumerate() {
+                    for actual in 0..=7 {
+                        if actual != *slot {
+                            let mut wrong = sequence;
+                            wrong[i] = actual;
+                            assert!(!column::delivery_end(module,at,files,wrong));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn shared_rust_writer_applies_the_byte_limit_before_advancing() {
     let definition = |name: &str| front::Function { name: name.into(), ..Default::default() };
     let count = 256;
@@ -5127,12 +5149,23 @@ fn output_visits_refuse_failed_stale_and_mismatched_replies() {
 
 #[test]
 fn declaration_completion_preserves_the_original_token_and_export_boundaries() {
-    for before in [0,1,4095,4096] {
-        for after in [0,1,4095,4096] {
-            for exports in [0,1,4095,4096] {
+    for before in [0,1,4095,4096,4097] {
+        for after in [0,1,4095,4096,4097] {
+            for exports in [0,1,4095,4096,4097] {
                 for left in [0,1] {
-                    assert_eq!(column::source_receipt(before,after,left,exports),
-                        before == after && left == 0 && exports > 0);
+                    let facts = (before,after,left,exports);
+                    assert_eq!(column::source_stage(0,0,before,after,left,exports),
+                        if facts == (0,0,0,0) { 1 } else { 0 });
+                    assert_eq!(column::source_stage(0,1,before,after,left,exports),0);
+                    for phase in 1..=2 {
+                        assert_eq!(column::source_stage(phase,2,before,after,left,exports),4);
+                        assert_eq!(column::source_stage(phase,0,before,after,left,exports),0);
+                    }
+                    assert_eq!(column::source_stage(1,1,before,after,left,exports),
+                        if before <= 4096 && after == 0 && left == before && exports == 0 { 2 } else { 0 });
+                    assert_eq!(column::source_stage(2,1,before,after,left,exports),
+                        if before <= 4096 && before == after && left == 0 && 0 < exports && exports <= before
+                        { 3 } else { 0 });
                     for kind in 0..=2 {
                         let expected = match kind {
                             0 if before == after && left == 0 && exports > 0 => 1,
@@ -5142,6 +5175,7 @@ fn declaration_completion_preserves_the_original_token_and_export_boundaries() {
                         assert_eq!(column::heading_receipt(kind,before,after,exports,left),expected);
                     }
                 }
+                if exports > 4096 { continue; }
                 for stored in [0,exports,exports+1,exports+2] {
                     for next in [0,1,4095] {
                         let expected = match (after > before && stored == exports+1,next) {

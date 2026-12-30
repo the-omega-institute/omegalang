@@ -9,7 +9,7 @@ pub(crate) mod generated_decl;
 #[path = "generated_statement.rs"]
 pub(crate) mod generated_statement;
 #[path = "generated_procedure.rs"]
-mod generated_procedure;
+pub(super) mod generated_procedure;
 #[path = "generated_layout.rs"]
 mod generated_layout;
 #[path = "lexer.rs"]
@@ -1586,12 +1586,19 @@ pub(crate) fn group_receipt(before: usize, after: usize, exports: usize, stored:
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (tokens == pos && left == 0 && rows > 0),
+    requires phase <= 2, reply <= 2,
+    ensures r == if phase == 0 {
+        if reply == 0 && tokens == 0 && pos == 0 && left == 0 && rows == 0 { 1int } else { 0 }
+    } else if reply == 2 { 4 }
+    else if reply != 1 || tokens > 4096 { 0 }
+    else if phase == 1 {
+        if pos == 0 && left == tokens && rows == 0 { 2 } else { 0 }
+    } else if tokens == pos && left == 0 && 0 < rows <= tokens { 3 } else { 0 },
 ))]
-pub(crate) fn source_receipt(tokens: usize, pos: usize, left: usize, rows: usize) -> bool {
-    generated_body::omega_source_reply([
-        tokens as u64,pos as u64,left as u64,rows as u64,
-    ]).1[0] == 1
+pub(crate) fn source_stage(phase: u64, reply: u64, tokens: usize, pos: usize, left: usize, rows: usize) -> u64 {
+    generated_statement::omega_source_stage([
+        phase,reply,tokens as u64,pos as u64,left as u64,rows as u64,
+    ]).1[0]
 }
 
 impl<'a> Cursor<'a> {
@@ -1719,6 +1726,7 @@ pub(crate) enum StreamError<'a> {
     Signature(SignatureError<'a>, &'a str),
     Duplicate,
     Body(String),
+    Receipt,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -1847,9 +1855,15 @@ pub(crate) fn compile_source<D: Diagnostics>(src: &str, words: &Vocabulary, diag
     #[cfg(verus_keep_ghost)] ordered: &mut Ghost<Seq<Compiled>>)
     -> Result<Vec<Compiled>,String>
 {
-    let tokens = match lex(src,words) {
-        Ok(ts) => ts,
-        Err(e) => return Err(D::scan_error(e)),
+    if source_stage(0,0,0,0,0,0) != 1 {
+        return Err(D::stream_error(StreamError::Receipt));
+    }
+    let scanned = lex(src,words);
+    let (reply,count) = match &scanned { Ok(ts) => (1,ts.len()), Err(_) => (2,0) };
+    let tokens = match (source_stage(1,reply,count,0,count,0),scanned) {
+        (2,Ok(ts)) => ts,
+        (4,Err(e)) => return Err(D::scan_error(e)),
+        _ => return Err(D::stream_error(StreamError::Receipt)),
     };
     let mut at = Cursor { tokens:&tokens, position:0 };
     #[cfg(verus_keep_ghost)]
@@ -1864,10 +1878,14 @@ pub(crate) fn compile_source<D: Diagnostics>(src: &str, words: &Vocabulary, diag
         }
     }
     let mut host = exports();
-    if let Err(e) = at.declarations(&mut host,words,diag) {
-        return Err(D::stream_error(e));
+    let declared = at.declarations(&mut host,words,diag);
+    let reply = if declared.is_ok() { 1 } else { 2 };
+    let stage = source_stage(2,reply,tokens.len(),at.position,at.tokens.len(),host.paths.len());
+    match (stage,declared) {
+        (3,Ok(())) => {},
+        (4,Err(e)) => return Err(D::stream_error(e)),
+        _ => return Err(D::stream_error(StreamError::Receipt)),
     }
-    if !source_receipt(tokens.len(),at.position,at.tokens.len(),host.paths.len()) { unreachable!(); }
     #[cfg(verus_keep_ghost)]
     { *ordered = verus_exec_expr!(Ghost(host.funcs.values@)); }
     Ok(host.finish())

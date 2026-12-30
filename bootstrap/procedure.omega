@@ -214,3 +214,20 @@ fn function_reply(done:U64,action:U64,before:U64,after:U64,failed:U64) -> Reg[2]
     let event=select(failed==1,0,select(move_accept(kind,before,after)==1,1,2));
     return [event,select(event==1,action,done)];
 }
+
+// End only after every writer and every named file was acknowledged.
+fn delivery_end(lib:U64,pos:U64,files:U64,actual:Reg[5]) -> U64
+    witness(lib=1,pos=4,files=5,actual=[4,5,2,3,7]) requires lib<=1
+    ensures result==select(pos==select(lib==1,4,2),
+        select(files==select(lib==1,5,3),select(actual[0]==4,select(actual[1]==5,
+        select(lib==1,select(actual[2]==2,select(actual[3]==3,select(actual[4]==7,1,0),0),0),
+            select(actual[2]==7,select(actual[3]==0,select(actual[4]==0,1,0),0),0)),0),0),0),0)
+{
+    let end=select(lib==1,4,2);
+    let count=select(lib==1,5,3);
+    let expected=select(lib==1,
+        select(actual[2]==2,select(actual[3]==3,select(actual[4]==7,1,0),0),0),
+        select(actual[2]==7,select(actual[3]==0,select(actual[4]==0,1,0),0),0));
+    let named=select(actual[0]==4,select(actual[1]==5,expected,0),0);
+    return select(pos==end,select(files==count,named,0),0);
+}

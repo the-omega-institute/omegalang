@@ -131,35 +131,57 @@ impl SourceHost for MemorySink {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (at == (if module { 4int } else { 2 })
+        && files == (if module { 5int } else { 3 })
+        && slots[0] == 4 && slots[1] == 5
+        && (if module { slots[2] == 2 && slots[3] == 3 && slots[4] == 7 }
+            else { slots[2] == 7 && slots[3] == 0 && slots[4] == 0 })),
+))]
+pub(crate) fn delivery_end(module: bool, at: usize, files: usize, slots: [u64;5]) -> bool {
+    syntax::generated_procedure::omega_delivery_end([
+        module as u64,at as u64,files as u64,
+        slots[0],slots[1],slots[2],slots[3],slots[4],
+    ]).1[0] == 1
+}
+
 impl OutputPlan {
-    // Rendering leaves the request in place until the host stores its output.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires at <= 4,
-            match planned_writer(self.module,at) {
-                Some(Writer::Rust(slot,_)) => slot < 10 && valid_functions(fs),
-                _ => true,
-            },
-        ensures match (planned_writer(self.module,at),r) {
-            (None,Ok(None)) => true,
-            (Some(Writer::Proof(slots)),Ok(Some(SourceOutput::Proof(got,(mm0,mm1))))) =>
-                got == slots && valid_functions(fs)
-                    && complete_proofs(p@,fs,genesis@,tactic@,mm0@,mm1@),
-            (Some(Writer::Rust(slot,mode)),Ok(Some(SourceOutput::Rust(got,bytes)))) =>
-                got == slot && bytes.len() <= OUTPUT_BYTES
-                    && source_rendered(fs,t@,mode,bytes@),
-            (Some(Writer::Proof(_)),Err(TranslationError::Proof(_))) => true,
-            (Some(Writer::Rust(slot,_)),Err(TranslationError::Layout(got,_))) |
-            (Some(Writer::Rust(slot,_)),Err(TranslationError::Capacity(got))) =>
-                got == slot,
-            _ => false,
-        },
-    ))]
+    #[cfg(test)]
     pub(crate) fn render_at(&self, at: usize, fs: &[Compiled],
         p: &ProofTemplates, t: &RustTemplates, genesis: &[u8], tactic: &[u8])
         -> Result<Option<SourceOutput>,TranslationError>
     {
-        let output = match self.writer_at(at) {
-            Some(Writer::Proof(slots)) => {
+        self.writer_at(at).map(|writer| writer.render(fs,p,t,genesis,tactic)).transpose()
+    }
+}
+
+impl Writer {
+    // Rendering leaves the request in place until the host stores its output.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires match self {
+                Writer::Rust(slot,_) => slot < 10 && valid_functions(fs),
+                _ => true,
+            },
+        ensures match (self,r) {
+            (Writer::Proof(slots),Ok(SourceOutput::Proof(got,(mm0,mm1)))) =>
+                got == slots && valid_functions(fs)
+                    && complete_proofs(p@,fs,genesis@,tactic@,mm0@,mm1@),
+            (Writer::Rust(slot,mode),Ok(SourceOutput::Rust(got,bytes))) =>
+                got == slot && bytes.len() <= OUTPUT_BYTES
+                    && source_rendered(fs,t@,mode,bytes@),
+            (Writer::Proof(_),Err(TranslationError::Proof(_))) => true,
+            (Writer::Rust(slot,_),Err(TranslationError::Layout(got,_))) |
+            (Writer::Rust(slot,_),Err(TranslationError::Capacity(got))) =>
+                got == slot,
+            _ => false,
+        },
+    ))]
+    fn render(self, fs: &[Compiled],
+        p: &ProofTemplates, t: &RustTemplates, genesis: &[u8], tactic: &[u8])
+        -> Result<SourceOutput,TranslationError>
+    {
+        let output = match self {
+            Writer::Proof(slots) => {
                 #[cfg(verus_keep_ghost)]
                 let mut log = verus_exec_expr!(Ghost(Seq::empty()));
                 match write_proofs(p,genesis,tactic,fs,#[cfg(verus_keep_ghost)] &mut log) {
@@ -167,7 +189,7 @@ impl OutputPlan {
                     Err(e) => return Err(TranslationError::Proof(e)),
                 }
             }
-            Some(Writer::Rust(slot,mode)) => {
+            Writer::Rust(slot,mode) => {
                 let mut bytes = Vec::new();
                 if let Err(e) = write_file(&mut bytes,t,fs,mode) {
                     return Err(TranslationError::Layout(slot,e));
@@ -177,11 +199,12 @@ impl OutputPlan {
                 }
                 SourceOutput::Rust(slot,bytes)
             }
-            None => return Ok(None),
         };
-        Ok(Some(output))
+        Ok(output)
     }
+}
 
+impl OutputPlan {
     // Both consumers follow this walk. The host owns storage and can reject
     // the proof pair before any Rust writer is called.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -193,7 +216,8 @@ impl OutputPlan {
         t: &RustTemplates, genesis: &[u8], tactic: &[u8], host: &mut H)
         -> Result<(),TranslationError>
     {
-        let mut at = 0;
+        let (mut at,mut files) = (0,0);
+        let mut slots = [0u64;5];
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
@@ -202,6 +226,9 @@ impl OutputPlan {
                 verus_proof_expr!(forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i)),
                 verus_proof_expr!(at >= 1 ==> valid_functions(fs)),
                 verus_proof_expr!(host.received().len() == if at == 0 { 0int } else { at + 1 }),
+                verus_proof_expr!(files == host.received().len()),
+                verus_proof_expr!(files <= 5 && forall|i:int| files <= i < 5 ==> #[trigger] slots[i] == 0),
+                verus_proof_expr!(forall|i:int| 0 <= i < files ==> #[trigger] slots[i] == host.received()[i].0),
                 verus_proof_expr!(at >= 1 ==> host.received()[0].0 == 4 && host.received()[1].0 == 5
                     && complete_proofs(p@,fs,genesis@,tactic@,host.received()[0].1@,host.received()[1].1@)),
                 verus_proof_expr!(at >= 2 ==> if self.module {
@@ -212,9 +239,14 @@ impl OutputPlan {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(4-at);
-            let Some(output) = self.render_at(at,fs,p,t,genesis,tactic)? else {
-                return Ok(());
+            let Some(writer) = self.writer_at(at) else {
+                return if delivery_end(self.module,at,files,slots) {
+                    Ok(())
+                } else {
+                    Err(TranslationError::Receipt)
+                };
             };
+            let output = writer.render(fs,p,t,genesis,tactic)?;
             #[cfg(verus_keep_ghost)]
             let before: Ghost<Seq<(usize,Vec<u8>)>> = verus_exec_expr!(Ghost(host.received()));
             #[cfg(verus_keep_ghost)]
@@ -231,7 +263,12 @@ impl OutputPlan {
                     assert(after[at as int + 1] == rendered@.files()[0]);
                 }
             }
-            if !self.accept_writer(&mut at,receipt) { return Err(TranslationError::Receipt); }
+            if !writer.accept(&mut at,receipt) { return Err(TranslationError::Receipt); }
+            slots[files] = receipt.first as u64;
+            if receipt.count == 2 {
+                slots[files + 1] = receipt.second as u64;
+            }
+            files += receipt.count;
         }
     }
 }

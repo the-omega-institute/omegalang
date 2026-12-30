@@ -72,7 +72,7 @@ impl column::Diagnostics for Messages {
     // verus-boundary ca7b1619fe3381f2b8ac8e0a22c8a442b02b97d8342d402f34e7fa9018a426d5 Format the scanner failure at its source offset.
     fn scan_error(e: column::ScanError) -> String { scan_error(e) }
 
-    // verus-boundary bec33591d992f4583d7320a2a947f5a54c55205fad7d2ea3d5f7896823f13840 Format the declaration error selected by the checked stream.
+    // verus-boundary 9bdaad448ca59b32c69335b4de2d9750a2c98c4bee8b19b13508cdc1d869fda4 Format the declaration error selected by the checked stream.
     fn stream_error(e: column::StreamError<'_>) -> String {
         use column::StreamError::*;
         match e {
@@ -80,6 +80,7 @@ impl column::Diagnostics for Messages {
             Signature(e, word) => column::Cursor::signature_error(word, e),
             Duplicate => "TYPE_ERROR: duplicate type".into(),
             Body(e) => e,
+            Receipt => "PROOF_GAP: source stage receipt does not match scanned input".into(),
         }
     }
 
