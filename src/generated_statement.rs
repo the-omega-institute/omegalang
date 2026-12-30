@@ -3,19 +3,6 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 0u64 <= x[0],
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { 1u64 as int };
-                r.1[0] == t0
-            },
-))]
-pub fn omega_source_head(x: [u64; 1]) -> (bool, [u64; 1]) {
-    let t0 = if x[0] <= 0u64 { 0u64 } else { 1u64 };
-    (true, [t0])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 4u64 && x[1] <= 1u64 && x[2] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
@@ -555,5 +542,18 @@ pub fn omega_signature_window(x: [u64; 1]) -> (bool, [u64; 4]) {
     let t5 = t3.checked_add(2u64).unwrap();
     let t6 = if x[0] <= 1u64 { t5 } else { 0u64 };
     (true, [t1, t3, t4, t6])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { 1u64 as int };
+                r.1[0] == t0
+            },
+))]
+pub fn omega_source_head(x: [u64; 1]) -> (bool, [u64; 1]) {
+    let t0 = if x[0] <= 0u64 { 0u64 } else { 1u64 };
+    (true, [t0])
 }
 

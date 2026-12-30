@@ -1,16 +1,5 @@
 module compiler::column;
 
-// Move exactly the live-wire prefix below the first word's end.
-// A missing wire at the end leaves the split cursor in place.
-fn root_shift(at:U64,end:U64,wire:U64,stop:U64) -> U64
-    witness(at=1,end=2,wire=65,stop=67)
-    requires 0<=at
-    ensures result==select(end<=at,at,select(stop<=wire,at,select(at<=18446744073709551614,at,0)+1))
-{
-    let next=select(at<=18446744073709551614,at,0)+1;
-    return select(end<=at,at,select(stop<=wire,at,next));
-}
-
 fn total(a: U64, b: U64, c: U64) -> U64
     witness(a=1,b=1,c=1)
     requires a <= 1 && b <= 1 && c <= 1
@@ -256,4 +245,14 @@ fn chain(i:U64,debit:U64,w:Reg[3],prior:Reg[3]) -> Reg[14]
     let order=[i+1,0,w[1],w[0],x,w[2],w[1],y,w[2],w[0],z,w[0],w[1],w[2]];
     let paid=[i+1,1,w[0],w[1],x,0,w[1],y,0,0,0,w[0],w[1],x];
     return select(debit==1,paid,order);
+}
+// Move exactly the live-wire prefix below the first word's end.
+// A missing wire at the end leaves the split cursor in place.
+fn root_shift(at:U64,end:U64,wire:U64,stop:U64) -> U64
+    witness(at=1,end=2,wire=65,stop=67)
+    requires 0<=at
+    ensures result==select(end<=at,at,select(stop<=wire,at,select(at<=18446744073709551614,at,0)+1))
+{
+    let next=select(at<=18446744073709551614,at,0)+1;
+    return select(end<=at,at,select(stop<=wire,at,next));
 }
