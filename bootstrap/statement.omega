@@ -2,24 +2,22 @@ module compiler::statement;
 
 // Read a function in order. Replies are unread (0), empty (1), or
 // populated (2). Requests 8 and 9 ask for the width and predicate tables.
-// Stop, queries and delivery keep the phase. Only explicit preconditions
+// Only explicit preconditions
 // request clause 40 from the current input stream.
-fn entrance(done:U64,widths:U64,nodes:U64,failed:U64) -> Reg[3]
-    witness(done=2,widths=1,nodes=0,failed=0)
-    requires done<=6 && widths<=2 && nodes<=2 && failed<=1
-    ensures result[0]==select(failed==1,0,select(done==2,
+fn entrance(done:U64,widths:U64,nodes:U64) -> Reg[2]
+    witness(done=2,widths=1,nodes=0)
+    requires done<=6 && widths<=2 && nodes<=2
+    ensures result[0]==select(done==2,
         select(widths==0,8,select(widths==2,3,select(nodes==0,9,select(nodes==1,5,4)))),
-        select(done==3,select(nodes==0,9,select(nodes==1,5,4)),done+1)))
-        && result[1]==select(1<=result[0],select(result[0]<=6,result[0],done),done)
-        && result[2]==select(result[0]==2,40,0)
+        select(done==3,select(nodes==0,9,select(nodes==1,5,4)),done+1))
+        && result[1]==select(result[0]==2,40,0)
 {
     let check=select(nodes==0,9,select(nodes==1,5,4));
     let narrow=select(widths==0,8,select(widths==2,3,check));
-    let next=select(done==2,narrow,select(done==3,check,done+1));
-    let step=select(failed==1,0,next);
-    let phase=select(1<=step,select(step<=6,step,done),done);
-    return [step,phase,select(step==2,40,0)];
+    let step=select(done==2,narrow,select(done==3,check,done+1));
+    return [step,select(step==2,40,0)];
 }
+
 
 // Bind success (5), request the next marker (6), or process a clause or
 // the end marker. Marker modes are finish (0), fallback equality (1),
@@ -226,4 +224,18 @@ fn signature_window(prior:U64) -> Reg[4]
     let pair=select(prior==3,1,0);
     let at=select(prior==0,1,pair);
     return [pair,at,at+1,select(prior<=1,at+2,0)];
+}
+
+// Keep the original error or commit only a completed read with the right cursor.
+fn function_reply(done:U64,action:U64,before:U64,after:U64,failed:U64) -> Reg[2]
+    witness(done=2,action=5,before=35,after=42,failed=0)
+    requires done<=6 && action<=6 && failed<=1
+    ensures result==[select(failed==1,0,select(action==3,select(before==after,1,2),
+        select(action==4,select(before==after,1,2),select(after<=before,2,1)))),
+        select(result[0]==1,action,done)]
+{
+    let same=select(before==after,1,2);
+    let advance=select(after<=before,2,1);
+    let event=select(failed==1,0,select(action==3,same,select(action==4,same,advance)));
+    return [event,select(event==1,action,done)];
 }

@@ -1085,7 +1085,12 @@ For the input precondition, [the function reader](bootstrap/statement.omega)
 sends the current stream and clause number to the same branch rule.
 For example, after defining `keep`, a body can use `return keep(x);`.
 The same call in `requires keep(x) <= 9` is out of scope.
-A failed read stops before the next clause.
+The function reader first requests a read. Its generated receipt commits
+the phase after a successful read, using the actual token positions.
+Signature, predicate, saved contract and body reads must advance the
+cursor. Adding width limits or checking the predicate's SSA keeps the
+cursor in place. A failed read returns its original error and leaves
+the phase at the last accepted read.
 Verus checks that each statement and contract operand passes the selected
 scope and mode through to lookup. This check assumes the original table
 of earlier functions was built correctly.

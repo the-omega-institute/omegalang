@@ -15912,27 +15912,28 @@ fn function_reader_skips_only_empty_tables_and_stops_on_fault() {
         let mut width_reply = 0;
         let mut node_reply = 0;
         for &expected in requests {
-            for w in 0..=2 {
-                for n in 0..=2 {
-                    assert_eq!(column::function_step(done, w, n, true), (0, done, None));
-                }
-            }
-            let (next, phase, clause) = column::function_step(done, width_reply, node_reply, false);
+            let (next, clause) = column::function_step(done, width_reply, node_reply);
             assert_eq!(next, expected);
             assert_eq!(clause, (expected == 2).then_some(column::ReadPlan {
                 calls: false, mode: 0, detached: false, views: false,
             }));
             match expected {
-                8 => { assert_eq!(phase, done); width_reply = widths; }
-                9 => { assert_eq!(phase, done); node_reply = nodes; }
-                7 => assert_eq!(phase, 6),
+                8 => width_reply = widths,
+                9 => node_reply = nodes,
+                7 => assert_eq!(done, 6),
                 _ => {
-                    assert_eq!(phase, expected);
+                    let before = 41;
+                    let after = if next == 3 || next == 4 { before } else { before + 17 };
+                    assert_eq!(column::function_receipt(done,next,before,after,false), (1,expected));
+                    assert_eq!(column::function_receipt(done,next,before,after,true), (0,done));
+                    assert_eq!(column::function_receipt(done,next,before,before-1,false), (2,done));
+                    let wrong = if after == before { before + 1 } else { before };
+                    assert_eq!(column::function_receipt(done,next,before,wrong,false), (2,done));
+                    done = next;
                     width_reply = 0;
                     node_reply = 0;
                 }
             }
-            done = phase;
         }
     }
 }
