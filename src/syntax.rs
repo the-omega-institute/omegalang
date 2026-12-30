@@ -10507,36 +10507,34 @@ impl NodeIndex {
     // Probing an equivalent selection borrows its existing value. Ordinary
     // materialization (even a direct hit) keeps the requested lane check.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires ssa_indexed(old(self),old(nodes)@), body <= old(nodes).len(),
-            base + old(nodes).len() <= 4096, old(cache).aligned(old(nodes)@.take(body as int)),
+        requires ssa_indexed(self,nodes@), body <= nodes.len(),
+            base + nodes.len() <= 4096, old(cache).aligned(nodes@.take(body as int)),
             match width { Some(bits) => bits <= 4096, None => true },
-        ensures ssa_indexed(final(self),final(nodes)@), base + final(nodes).len() <= 4096,
-            *old(cache) is Off ==> *final(cache) is Off,
-            final(cache).aligned(final(nodes)@.take(body as int)),
-            final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
-            retry && views.available(old(self),node) ==> r.is_some() && r.unwrap().1.is_none()
-                && views.first(old(self),node,r.unwrap().0) && final(nodes)@ == old(nodes)@,
-            (forall|i:int| 0 <= i < old(nodes).len() && !retry
-                && (old(nodes)@[i] == node || old(nodes)@[i] == node.exchanged())
-                ==> r == Some((Atom::Temp(i as usize),width_key(Atom::Temp(i as usize),width)))),
-            match r {
-                None => final(nodes)@ == old(nodes)@ && base + old(nodes).len() == 4096 &&
-                    forall|i:int| 0 <= i < old(nodes).len() ==>
-                        old(nodes)@[i] != node && old(nodes)@[i] != node.exchanged(),
-                Some((a,key)) => if final(nodes)@ != old(nodes)@ {
-                    final(nodes)@ == old(nodes)@.push(node) && a == Atom::Temp(old(nodes).len())
-                        && key == width_key(a,width)
+        ensures *old(cache) is Off ==> *final(cache) is Off,
+            final(cache).aligned(nodes@.take(body as int)),
+            r.1.is_some() ==> r.1.unwrap().ready(self,node) && base + nodes.len() < 4096,
+            retry && views.available(self,node) ==> r.0.is_some() && r.0.unwrap().1.is_none()
+                && views.first(self,node,r.0.unwrap().0) && r.1.is_none(),
+            (forall|i:int| 0 <= i < nodes.len() && !retry
+                && (nodes@[i] == node || nodes@[i] == node.exchanged())
+                ==> r == (Some((Atom::Temp(i as usize),width_key(Atom::Temp(i as usize),width))),None)),
+            match r.0 {
+                None => r.1.is_none() && base + nodes.len() == 4096 &&
+                    forall|i:int| 0 <= i < nodes.len() ==>
+                        nodes@[i] != node && nodes@[i] != node.exchanged(),
+                Some((a,key)) => if r.1.is_some() {
+                    a == Atom::Temp(nodes.len()) && key == width_key(a,width)
                 } else {
-                    (key == None && old(nodes).len() == body &&
-                        alternate(Intern::Source(a),node,old(nodes)@)) ||
+                    (key == None && nodes.len() == body &&
+                        alternate(Intern::Source(a),node,nodes@)) ||
                     match a {
-                        Atom::Temp(i) => i < old(nodes).len() && (
-                            (key == width_key(a,width) && (old(nodes)@[i as int] == node
-                                || old(nodes)@[i as int] == node.exchanged()
-                                || alternate(Intern::Reuse(i),node,old(nodes)@))) ||
+                        Atom::Temp(i) => i < nodes.len() && (
+                            (key == width_key(a,width) && (nodes@[i as int] == node
+                                || nodes@[i as int] == node.exchanged()
+                                || alternate(Intern::Reuse(i),node,nodes@))) ||
                             (retry && node is Select && key == None &&
                                 forall|read: spec_fn(Atom) -> u64| views.sound(read)
-                                    && #[trigger] reads_body(old(nodes)@,old(nodes).len() as int,read)
+                                    && #[trigger] reads_body(nodes@,nodes.len() as int,read)
                                     ==> read(a) == word_value(node,read))
                         ),
                         _ => false,
@@ -10544,9 +10542,9 @@ impl NodeIndex {
                 },
             },
     ))]
-    pub(crate) fn bind_ssa(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize,
+    fn prepare_ssa(&self, nodes: &[Node], node: Node, base: usize,
         body: usize, cache: &mut WordCache, views: &Projections, retry: bool, width: Option<u16>)
-        -> Option<(Atom,Option<(Atom,Atom)>)>
+        -> (Option<(Atom,Option<Edge>)>, Option<NodeInsertion>)
     {
         let choice = matches!(node, Node::Select { .. });
         let route = generated_ssa::omega_bind_route([retry as u64,choice as u64,0,0]).1[0];
@@ -10566,10 +10564,23 @@ impl NodeIndex {
                         assert(read(t) == selected_word(node,read));
                     }
                 }
-                return Intern::Source(t).binding(width);
+                return (Intern::Source(t).binding(width), None);
             }
         }
-        self.record(nodes,node,base,body,cache).binding(width)
+        let (action, insertion) = self.prepare_record(nodes,node,base,body,cache);
+        (action.binding(width), insertion)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bind_ssa(&mut self, nodes: &mut Vec<Node>, node: Node, base: usize,
+        body: usize, cache: &mut WordCache, views: &Projections, retry: bool, width: Option<u16>)
+        -> Option<(Atom,Option<Edge>)>
+    {
+        let (binding, insertion) = self.prepare_ssa(nodes,node,base,body,cache,views,retry,width);
+        if let Some(insertion) = insertion {
+            self.commit_record(nodes,node,insertion);
+        }
+        binding
     }
 }
 
@@ -10656,9 +10667,11 @@ impl NodeIndex {
             final(cache).aligned(final(nodes)@.take(body as int)),
             final(nodes)@.take(body as int) == old(nodes)@.take(body as int),
             match r {
-                Err(Full::Nodes) => *final(table) == *old(table) && final(nodes)@ == old(nodes)@
+                Err(Full::Nodes) => *final(table) == *old(table) && *final(self) == *old(self)
+                    && final(nodes)@ == old(nodes)@
                     && base + old(nodes).len() == 4096,
-                Err(Full::Bounds) => *final(table) == *old(table) && old(table).reasons.len() >= 4096,
+                Err(Full::Bounds) => *final(table) == *old(table) && *final(self) == *old(self)
+                    && final(nodes)@ == old(nodes)@ && old(table).reasons.len() >= 4096,
                 Ok(a) => {
                     &&& final(nodes)@ == old(nodes)@ ||
                         (final(nodes)@ == old(nodes)@.push(node) && a == Atom::Temp(old(nodes).len()))
@@ -10676,9 +10689,27 @@ impl NodeIndex {
         base: usize, body: usize, cache: &mut WordCache, views: &Projections, retry: bool,
         width: Option<u16>, table: &mut Checks) -> Result<Atom,Full>
     {
-        let Some((a,k)) = self.bind_ssa(nodes,node,base,body,cache,views,retry,width)
-            else { return Err(Full::Nodes) };
+        let (binding, insertion) = self.prepare_ssa(nodes,node,base,body,cache,views,retry,width);
+        let Some((a,k)) = binding else { return Err(Full::Nodes) };
+        // Admit the width bound before exposing its temporary to later lookups.
         if !apply_local(table,Local::Width(k)) { return Err(Full::Bounds); }
+        if let Some(insertion) = insertion {
+            self.commit_record(nodes,node,insertion);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let pos = old(nodes).len() as int;
+                assert forall|i:int| 0 <= i < nodes.len() implies
+                    #[trigger] self.entries()[i].1 == i
+                        && nodes@[i].has_key(self.entries()[i].0) by {
+                    if i < pos {
+                        assert(self.entries()[i] == old(self).entries()[i]);
+                        assert(nodes@[i] == old(nodes)@[i]);
+                    }
+                }
+                assert(ext_equal(nodes@.take(body as int),old(nodes)@.take(body as int)));
+                assert(ssa_indexed(self,nodes@));
+            }
+        }
         Ok(a)
     }
 }
