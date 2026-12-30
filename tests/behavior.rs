@@ -2764,12 +2764,12 @@ fn proof_units_bind_each_witness_even_when_the_shape_and_bounds_match() {
     let plan = column::proof_plan();
     for n in [0, 1, 2, 129] {
         let mut rows = plan.visits(n);
-        assert_eq!(rows.next(), Some((10, 0)));
+        assert_eq!(accept_visit(&mut rows), Some((10, 0)));
         for i in 0..n {
-            assert_eq!(rows.next(), Some((4, i)));
+            assert_eq!(accept_visit(&mut rows), Some((4, i)));
         }
-        assert_eq!(rows.next(), Some((11, 0)));
-        assert_eq!(rows.next(), None);
+        assert_eq!(accept_visit(&mut rows), Some((11, 0)));
+        assert_eq!(accept_visit(&mut rows), None);
     }
     let mut fs = front::parse("fn first(x:U64)->U64 witness(x=3) requires x<=9 ensures result==x+1 {return x+1;}
         fn second(x:U64)->U64 witness(x=7) requires x<=9 ensures result==x+2 {return x+2;}").unwrap();
@@ -4943,7 +4943,7 @@ fn rust_visits_each_definition_and_its_matching_driver_ordinal() {
             let mut visit = plan.visits(functions.len());
             let mut events = Vec::new();
             for _ in 0..=8 + 2 * functions.len() {
-                let Some((a, i)) = visit.next() else { break };
+                let Some((a, i)) = accept_visit(&mut visit) else { break };
                 match column::file_fields(a, mode, i, functions).1 {
                     Define(lib, f) => events.push((if lib { 2 } else { 1 }, 0, *f)),
                     Dispatch(id, f) => events.push((3, id, *f)),
@@ -4959,7 +4959,7 @@ fn rust_visits_each_definition_and_its_matching_driver_ordinal() {
                 expected.extend(functions.iter().enumerate().map(|(i, &name)| (3, i, name)));
             }
             assert_eq!(events, expected);
-            assert_eq!(visit.next(), None);
+            assert_eq!(accept_visit(&mut visit), None);
         }
     }
     assert_eq!(native::source(&[]), format!("#![forbid(unsafe_code)]\n{}", native::driver(&[])));
@@ -5001,14 +5001,76 @@ fn rust_visits_all_checks_between_body_and_return() {
             if flags(4) { expected.push(17); }
             expected.push(18);
             for action in expected {
-                assert_eq!(rows.next(), Some((action, 0)));
+                assert_eq!(accept_visit(&mut rows), Some((action, 0)));
             }
             for i in 0..checks {
-                assert_eq!(rows.next(), Some((19, i)));
+                assert_eq!(accept_visit(&mut rows), Some((19, i)));
             }
-            assert_eq!(rows.next(), Some((20, 0)));
-            assert_eq!(rows.next(), None);
-            assert_eq!(rows.next(), None);
+            assert_eq!(accept_visit(&mut rows), Some((20, 0)));
+            assert_eq!(accept_visit(&mut rows), None);
+            assert_eq!(accept_visit(&mut rows), None);
+        }
+    }
+}
+
+fn accept_visit(rows: &mut column::Visits<'_>) -> Option<(u64,usize)> {
+    let request = rows.request();
+    let event = request.event;
+    assert!(rows.accept(request,event,true));
+    event
+}
+
+#[test]
+fn output_visits_refuse_failed_stale_and_mismatched_replies() {
+    let plan = column::proof_plan();
+    let mut rows = plan.visits(2);
+    let begin = rows.request();
+    assert_eq!(begin.event,Some((10,0)));
+    assert!(!rows.accept(begin,Some((10,0)),false));
+    assert!(!rows.accept(begin,Some((11,0)),true));
+    assert!(!rows.accept(begin,None,true));
+    let other = column::file_plan(column::RustFile::Module,false);
+    assert!(!other.visits(2).accept(begin,Some((10,0)),true));
+    assert!(!plan.visits(1).accept(begin,Some((10,0)),true));
+    assert_eq!(accept_visit(&mut rows),Some((10,0)));
+    let first = rows.request();
+    assert!(!rows.accept(first,Some((4,1)),true));
+    assert_eq!(accept_visit(&mut rows),Some((4,0)));
+    assert!(!rows.accept(begin,Some((10,0)),true));
+    assert!(!rows.accept(first,Some((4,0)),true));
+    assert_eq!(accept_visit(&mut rows),Some((4,1)));
+    assert_eq!(accept_visit(&mut rows),Some((11,0)));
+    assert_eq!(accept_visit(&mut rows),None);
+}
+
+#[test]
+fn declaration_completion_preserves_the_original_token_and_export_boundaries() {
+    for before in [0,1,4095,4096] {
+        for after in [0,1,4095,4096] {
+            for exports in [0,1,4095,4096] {
+                for left in [0,1] {
+                    assert_eq!(column::source_receipt(before,after,left,exports),
+                        before == after && left == 0 && exports > 0);
+                    for kind in 0..=2 {
+                        let expected = match kind {
+                            0 if before == after && left == 0 && exports > 0 => 1,
+                            1 | 2 if after > before => kind + 1,
+                            _ => 0,
+                        };
+                        assert_eq!(column::heading_receipt(kind,before,after,exports,left),expected);
+                    }
+                }
+                for stored in [0,exports,exports+1,exports+2] {
+                    for next in [0,1,4095] {
+                        let expected = match (after > before && stored == exports+1,next) {
+                            (true,0) => (2,after,0),
+                            (true,n) => (1,before,n),
+                            (false,_) => (0,before,0),
+                        };
+                        assert_eq!(column::group_receipt(before,after,exports,stored,next),expected);
+                    }
+                }
+            }
         }
     }
 }

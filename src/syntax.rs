@@ -1532,6 +1532,44 @@ fn group_commit(named: bool, used: bool, size: usize, copies: usize,
     (action,total as usize,nodes as usize,finish == 1)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 2,
+    ensures r == if kind == 0 {
+        if before == after && left == 0 && exports > 0 { 1int } else { 0 }
+    } else if before < after { kind + 1 } else { 0 },
+))]
+pub(crate) fn heading_receipt(kind: u64, before: usize, after: usize, exports: usize, left: usize) -> u64 {
+    generated_body::omega_heading_reply([
+        kind,before as u64,after as u64,exports as u64,left as u64,
+    ]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires exports <= 4096,
+    ensures r.0 == if before < after && stored == exports + 1 {
+            if next == 0 { 2int } else { 1 }
+        } else { 0 },
+        r.1 == if r.0 == 2 { after } else { before },
+        r.2 == if r.0 == 1 { next } else { 0usize },
+))]
+pub(crate) fn group_receipt(before: usize, after: usize, exports: usize, stored: usize, next: usize)
+    -> (u64, usize, usize)
+{
+    let [action,cursor,index] = generated_body::omega_group_reply([
+        before as u64,after as u64,exports as u64,stored as u64,next as u64,
+    ]).1;
+    (action,cursor as usize,index as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (tokens == pos && left == 0 && rows > 0),
+))]
+pub(crate) fn source_receipt(tokens: usize, pos: usize, left: usize, rows: usize) -> bool {
+    generated_body::omega_source_reply([
+        tokens as u64,pos as u64,left as u64,rows as u64,
+    ]).1[0] == 1
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_stream(*old(self)), ns.types.checked_types(), words.valid(),
@@ -1620,9 +1658,13 @@ impl<'a> Cursor<'a> {
                 assert(item.name@ == self.tokens[0].raw@);
             }
             let [span] = generated_terminal::omega_copy_span([self.position as u64,end.position as u64]).1;
-            let (action, charged, after, finished) =
+            let (action, charged, after, _finished) =
                 group_commit(width.is_some(),used,total,copies,span as usize,nodes,added,next);
+            let exports = host.paths.len();
             host.export::<D>(item,ns.module,key,width,action)?;
+            let (event,cursor,index) = group_receipt(
+                self.position,end.position,exports,host.paths.len(),next,
+            );
             #[cfg(verus_keep_ghost)]
             proof! {
                 let j = (old(host).widths().len()+i) as int;
@@ -1635,11 +1677,12 @@ impl<'a> Cursor<'a> {
                 assert(ext_equal(host.widths().take(old(host).widths().len() as int),old(host).widths()));
                 assert(host.widths()[old(host).widths().len()+i] == group_width(ws@,i as int));
             }
-            if finished {
-                self.take(span as usize,Slot::Span).unwrap();
+            if event == 2 {
+                self.take(cursor - self.position,Slot::Span).unwrap();
                 return Ok((charged,after));
             }
-            i = next;
+            if event != 1 { unreachable!(); }
+            i = index;
             total = charged;
             nodes = after;
         }
@@ -1715,7 +1758,6 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(self.tokens.len());
-            #[cfg(verus_keep_ghost)]
             let before = *self;
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1727,13 +1769,15 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             let prior: Ghost<Namespace<'a>> = verus_exec_expr!(Ghost(scope.snapshot()));
             let head = self.heading(&mut scope, host.paths.len())?;
+            let kind = match &head { Heading::End => 0, Heading::Updated => 1, Heading::Group(..) => 2 };
+            let route = heading_receipt(kind,before.position,self.position,host.paths.len(),self.tokens.len());
             #[cfg(verus_keep_ghost)]
             proof! { stream_suffix(before,*self); }
             #[cfg(verus_keep_ghost)]
             let rest = *self;
-            match head {
-                Heading::End => return Ok(()),
-                Heading::Updated => {
+            match (route,head) {
+                (1,Heading::End) => return Ok(()),
+                (2,Heading::Updated) => {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         let ts = before.tokens@;
@@ -1747,7 +1791,7 @@ impl<'a> Cursor<'a> {
                         }
                     }
                 }
-                Heading::Group(key,widths,range) => {
+                (3,Heading::Group(key,widths,range)) => {
                     let totals = self.expand_group(host,&scope,key,&widths,range,size,nodes,words,diag)
                         .map_err(|e| StreamError::Body(e))?;
                     #[cfg(verus_keep_ghost)]
@@ -1763,6 +1807,7 @@ impl<'a> Cursor<'a> {
                     size = totals.0;
                     nodes = totals.1;
                 }
+                _ => unreachable!(),
             }
         }
     }
@@ -1798,6 +1843,7 @@ pub(crate) fn compile_source<D: Diagnostics>(src: &str, words: &Vocabulary, diag
     if let Err(e) = at.declarations(&mut host,words,diag) {
         return Err(D::stream_error(e));
     }
+    if !source_receipt(tokens.len(),at.position,at.tokens.len(),host.paths.len()) { unreachable!(); }
     #[cfg(verus_keep_ghost)]
     { *ordered = verus_exec_expr!(Ghost(host.funcs.values@)); }
     Ok(host.finish())

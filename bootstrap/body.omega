@@ -180,3 +180,51 @@ fn expression_request(kind:U64,aligned:U64) -> Reg[2]
     let alternate=select(kind==3,1,select(kind==5,1,0));
     return [action,alternate];
 }
+
+// Close a declaration using the cursor returned by the actual reader.
+// A module or function heading must consume input; EOF must have exports.
+fn heading_reply(kind:U64,before:U64,after:U64,exports:U64,left:U64) -> U64
+    witness(kind=2,before=10,after=11,exports=2,left=3)
+    requires kind<=2
+    ensures result==select(kind==0,
+        select(before==after,select(left==0,select(exports==0,0,1),0),0),
+        select(after<=before,0,kind+1))
+{
+    let end=select(before==after,select(left==0,select(exports==0,0,1),0),0);
+    return select(kind==0,end,select(after<=before,0,kind+1));
+}
+
+// Only an exported instance advances the group. The final instance
+// commits the consumed source; other instances replay the saved source.
+fn group_reply(before:U64,after:U64,exports:U64,stored:U64,next:U64) -> Reg[3]
+    witness(before=10,after=21,exports=2,stored=3,next=1)
+    requires exports<=4096
+    ensures result[0]==select(after<=before,0,select(exports+1==stored,select(next==0,2,1),0))
+        && result[1]==select(result[0]==2,after,before)
+        && result[2]==select(result[0]==1,next,0)
+{
+    let action=select(after<=before,0,select(exports+1==stored,select(next==0,2,1),0));
+    return [action,select(action==2,after,before),select(action==1,next,0)];
+}
+
+// Deliver only the complete ordered source, after its actual parser
+// has exhausted the scanned token table and published at least one row.
+fn source_reply(tokens:U64,pos:U64,left:U64,rows:U64) -> U64
+    witness(tokens=120,pos=120,left=0,rows=2)
+    requires 0<=tokens
+    ensures result==select(tokens==pos,select(left==0,select(rows==0,0,1),0),0)
+{
+    return select(tokens==pos,select(left==0,select(rows==0,0,1),0),0);
+}
+
+// A renderer may commit only the exact requested action and item.
+// Action zero is the terminal receipt; failure retains the prior visit.
+fn visit_reply(expected:Reg[5],actual:Reg[5],ok:U64) -> U64
+    witness(expected=[2,3,1,4,3],actual=[2,3,1,4,3],ok=1)
+    requires ok<=1
+    ensures result==select(ok==1,select(expected[0]==actual[0],select(expected[1]==actual[1],
+        select(expected[2]==actual[2],select(expected[3]==actual[3],select(expected[4]==actual[4],1,0),0),0),0),0),0)
+{
+    return select(ok==1,select(expected[0]==actual[0],select(expected[1]==actual[1],
+        select(expected[2]==actual[2],select(expected[3]==actual[3],select(expected[4]==actual[4],1,0),0),0),0),0),0);
+}

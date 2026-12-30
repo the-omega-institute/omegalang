@@ -1644,7 +1644,8 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
         verus_builtin::decreases((plan.actions.len() - rows.pos, rows.count - rows.item,));
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Visits> = verus_exec_expr!(Ghost(rows));
-        let event = rows.next();
+        let request = rows.request();
+        let event = request.event;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(prior@.width(0) == 1);
@@ -1660,10 +1661,10 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
             };
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(rows.pos == 1 && rows.item == 0);
                 reveal(definitions);
                 assert(definitions(t@,fs,0,b.used as int,genesis@,tactic@,b.target@,b.script@));
             }
+            if !rows.accept(request,Some((10,0)),true) { unreachable!(); }
             open = Some(b);
             continue;
         }
@@ -1689,6 +1690,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
                             assert(replies@[k].result.is_ok());
                         }
                     }
+                    if !rows.accept(request,Some((11,0)),true) { unreachable!(); }
                     Ok(pair)
                 }
                 Err(e) => Err(UnitError::Pair(e)),
@@ -1712,6 +1714,7 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
             }
         }
         reply?;
+        if !rows.accept(request,Some((4,i)),true) { unreachable!(); }
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(definitions(t@,fs,i as int,old_block@.used as int,genesis@,tactic@,
@@ -4807,6 +4810,7 @@ pub enum RustFile {
 
 /// A position in the file or function plan. Only definition, dispatch
 /// and check rows can contain more than one item.
+#[derive(Clone, Copy)]
 pub struct Visits<'a> {
     plan: &'a [u64],
     file: bool,
@@ -4815,8 +4819,73 @@ pub struct Visits<'a> {
     item: usize,
 }
 
+/// A read-only request is committed after its matching renderer succeeds.
+#[derive(Clone, Copy)]
+pub struct VisitRequest<'a> {
+    pub(crate) event: Option<(u64,usize)>,
+    origin: Visits<'a>,
+    next: Visits<'a>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match event {
+        Some((a,i)) => r[2] == 1 && r[3] == a && r[4] == i,
+        None => r[2] == 0 && r[3] == 0 && r[4] == 0,
+    }, r[0] == pos, r[1] == item,
+))]
+fn visit_key(pos: usize, item: usize, event: Option<(u64,usize)>) -> [u64;5] {
+    match event {
+        Some((action,index)) => [pos as u64,item as u64,1,action,index as u64],
+        None => [pos as u64,item as u64,0,0,0],
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (a@ == b@),
+))]
+fn same_visit_plan(a: &[u64], b: &[u64]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut pos = 0;
+    while pos < a.len() {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            pos <= a.len(), a.len() == b.len(),
+            verus_proof_expr!(forall|i:int| 0 <= i < pos ==> #[trigger] a[i] == b[i]),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(a.len()-pos);
+        if a[pos] != b[pos] { return false; }
+        pos += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(a@,b@)); }
+    true
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
+    impl<'a> VisitRequest<'a> {
+        pub closed spec fn valid(&self) -> bool {
+            self.origin.valid() && self.next.valid()
+                && self.origin.progress(&self.next,self.event)
+        }
+
+        pub closed spec fn issued(&self, rows: Visits<'a>) -> bool {
+            self.origin == rows && self.valid()
+        }
+
+        pub closed spec fn matches(&self, rows: Visits<'a>, actual: Option<(u64,usize)>, ok: bool) -> bool {
+            ok && actual == self.event
+                && rows.plan@ == self.origin.plan@ && rows.file == self.origin.file
+                && rows.count == self.origin.count
+                && rows.pos == self.origin.pos && rows.item == self.origin.item
+        }
+
+        pub closed spec fn committed(&self, before: Visits<'a>, after: Visits<'a>) -> bool {
+            after == self.next && before.progress(&after,self.event)
+        }
+    }
+
     impl<'a> Visits<'a> {
         pub closed spec fn width(&self, p: int) -> int {
             let a = self.plan[p];
@@ -4839,7 +4908,7 @@ verus! {
         }
 
         pub closed spec fn progress(&self, next: &Self, r: Option<(u64,usize)>) -> bool {
-            &&& next.plan == self.plan && next.file == self.file && next.count == self.count
+            &&& next.plan@ == self.plan@ && next.file == self.file && next.count == self.count
             &&& match r {
                 None => next.pos == self.plan.len() &&
                     forall|k: int| self.pos <= k < self.plan.len() ==> #[trigger] self.width(k) == 0,
@@ -4888,7 +4957,7 @@ impl<'a> Visits<'a> {
         requires old(self).valid(),
         ensures final(self).valid(), old(self).progress(final(self), r),
     ))]
-    pub fn next(&mut self) -> Option<(u64, usize)> {
+    fn planned_next(&mut self) -> Option<(u64, usize)> {
         loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
@@ -4916,6 +4985,53 @@ impl<'a> Visits<'a> {
             #[cfg(verus_keep_ghost)]
             proof! { assert(old(self).width(p as int) == 0); }
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r.issued(*self),
+    ))]
+    pub(crate) fn request(&self) -> VisitRequest<'a> {
+        let mut next = *self;
+        let event = next.planned_next();
+        VisitRequest { event, origin:*self, next }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(), request.valid(),
+        ensures r == request.matches(*old(self),actual,ok),
+            final(self).valid(),
+            r ==> request.committed(*old(self),*final(self)),
+            !r ==> *final(self) == *old(self),
+    ))]
+    pub(crate) fn accept(&mut self, request: VisitRequest<'a>, actual: Option<(u64,usize)>, ok: bool) -> bool {
+        // Only requests from the same logical plan carry a compatible cursor.
+        if self.file != request.origin.file || self.count != request.origin.count
+            || !same_visit_plan(self.plan,request.origin.plan) { return false; }
+        let expected = visit_key(request.origin.pos,request.origin.item,request.event);
+        let received = visit_key(self.pos,self.item,actual);
+        if generated_body::omega_visit_reply([
+            expected[0],expected[1],expected[2],expected[3],expected[4],
+            received[0],received[1],received[2],received[3],received[4],ok as u64,
+        ]).1[0] != 1 { return false; }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal(VisitRequest::valid);
+            reveal(VisitRequest::matches);
+            reveal(VisitRequest::committed);
+            reveal(Visits::progress);
+            reveal(Visits::hit);
+            reveal(Visits::width);
+            assert(request.origin.pos == self.pos && request.origin.item == self.item);
+            assert(request.origin.plan@ == self.plan@ && request.origin.file == self.file
+                && request.origin.count == self.count);
+            assert forall|p:int| #[trigger] self.width(p) == request.origin.width(p) by {
+                assert(self.plan@ == request.origin.plan@);
+            }
+            assert(self.progress(&request.next,request.event));
+        }
+        *self = request.next;
+        true
     }
 }
 
@@ -11221,10 +11337,11 @@ verus! {
 impl Compiled {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), self.accepts(action, i),
-        ensures r.is_ok() ==> self.action_text(t@, action, i, prefix@, old(out)@, final(out)@),
+        ensures r.is_ok() ==> r.unwrap() == (action,i)
+            && self.action_text(t@, action, i, prefix@, old(out)@, final(out)@),
     ))]
     fn write_action(&self, out: &mut Vec<u8>, t: &RustTemplates, action: u64,
-                    i: usize, prefix: &[u8]) -> LayoutResult {
+                    i: usize, prefix: &[u8]) -> Result<(u64,usize),(usize,usize,bool)> {
         let (row, fields) = self.function_fields(action, i);
         match fields {
             FunctionFields::Fixed => write_text_frame(out, t, row, &[], &[]),
@@ -11245,7 +11362,8 @@ impl Compiled {
             FunctionFields::Statements(spec, start, nodes) => {
                 write_statements(out, nodes, start, spec, t)
             }
-        }
+        }?;
+        Ok((action,i))
     }
 }
 
@@ -11295,17 +11413,20 @@ impl Compiled {
             verus_builtin::decreases((plan.actions.len() - rows.pos, rows.count - rows.item));
             #[cfg(verus_keep_ghost)]
             let prior: Ghost<(Visits,Seq<u8>)> = verus_exec_expr!(Ghost((rows,out@)));
-            let Some((action, i)) = rows.next() else {
+            let request = rows.request();
+            let Some((action, i)) = request.event else {
+                if !rows.accept(request,None,true) { unreachable!(); }
                 #[cfg(verus_keep_ghost)]
                 proof! { finish_walk(prior@.0, rows, effect@, old(out)@, out@); }
                 return Ok(());
             };
             #[cfg(verus_keep_ghost)]
             proof! {
-                let p = if rows.item == 0 { rows.pos - 1 } else { rows.pos as int };
+                let p = if request.next.item == 0 { request.next.pos - 1 } else { request.next.pos as int };
                 assert(plan.actions@[p] == action && action != 0);
             }
-            self.write_action(out, t, action, i, &prefix)?;
+            let rendered = self.write_action(out, t, action, i, &prefix)?;
+            if !rows.accept(request,Some(rendered),true) { unreachable!(); }
             #[cfg(verus_keep_ghost)]
             proof! { extend_walk(prior@.0, rows, action, i, effect@, old(out)@, prior@.1, out@); }
         }
@@ -11327,15 +11448,17 @@ verus! {
         i as int, 0, old(out)@, final(out)@),
         r.is_ok() && action != 4 && action != 8 ==> row_text(t@,
             if action <= 3 { action - 1 } else { action - 2 }, Seq::empty(), old(out)@, final(out)@),
+        r.is_ok() ==> r.unwrap() == (action,i),
 ))]
 fn file_action(out: &mut Vec<u8>, t: &RustTemplates, fs: &[Compiled],
-               mode: RustFile, action: u64, i: usize) -> LayoutResult {
+               mode: RustFile, action: u64, i: usize) -> Result<(u64,usize),(usize,usize,bool)> {
     let (row, fields) = file_fields(action, mode, i, fs);
     match fields {
         FileFields::Fixed => write_text_frame(out, t, row, &[], &[]),
         FileFields::Define(module, f) => f.definition(out, t, module),
         FileFields::Dispatch(number, f) => write_numbers(out, t, row, f.name.as_str(), number as u64, 0),
-    }
+    }?;
+    Ok((action,i))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11420,17 +11543,20 @@ pub fn write_file(out: &mut Vec<u8>, t: &RustTemplates, fs: &[Compiled], mode: R
         verus_builtin::decreases((plan.actions.len() - rows.pos, rows.count - rows.item));
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<(Visits,Seq<u8>)> = verus_exec_expr!(Ghost((rows,out@)));
-        let Some((action, item)) = rows.next() else {
+        let request = rows.request();
+        let Some((action, item)) = request.event else {
+            if !rows.accept(request,None,true) { unreachable!(); }
             #[cfg(verus_keep_ghost)]
             proof! { finish_walk(prior@.0, rows, effect@, old(out)@, out@); }
             return Ok(());
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            let p = if rows.item == 0 { rows.pos - 1 } else { rows.pos as int };
+            let p = if request.next.item == 0 { request.next.pos - 1 } else { request.next.pos as int };
             assert(plan.actions@[p] == action && action != 0);
         }
-        file_action(out, t, fs, mode, action, item)?;
+        let rendered = file_action(out, t, fs, mode, action, item)?;
+        if !rows.accept(request,Some(rendered),true) { unreachable!(); }
         #[cfg(verus_keep_ghost)]
         proof! { extend_walk(prior@.0, rows, action, item, effect@, old(out)@, prior@.1, out@); }
     }
