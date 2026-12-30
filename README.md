@@ -2941,10 +2941,11 @@ L0 reconstructs the initial clauses and checks the complete proof independently.
 
 For each generation, rustc builds the translator with the standard library, seven [shared Rust sources](verify.sh#L103) and the preceding modules. Its only proof inputs beyond the Omega source are the tactic and the 962-byte genesis prefix of the seed target, checked against the pinned L0 digest. Each source supplies witnesses. The translator parses it once and uses the same typed SSA for `module.rs`, `impl.rs`, `driver.rs`, `target.mm0` and `proof.mm1`. The full compiler separately builds the same input and checks the proofs. A difference in any of the five files stops the build. Both paths still rely on shared Rust parsing and emission logic.
 
-Both paths use the [source stage rule](bootstrap/statement.omega). It
-checks the scanner count against the declaration cursor, remaining tokens
-and exported rows before passing the complete table to consumers. A failed
-scan or declaration preserves its original diagnostic.
+Both paths execute the requests from the [source stage rule](bootstrap/statement.omega).
+The driver visits the scanner or declaration reader only when requested. It
+supplies the actual scanner count, declaration cursor, remaining tokens and
+exported rows. Delivery requires the generated terminal request and the
+completed table. A failed scan or declaration preserves its original diagnostic.
 At the binary source boundary both consumers read at most 65,536 bytes and
 use the same generated capacity decision before decoding UTF-8. Invalid
 UTF-8 reports the first invalid byte; an oversized source reports capacity.
@@ -2956,6 +2957,12 @@ tokens. Name resolution, field reads, text indices, call lookup and
 function-table requests follow their generated request until its terminal
 reply. The [emit rule](bootstrap/emit.omega) also orders the punctuation
 and numeric fragments for list entries and individual Rust operands.
+
+`signature_row` requests the field and its resolved type before selecting
+the formal's table insertion and continuation or the output's witness marker.
+The generated reply preserves duplicate and missing-delimiter errors. Verus
+checks the actual field and type spans, the complete appended name/type row,
+and the witness cursor before the signature can be assembled.
 
 Only the isolated translator's `module.rs` files feed the next pair of builds, first from A to B and then from B to C. Each build has a separate source and target directory. All three compilers must emit identical Rust and proof files. B and C each translate all modules with `--finite` and 5,000 differential cases per function. The check compares their native programs, reports, circuits, witnesses and LRAT proofs byte for byte. Both pass their own source file to rustc and remap its embedded path to `/omega/impl.rs`. The default check also compares C's generated modules with the checked-in ones.
 
