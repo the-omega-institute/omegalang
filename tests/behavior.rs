@@ -1475,16 +1475,26 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 };
                 let mut at = 0;
                 for (i,writer) in expected_writers.into_iter().flatten().enumerate() {
-                    assert_eq!(plan.next_writer(&mut at), Some(writer));
+                    assert_eq!(plan.writer_at(at), Some(writer));
+                    let receipt = match writer { Proof(files) => files.target, Rust(slot, _) => slot };
+                    for wrong in (0..10).chain([usize::MAX]).filter(|&slot| slot != receipt) {
+                        assert!(!plan.accept_writer(&mut at,wrong));
+                        assert_eq!(at,i);
+                    }
+                    assert!(plan.accept_writer(&mut at,receipt));
                     assert_eq!(at, i+1);
+                    assert!(!plan.accept_writer(&mut at,receipt));
+                    assert_eq!(at,i+1);
                 }
                 for _ in 0..2 {
-                    assert_eq!(plan.next_writer(&mut at), None);
+                    assert_eq!(plan.writer_at(at), None);
+                    assert!(!plan.accept_writer(&mut at,0));
                     assert_eq!(at, if module { 4 } else { 2 });
                 }
                 for mut past in [4, usize::MAX] {
                     let end = past;
-                    assert_eq!(plan.next_writer(&mut past), None);
+                    assert_eq!(plan.writer_at(past), None);
+                    assert!(!plan.accept_writer(&mut past,4));
                     assert_eq!(past, end);
                 }
                 let expected_checks = if finite {
@@ -1500,9 +1510,8 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 assert_eq!(plan.next_check(&mut check_at), None);
                 assert_eq!(check_at, expected_checks.len());
                 if let Some(replay) = column::outputs(module, finite, true, count) {
-                    let mut at = 0;
-                    assert_eq!(expected_writers.map(|_| replay.next_writer(&mut at)), expected_writers);
-                    assert_eq!(replay.next_writer(&mut at), None);
+                    assert_eq!([0,1,2,3].map(|i| replay.writer_at(i)),expected_writers);
+                    assert_eq!(replay.writer_at(4),None);
                     let mut check_at = 0;
                     for stage in [Circuit, Sample(true), Replay(proof), Report(true)] {
                         assert_eq!(replay.next_check(&mut check_at), Some(stage));
@@ -2810,10 +2819,10 @@ fn isolated_translation_propagates_the_first_parse_or_witness_failure() {
 
     let defs = front::parse(&format!("{good} {bad}")).unwrap();
     let plan = column::outputs(true, false, false, defs.len()).unwrap();
-    let mut at = 0;
-    assert!(matches!(plan.render_next(&mut at,&defs,proof::templates(),native::templates(),b"",b""),
+    let at = 0;
+    assert!(matches!(plan.render_at(at,&defs,proof::templates(),native::templates(),b"",b""),
         Err(column::TranslationError::Proof(column::UnitError::Row(1,_)))));
-    assert_eq!(at, 0);
+    assert!(matches!(plan.writer_at(at),Some(column::Writer::Proof(_))));
 }
 
 #[test]
@@ -2830,13 +2839,15 @@ fn shared_rust_writer_applies_the_byte_limit_before_advancing() {
         let units: Vec<_> = (1..count).map(|_| definition(&name))
             .chain(std::iter::once(definition(&last_name))).collect();
         let mut at = 2;
-        let result = plan.render_next(&mut at,&units,proof::templates(),native::templates(),b"",b"");
+        let result = plan.render_at(at,&units,proof::templates(),native::templates(),b"",b"");
         if extra == 0 {
             let Ok(Some(column::SourceOutput::Rust(slot, bytes))) = result else {
                 panic!("the driver fits at the byte limit");
             };
             assert_eq!(column::OUTPUTS[slot], "driver.rs");
             assert_eq!(bytes.len(), column::OUTPUT_BYTES);
+            assert_eq!(at, 2);
+            assert!(plan.accept_writer(&mut at,slot));
             assert_eq!(at, 3);
         } else {
             assert!(matches!(result, Err(column::TranslationError::Capacity(3))));
@@ -2851,8 +2862,7 @@ fn ordered_ssa_keeps_rust_definitions_and_driver_numbers_in_theorem_order() {
     fs.reverse();
     let (target, _) = proof::emit("", &fs).unwrap();
     let plan = column::outputs(true, true, false, fs.len()).unwrap();
-    let mut at = 0;
-    let [_, lib, driver, program] = [(); 4].map(|_| match plan.next_writer(&mut at).unwrap() {
+    let [_, lib, driver, program] = [0,1,2,3].map(|at| match plan.writer_at(at).unwrap() {
         column::Writer::Rust(_, mode) => native::file(&fs, mode),
         column::Writer::Proof(_) => String::new(),
     });

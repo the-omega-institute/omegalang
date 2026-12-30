@@ -4573,16 +4573,24 @@ verus! {
         else if module && pos == 3 { Some(Writer::Rust(7usize,RustFile::Program)) }
         else { None }
     }
+
+    pub(super) open spec fn writer_accepts(writer: Option<Writer>, slot: usize) -> bool {
+        match writer {
+            Some(Writer::Proof(files)) => slot == files.target,
+            Some(Writer::Rust(file,_)) => slot == file,
+            None => false,
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.0 == planned_writer(module,pos),
-        r.1 == if r.0.is_some() { pos + 1 } else { pos as int },
+        r.1 == if writer_accepts(r.0,ack) { pos + 1 } else { pos as int },
 ))]
-fn writer_step(module: bool, pos: usize) -> (Option<Writer>,usize) {
+fn writer_step(module: bool, pos: usize, ack: usize) -> (Option<Writer>,usize) {
     use Writer::*;
     let [action, slot, script, certificate, next] =
-        generated_emit::omega_writer_step([module as u64,pos as u64]).1;
+        generated_emit::omega_writer_step([module as u64,pos as u64,ack as u64]).1;
     let slot = slot as usize;
     let writer = match action {
         1 => Some(Proof(ProofFiles { target:slot, script:script as usize, certificate:certificate as usize })),
@@ -4608,13 +4616,21 @@ fn next_output_step<T: Copy>(steps: &[Option<T>; 4], end: usize, at: &mut usize)
 
 impl OutputPlan {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == planned_writer(self.module,*old(at)),
-            *final(at) == if r.is_some() { *old(at) + 1 } else { *old(at) as int },
+        ensures r == planned_writer(self.module,at),
     ))]
-    pub(crate) fn next_writer(&self, at: &mut usize) -> Option<Writer> {
-        let (writer,next) = writer_step(self.module,*at);
+    pub(crate) fn writer_at(&self, at: usize) -> Option<Writer> {
+        writer_step(self.module,at,0).0
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == writer_accepts(planned_writer(self.module,*old(at)),slot),
+            *final(at) == if r { *old(at) + 1 } else { *old(at) as int },
+    ))]
+    pub(crate) fn accept_writer(&self, at: &mut usize, slot: usize) -> bool {
+        let (_,next) = writer_step(self.module,*at,slot);
+        let accepted = next != *at;
         *at = next;
-        writer
+        accepted
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4649,7 +4665,7 @@ pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Op
         checks,e,f,g,h]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
-    let (Some(Writer::Proof(proof)),_) = writer_step(module,0) else { unreachable!() };
+    let (Some(Writer::Proof(proof)),_) = writer_step(module,0,0) else { unreachable!() };
     Some(OutputPlan {
         slots: [rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
             mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],

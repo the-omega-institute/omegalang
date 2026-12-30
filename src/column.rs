@@ -62,34 +62,33 @@ verus! {
 }
 
 impl OutputPlan {
-    // Produce one complete output before the host requests another writer.
+    // Rendering leaves the request in place until the host stores its output.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires *old(at) <= 4,
-            match planned_writer(self.module,*old(at)) {
+        requires at <= 4,
+            match planned_writer(self.module,at) {
                 Some(Writer::Rust(slot,_)) => slot < 10 && valid_functions(fs),
                 _ => true,
             },
-        ensures match (planned_writer(self.module,*old(at)),r) {
-            (None,Ok(None)) => *final(at) == *old(at),
+        ensures match (planned_writer(self.module,at),r) {
+            (None,Ok(None)) => true,
             (Some(Writer::Proof(slots)),Ok(Some(SourceOutput::Proof(got,(mm0,mm1))))) =>
-                got == slots && *final(at) == *old(at)+1 && valid_functions(fs)
+                got == slots && valid_functions(fs)
                     && complete_proofs(p@,fs,genesis@,tactic@,mm0@,mm1@),
             (Some(Writer::Rust(slot,mode)),Ok(Some(SourceOutput::Rust(got,bytes)))) =>
-                got == slot && *final(at) == *old(at)+1 && bytes.len() <= OUTPUT_BYTES
+                got == slot && bytes.len() <= OUTPUT_BYTES
                     && source_rendered(fs,t@,mode,bytes@),
-            (Some(Writer::Proof(_)),Err(TranslationError::Proof(_))) => *final(at) == *old(at),
+            (Some(Writer::Proof(_)),Err(TranslationError::Proof(_))) => true,
             (Some(Writer::Rust(slot,_)),Err(TranslationError::Layout(got,_))) |
             (Some(Writer::Rust(slot,_)),Err(TranslationError::Capacity(got))) =>
-                got == slot && *final(at) == *old(at),
+                got == slot,
             _ => false,
         },
     ))]
-    pub(crate) fn render_next(&self, at: &mut usize, fs: &[Compiled],
+    pub(crate) fn render_at(&self, at: usize, fs: &[Compiled],
         p: &ProofTemplates, t: &RustTemplates, genesis: &[u8], tactic: &[u8])
         -> Result<Option<SourceOutput>,TranslationError>
     {
-        let mut cursor = *at;
-        let output = match self.next_writer(&mut cursor) {
+        let output = match self.writer_at(at) {
             Some(Writer::Proof(slots)) => {
                 #[cfg(verus_keep_ghost)]
                 let mut log = verus_exec_expr!(Ghost(Seq::empty()));
@@ -110,7 +109,6 @@ impl OutputPlan {
             }
             None => return Ok(None),
         };
-        *at = cursor;
         Ok(Some(output))
     }
 }
@@ -150,10 +148,10 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(4-at);
-        match plan.render_next(&mut at,fs,&p,&t,genesis,tactic)? {
+        let slot = match plan.render_at(at,fs,&p,&t,genesis,tactic)? {
             Some(SourceOutput::Proof(slots,(mm0,mm1))) => {
                 #[cfg(verus_keep_ghost)]
-                proof! { assert(files.len() == 0 && at == 1); }
+                proof! { assert(files.len() == 0 && at == 0); }
                 #[cfg(verus_keep_ghost)]
                 let target: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(mm0@));
                 #[cfg(verus_keep_ghost)]
@@ -165,6 +163,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
                     assert(files[0].1@ == target@ && files[1].1@ == proof@);
                     assert(complete_proofs(p@,fs,genesis@,tactic@,target@,proof@));
                 }
+                slots.target
             }
             Some(SourceOutput::Rust(slot,bytes)) => {
                 #[cfg(verus_keep_ghost)]
@@ -177,6 +176,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
                     assert(ext_equal(files@.take(before@.len() as int),before@));
                     assert(files[0] == before@[0] && files[1] == before@[1]);
                 }
+                slot
             }
             None => {
                 #[cfg(verus_keep_ghost)]
@@ -186,6 +186,7 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
                 }
                 return Ok(files);
             }
-        }
+        };
+        if !plan.accept_writer(&mut at,slot) { unreachable!(); }
     }
 }

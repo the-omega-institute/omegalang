@@ -2559,9 +2559,11 @@ The isolated translator and the full compiler follow one
 With module output enabled, the remaining actions write the library,
 driver and standalone program in that order. Without it, only the
 standalone program follows the proof. At each position, Omega returns the
-writer, its output slots and the next position. Both paths use
-[`render_next`](src/column.rs) to advance only after rendering succeeds.
-The same byte limit applies to Rust files in both paths.
+writer and its output slots. [`render_at`](src/column.rs) renders that
+request. The isolated translator stores the result in its private buffer
+and the full compiler stores it in its staging directory. Omega advances
+only after a receipt matches the current output slot. The same byte limit
+applies to Rust files in both paths.
 The complete definition table precedes both writers. A missing final
 function body therefore fails before an invalid witness in an earlier
 function. The [Omega cursor](bootstrap/ssa.omega) selects the columns of
