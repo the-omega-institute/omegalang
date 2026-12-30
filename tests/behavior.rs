@@ -10218,10 +10218,13 @@ fn lrat_schedule_only_retains_written_rows_and_stops_at_errors() {
     assert_eq!(run(&mut t,&[],1),Ok(13));
     assert_eq!(t.written,[vec![-65535,-4,5],vec![-6,5],vec![3],vec![-10],vec![]]);
     assert_eq!(t.retained,[ (vec![-65535,-4,5],9),(vec![-6,5],10),(vec![3],11),(vec![-10],12) ]);
-    let mut stopped = Target { stop: Some(10), ..Target::default() };
-    assert_eq!(run(&mut stopped,&[],1),Err(LratError::Record("write".into())));
-    assert_eq!(stopped.retained, t.retained[..1]);
-    assert!(!stopped.compared);
+    for failed in 0..t.written.len() {
+        let mut stopped = Target { stop: Some(9+failed), ..Target::default() };
+        assert_eq!(run(&mut stopped,&[],1),Err(LratError::Record("write".into())));
+        assert_eq!(stopped.written,t.written[..failed]);
+        assert_eq!(stopped.retained,t.retained[..failed]);
+        assert_eq!(stopped.compared,failed >= 3);
+    }
     let mut countdown = Target::default();
     assert_eq!(run(&mut countdown,&[3,4],1),Ok(9));
     assert_eq!(countdown.written,[Vec::<i32>::new()]);
@@ -10231,14 +10234,24 @@ fn lrat_schedule_only_retains_written_rows_and_stops_at_errors() {
 
 #[test]
 fn proof_passes_keep_dependencies_before_the_root_and_skip_them_for_induction() {
-    for mask in 0..16usize {
-        let present = |i: usize| mask & (1 << i);
-        for bits in [0, 1, 64] {
-            let passes = column::proof_passes(bits,present(0),present(1),present(2),present(3));
-            let expected = if bits == 0 {
-                [present(0) as u64,present(1) as u64,present(2) as u64,present(3) as u64,5]
-            } else { [0,0,0,0,6] };
-            assert_eq!(passes,expected);
+    let source = front::parse(include_str!("../bootstrap/emit.omega")).unwrap();
+    let witness = finite::encode(source.iter().find(|f| f.name == "finite_pass").unwrap()).unwrap();
+    for mask in 0..16 {
+        let sizes = std::array::from_fn(|phase| if mask & (1 << phase) != 0 { phase + 1 } else { 0 });
+        for phase in 0..=4 {
+            for at in [0, 1, 3, 4, 5, usize::MAX - 1, usize::MAX] {
+                for induction in [false,true] {
+                    let want = if induction { (6,0,phase,at) }
+                        else if phase == 4 { (5,0,phase,at) }
+                        else if at >= sizes[phase] { (0,0,phase+1,0) }
+                        else { (phase as u64+1,at,phase,at+1) };
+                    assert_eq!(column::finite_pass(induction,phase,at,sizes),want);
+                    let inputs = [induction as u64,phase as u64,at as u64,
+                        sizes[0] as u64,sizes[1] as u64,sizes[2] as u64,sizes[3] as u64];
+                    assert_eq!(witness.observe(&inputs).unwrap(),
+                        (true,vec![want.0,want.1 as u64,want.2 as u64,want.3 as u64]));
+                }
+            }
         }
     }
     for first in 3..=u16::MAX {
@@ -10246,6 +10259,12 @@ fn proof_passes_keep_dependencies_before_the_root_and_skip_them_for_induction() 
         assert_eq!(end, 65536);
         assert_eq!((stop - 4) / 64, (first as usize - 3) / 64);
         assert_eq!((stop - 3) % 64, 0);
+    }
+    for (at,end,wire,stop,want) in [
+        (0,3,3,67,1), (1,3,66,67,2), (2,3,67,67,2), (3,3,0,67,3),
+        (usize::MAX-1,usize::MAX,1,67,usize::MAX), (usize::MAX,usize::MAX,1,67,usize::MAX),
+    ] {
+        assert_eq!(column::root_shift(at,end,wire,stop),want);
     }
 }
 

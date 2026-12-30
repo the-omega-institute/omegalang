@@ -558,37 +558,6 @@ pub fn omega_debit(x: [u64; 2]) -> (bool, [u64; 2]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 0u64 <= x[0],
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (0u64 as int) <= (x[0] as int) { x[1] as int } else { 0u64 as int };
-                let t1 = if (x[0] as int) <= (0u64 as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (0u64 as int) <= (x[0] as int) { x[2] as int } else { 0u64 as int };
-                let t3 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { 0u64 as int };
-                let t4 = if (0u64 as int) <= (x[0] as int) { x[3] as int } else { 0u64 as int };
-                let t5 = if (x[0] as int) <= (0u64 as int) { t4 as int } else { 0u64 as int };
-                let t6 = if (0u64 as int) <= (x[0] as int) { x[4] as int } else { 0u64 as int };
-                let t7 = if (x[0] as int) <= (0u64 as int) { t6 as int } else { 0u64 as int };
-                let t8 = if (0u64 as int) <= (x[0] as int) { 5u64 as int } else { 6u64 as int };
-                let t9 = if (x[0] as int) <= (0u64 as int) { t8 as int } else { 6u64 as int };
-                r.1[0] == t1 && r.1[1] == t3 && r.1[2] == t5 && r.1[3] == t7 && r.1[4] == t9
-            },
-))]
-pub fn omega_passes(x: [u64; 5]) -> (bool, [u64; 5]) {
-    let t0 = x[1];
-    let t1 = if x[0] <= 0u64 { t0 } else { 0u64 };
-    let t2 = x[2];
-    let t3 = if x[0] <= 0u64 { t2 } else { 0u64 };
-    let t4 = x[3];
-    let t5 = if x[0] <= 0u64 { t4 } else { 0u64 };
-    let t6 = x[4];
-    let t7 = if x[0] <= 0u64 { t6 } else { 0u64 };
-    let t8 = 5u64;
-    let t9 = if x[0] <= 0u64 { t8 } else { 6u64 };
-    (true, [t1, t3, t5, t7, t9])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 65535u64 && x[1] <= 65535u64 && x[2] <= 65535u64,
     ensures r.0 == (true),
             r.0 ==> {
