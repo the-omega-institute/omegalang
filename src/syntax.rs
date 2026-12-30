@@ -1802,16 +1802,8 @@ pub(crate) fn compile_source<D: Diagnostics>(src: &str, words: &Vocabulary, diag
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (if 1 <= n <= 64 { n as int } else { 0int }),
-))]
-fn range_extent(n: u64) -> usize {
-    generated_body::omega_extent([n]).1[0] as usize
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1 <= frame <= 2 && pc <= 10,
     ensures
-        r[2] == if pc >= (if frame == 2 { 10usize } else { 6usize }) { pc as int } else { pc + 1 },
         r[0] == if pc >= (if frame == 2 { 10usize } else { 6usize }) { 0u64 }
             else if pc == 0 { 3 } else if pc <= 3 { 1 } else if pc == 4 { 4 }
             else if pc == 5 { frame } else if pc == 6 { 5 } else if pc == 8 { 6 } else { 2 },
@@ -1820,8 +1812,30 @@ fn range_extent(n: u64) -> usize {
             else if pc == 5 { if frame == 2 { 8 } else { 28 } }
             else if pc == 7 { 18 } else if pc == 9 { 19 } else { 0 },
 ))]
-pub(crate) fn range_header_step(frame: u64, pc: usize) -> [u64; 3] {
+pub(crate) fn range_header_step(frame: u64, pc: usize) -> [u64; 2] {
     generated_statement::omega_range_step([frame, pc as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= action <= 6, pc < 10,
+    ensures r[0] == if !ok { 7int } else if action == 3 && known { 8 }
+            else if action == 5 && (known || same) { 9 }
+            else if action == 4 && (value == 0 || value > 64) { 10 }
+            else { action as int },
+        r[1] == if r[0] <= 6 { pc+1 } else { pc as int },
+        r[2] == if r[0] == 4 { value } else { 0u64 },
+))]
+pub(crate) fn range_header_reply(action: u64, pc: usize, ok: bool, known: bool, same: bool, value: u64)
+    -> [u64; 3]
+{
+    generated_statement::omega_range_reply([action,pc as u64,ok as u64,known as u64,same as u64,value]).1
+}
+
+enum RangeField<'a> {
+    Mark,
+    Name(&'a str, bool, bool),
+    Extent(u64),
+    Type(Type, bool),
 }
 
 #[derive(Debug)]
@@ -1932,38 +1946,51 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases((10 - pc,));
             #[cfg(verus_keep_ghost)]
             let at = *self;
-            let [action, mark, next] = range_header_step(frame, pc);
+            let [action, mark] = range_header_step(frame, pc);
             if action == 0 { return Ok((index,n,fold)); }
-            match action {
-                1 => if self.take(1,Slot::Body(mark)).is_err() { return Err(Body(mark)); },
-                2 => self.fold_mark(mark)?,
-                3 => {
-                    index = match self.binder(binding) { Ok(v) => v, Err(e) => return Err(Signature(e)) };
-                    if !fresh_state(false,names.get(index).is_some()) { return Err(Index(index)); }
-                }
-                4 => {
-                    let raw = match self.take(1,Slot::Span) {
-                        Ok(ts) => ts[0].raw,
-                        Err(_) => return Err(Signature(SignatureError::Type(TypeError::Eof))),
-                    };
-                    let Some(value) = number_argument(raw.as_bytes(),binding) else {
-                        return Err(Signature(SignatureError::Type(TypeError::Literal)));
-                    };
-                    n = range_extent(value);
-                    if n == 0 { return Err(Extent); }
-                }
-                5 => {
-                    state = match self.binder(binding) { Ok(v) => v, Err(e) => return Err(Signature(e)) };
-                    let alias = same_name(state.as_bytes(),Some(index.as_bytes()));
-                    if !fresh_state(alias,names.get(state).is_some()) { return Err(State); }
-                }
-                6 => {
-                    let (ty,seen) = match self.resolved_type(types.unwrap(),binding,used) {
-                        Ok(pair) => pair,
-                        Err(e) => return Err(Signature(e)),
-                    };
-                    fold = Some((state,ty,seen));
-                }
+            let field = match action {
+                1 => match self.take(1,Slot::Body(mark)) {
+                    Ok(_) => Ok(RangeField::Mark),
+                    Err(_) => Err(Body(mark)),
+                },
+                2 => match self.fold_mark(mark) {
+                    Ok(()) => Ok(RangeField::Mark),
+                    Err(e) => Err(e),
+                },
+                3 | 5 => match self.binder(binding) {
+                    Ok(raw) => Ok(RangeField::Name(raw,names.get(raw).is_some(),
+                        action == 5 && same_name(raw.as_bytes(),Some(index.as_bytes())))),
+                    Err(e) => Err(Signature(e)),
+                },
+                4 => match self.take(1,Slot::Span) {
+                    Ok(ts) => match number_argument(ts[0].raw.as_bytes(),binding) {
+                        Some(value) => Ok(RangeField::Extent(value)),
+                        None => Err(Signature(SignatureError::Type(TypeError::Literal))),
+                    },
+                    Err(_) => Err(Signature(SignatureError::Type(TypeError::Eof))),
+                },
+                6 => match self.resolved_type(types.unwrap(),binding,used) {
+                    Ok((ty,seen)) => Ok(RangeField::Type(ty,seen)),
+                    Err(e) => Err(Signature(e)),
+                },
+                _ => unreachable!(),
+            };
+            let (known,same,value) = match &field {
+                Ok(RangeField::Name(_,a,b)) => (*a,*b,0),
+                Ok(RangeField::Extent(v)) => (false,false,*v),
+                _ => (false,false,0),
+            };
+            let [event, next, extent] = range_header_reply(action, pc, field.is_ok(), known, same, value);
+            match (event,field) {
+                (1 | 2,Ok(RangeField::Mark)) => (),
+                (3,Ok(RangeField::Name(raw,_,_))) => index = raw,
+                (4,Ok(RangeField::Extent(_))) => n = extent as usize,
+                (5,Ok(RangeField::Name(raw,_,_))) => state = raw,
+                (6,Ok(RangeField::Type(ty,seen))) => fold = Some((state,ty,seen)),
+                (7,Err(e)) => return Err(e),
+                (8,Ok(RangeField::Name(raw,_,_))) => return Err(Index(raw)),
+                (9,_) => return Err(State),
+                (10,_) => return Err(Extent),
                 _ => unreachable!(),
             }
             #[cfg(verus_keep_ghost)]
@@ -6007,7 +6034,7 @@ fn take_operand(stack: &mut Vec<Value>, slot: u64) -> Value {
     },
 ))]
 fn request_slot(top: usize, kind: u64, pos: u64) -> [u64;5] {
-    generated_statement::omega_request_slots([top as u64,kind,pos]).1
+    generated_ssa::omega_request_slots([top as u64,kind,pos]).1
 }
 
 // Bind the current value and read the saved suffix in the generated order.
@@ -6548,13 +6575,6 @@ impl<'a> Cursor<'a> {
             n => Err(ExprError::Mark(n, offset as usize)),
         }
     }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (!alias && !known),
-))]
-pub fn fresh_state(alias: bool, known: bool) -> bool {
-    generated_vocabulary::omega_fresh([alias as u64, known as u64]).1[0] == 1
 }
 
 #[derive(Debug, PartialEq, Eq)]

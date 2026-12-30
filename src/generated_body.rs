@@ -91,21 +91,6 @@ pub fn omega_opening(x: [u64; 7]) -> (bool, [u64; 3]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 0u64 <= x[0],
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (x[0] as int) <= (64u64 as int) { x[0] as int } else { 0u64 as int };
-                let t1 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { t0 as int };
-                r.1[0] == t1
-            },
-))]
-pub fn omega_extent(x: [u64; 1]) -> (bool, [u64; 1]) {
-    let t0 = if x[0] <= 64u64 { x[0] } else { 0u64 };
-    let t1 = if x[0] <= 0u64 { 0u64 } else { t0 };
-    (true, [t1])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1u64 <= x[0] && x[0] <= 3u64 && x[3] <= 1u64 && x[4] <= x[5] && x[5] <= 64u64,
     ensures r.0 == (true),
             r.0 ==> {

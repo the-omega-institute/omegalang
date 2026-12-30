@@ -28,13 +28,6 @@ fn opening(n:U64,first:Reg[3],out:Reg[3]) -> Reg[3]
     return [select(n==1,shape,0),33,12];
 }
 
-fn extent(n:U64) -> U64
-    witness(n=64) requires 0<=n
-    ensures result==select(n<=0,0,select(n<=64,n,0))
-{
-    return select(n<=0,0,select(n<=64,n,0));
-}
-
 // Decode two operands, then publish a direct bound, an equality, or a
 // borrow binding. Publish a wide bound only after the final binding.
 fn relation(op:U64,reg:U64,bits:U64,body:U64,pos:U64,n:U64,a:U64,b:U64) -> Reg[8]
