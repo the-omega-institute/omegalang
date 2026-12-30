@@ -814,7 +814,10 @@ needs an identifier, while `module compiler::rewrite` needs a semicolon.
 For an alias, Omega requests the type on a private cursor and resumes
 at its terminator. Only a matching semicolon commits the whole declaration.
 The next group reads the actual export table length. All its instances
-use the same starting range. Rust supplies spelling, identifier and width
+use the same starting range. [Omega](bootstrap/statement.omega) requests
+each instance's compiled body, charges its actual token span and node
+count, then requests export. The export receipt selects the next instance
+or advances the source cursor. Rust supplies spelling, identifier and width
 facts, stores bindings and runs the cursor loop. Verus checks the exact
 path span, the original interval visible to every instance, the repeated
 binder and the ordered list of distinct numeric widths against their

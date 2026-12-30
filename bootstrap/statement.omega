@@ -228,3 +228,17 @@ fn source_stage(phase:U64,reply:U64,tokens:U64,pos:U64,left:U64,rows:U64) -> U64
     let success=select(tokens<=4096,select(phase==1,scan,end),0);
     return select(phase==0,start,select(reply==2,4,select(reply==1,success,0)));
 }
+
+// Compile an instance before charging its actual span. The charged
+// instance is the only input accepted by the table writer.
+fn group_stage(phase:U64,loaded:U64,ready:U64) -> Reg[2]
+    witness(phase=1,loaded=1,ready=0)
+    requires phase<=2 && loaded<=1 && ready<=1
+    ensures result==select(phase==0,select(loaded+ready==0,[1,1],[0,0]),
+        select(phase==1,select(loaded==1,select(ready==0,[2,2],[0,1]),[0,1]),
+            select(loaded+ready==2,[3,2],[0,2])))
+{
+    return select(phase==0,select(loaded+ready==0,[1,1],[0,0]),
+        select(phase==1,select(loaded==1,select(ready==0,[2,2],[0,1]),[0,1]),
+            select(loaded+ready==2,[3,2],[0,2])));
+}

@@ -12015,6 +12015,24 @@ fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
 }
 
 #[test]
+fn instance_requests_require_the_compiled_and_charged_instance() {
+    for phase in 0..=2 {
+        for loaded in 0..=1 {
+            for ready in 0..=1 {
+                let expected = match (phase,loaded,ready) {
+                    (0,0,0) => [1,1],
+                    (1,1,0) => [2,2],
+                    (2,1,1) => [3,2],
+                    _ => [0,phase],
+                };
+                assert_eq!(column::generated_statement::omega_group_stage([phase,loaded,ready]),
+                    (true,expected));
+            }
+        }
+    }
+}
+
+#[test]
 fn exported_names_keep_the_whole_spelling_and_canonical_width() {
     use column::{ExportError,export_key};
     for name in ["copy","copy_b8","width_0",&"a".repeat(4096)] {

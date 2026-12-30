@@ -1601,6 +1601,22 @@ pub(crate) fn source_stage(phase: u64, reply: u64, tokens: usize, pos: usize, le
     ]).1[0]
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 2,
+    ensures r[0] == if phase == 0 { if !loaded && !ready {1int} else {0} }
+        else if phase == 1 { if loaded && !ready {2int} else {0} }
+        else if loaded && ready {3int} else {0},
+        r[1] == if 1 <= r[0] <= 2 { phase+1 } else { phase as int },
+))]
+fn group_stage(phase: u64, loaded: bool, ready: bool) -> [u64;2] {
+    generated_statement::omega_group_stage([phase,loaded as u64,ready as u64]).1
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    type GroupRetention<'r> = spec_fn(&'r Compiled,Option<Definition>,Tables) -> bool;
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_stream(*old(self)), ns.types.checked_types(), words.valid(),
@@ -1621,6 +1637,7 @@ impl<'a> Cursor<'a> {
             &&& forall|j:int| 0 <= j < n ==> #[trigger] final(host).widths()[start+j] == group_width(ws@,j)
         },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     pub(crate) fn expand_group<D: Diagnostics>(&mut self, host: &mut Exports<'a>,
         ns: &Namespace<'a>, key: &'a str,
         ws: &[u64], range: CallRange, size: usize, base: usize,
@@ -1655,67 +1672,141 @@ impl<'a> Cursor<'a> {
             let (width, copies, next) = instance(ws,i);
             let mut end = *self;
             let binding = match width { Some(w) => Some((key.as_bytes(),w)), None => None };
-            let scope = Scope { exports:host, range };
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(scope.range.first == ns.first && scope.range.limit == old(host).widths().len());
-                assert(*scope.exports == *host);
-            }
-            #[cfg(verus_keep_ghost)]
-            let mut source = verus_exec_expr!(Ghost(None));
-            #[cfg(verus_keep_ghost)]
-            let mut parsed = verus_exec_expr!(Ghost(None));
-            #[cfg(verus_keep_ghost)]
-            let mut tables = verus_exec_expr!(Ghost((Seq::empty(),Seq::empty())));
-            let (item, used, added) = match end.read_function(types,binding,scope,words,(diag,nodes),
-                #[cfg(verus_keep_ghost)] &mut source,
-                #[cfg(verus_keep_ghost)] &mut parsed,
-                #[cfg(verus_keep_ghost)] &mut tables) {
-                Ok(row) => row,
-                Err(e) => return Err(D::body_error(self,&end,e,key,width)),
-            };
-            #[cfg(verus_keep_ghost)]
-            let original: Ghost<Compiled> = verus_exec_expr!(Ghost(item));
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let (h,at) = choose|h: Opening<'a>, at: Cursor<'a>| {
-                    &&& #[trigger] h.header_for(*self,at,binding,types)
-                    &&& suffix_of(at,end) && end.position > at.position
-                    &&& at.position < source@.unwrap().1 && source@.unwrap().0.len() > 0
-                    &&& h.input.symbols == source@.unwrap().2
-                    &&& h.supplies(item,source@.unwrap().0)
-                };
-                reveal(Opening::header_for);
-                assert(item.name@ == self.tokens[0].raw@);
-            }
-            let [span] = generated_terminal::omega_copy_span([self.position as u64,end.position as u64]).1;
-            let (action, charged, after, _finished) =
-                group_commit(width.is_some(),used,total,copies,span as usize,nodes,added,next);
+            let mut phase = 0;
+            let mut built: Option<(Compiled,bool,usize)> = None;
+            let mut budget: Option<(u64,usize,usize)> = None;
             let exports = host.paths.len();
-            host.export::<D>(item,ns.module,key,width,action)?;
-            let (event,cursor,index) = group_receipt(
-                self.position,end.position,exports,host.paths.len(),next,
-            );
             #[cfg(verus_keep_ghost)]
-            proof! {
-                let j = (old(host).widths().len()+i) as int;
-                assert(host.assembled@[j].0 == original@);
-                assert(host.funcs.keys@[j]@ == host.funcs.values@[j].spelling());
-                assert(parsed@.unwrap().retained(host.funcs.values@[j],tables@));
-                assert(named_export(self.tokens[0].raw.spec_bytes(),width,host.funcs.keys@[j]@));
-                assert(ext_equal(host.assembled@.take(old(host).widths().len() as int),old(host).assembled@));
-                assert(ext_equal(host.funcs.values@.take(old(host).widths().len() as int),old(host).funcs.values@));
-                assert(ext_equal(host.widths().take(old(host).widths().len() as int),old(host).widths()));
-                assert(host.widths()[old(host).widths().len()+i] == group_width(ws@,i as int));
+            let prior: Ghost<Exports<'a>> = verus_exec_expr!(Ghost(*host));
+            #[cfg(verus_keep_ghost)]
+            let origin: Ghost<(usize,usize,usize)> = verus_exec_expr!(Ghost((i,total,nodes)));
+            #[cfg(verus_keep_ghost)]
+            let mut original: Ghost<Option<Compiled>> = verus_exec_expr!(Ghost(None));
+            #[cfg(verus_keep_ghost)]
+            let mut source: Ghost<Option<Premises>> = verus_exec_expr!(Ghost(None));
+            #[cfg(verus_keep_ghost)]
+            let mut parsed: Ghost<Option<Definition>> = verus_exec_expr!(Ghost(None));
+            #[cfg(verus_keep_ghost)]
+            let mut tables: Ghost<Tables> = verus_exec_expr!(Ghost((Seq::empty(),Seq::empty())));
+            #[cfg(verus_keep_ghost)]
+            let retained: Ghost<GroupRetention<'_>> = verus_exec_expr!(Ghost(|f:&Compiled,d:Option<Definition>,t:Tables|
+                d.is_some() && d.unwrap().retained(*f,t)));
+            loop {
+                #[cfg(verus_keep_ghost)]
+                verus_builtin::invariant([
+                    phase <= 2, exports <= 4096,
+                    verus_proof_expr!(&*host == &prior@ && host.ready() && exports == host.paths.len()),
+                    verus_proof_expr!((i,total,nodes) == origin@),
+                    verus_proof_expr!(exports == old(host).widths().len()+i),
+                    verus_proof_expr!(host.assembled@.take(old(host).widths().len() as int) == old(host).assembled@
+                        && host.funcs.values@.take(old(host).widths().len() as int) == old(host).funcs.values@
+                        && host.widths().take(old(host).widths().len() as int) == old(host).widths()),
+                    verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] host.paths@[old(host).widths().len()+j] == ns.module),
+                    verus_proof_expr!(forall|j:int| 0 <= j < i ==> #[trigger] host.widths()[old(host).widths().len()+j] == group_width(ws@,j)),
+                    verus_proof_expr!(i < ws.len() || (i == 0 && ws.len() == 0)),
+                    verus_proof_expr!(width == group_width(ws@,i as int) && next == if i+1 < ws.len() {i+1} else {0int}),
+                    verus_proof_expr!(marked_stream(*self) && types.checked_types() && words.valid()),
+                    verus_proof_expr!(*self == *old(self)),
+                    size <= total, total <= 4096, base <= nodes, nodes <= 4096,
+                    verus_proof_expr!(phase == 0 ==> built.is_none() && *self == end),
+                    verus_proof_expr!(phase >= 1 ==> match &built {
+                        Some((item,used,added)) => {
+                            &&& suffix_of(*self,end) && end.position > self.position
+                            &&& item.name@ == self.tokens[0].raw@
+                            &&& *added == item.nodes.len() && nodes + *added <= 4096
+                            &&& forall|k:int| 0 <= k < item.params.len() ==> input_type(#[trigger] item.params@[k])
+                            &&& match &original@ { Some(f) => f == item, None => false }
+                            &&& retained@(item,parsed@,tables@)
+                        },
+                        None => false,
+                    }),
+                    verus_proof_expr!(phase < 2 ==> budget.is_none()),
+                    verus_proof_expr!(phase == 2 ==> match budget {
+                        Some((action,charged,after)) => {
+                            &&& action <= 3 && (action == 2 ==> width.is_none())
+                            &&& (action == 3 ==> width.is_some())
+                            &&& (action >= 2 ==> total <= charged <= 4096)
+                            &&& nodes <= after <= 4096
+                        },
+                        None => false,
+                    }),
+                ]);
+                #[cfg(verus_keep_ghost)]
+                verus_builtin::decreases(2-phase);
+                let [request,stage] = group_stage(phase,built.is_some(),budget.is_some());
+                match request {
+                    1 => {
+                        let scope = Scope { exports:host, range };
+                        #[cfg(verus_keep_ghost)]
+                        proof! {
+                            assert(scope.range.first == ns.first && scope.range.limit == old(host).widths().len());
+                            assert(*scope.exports == *host);
+                        }
+                        let (item,used,added) = match end.read_function(types,binding,scope,words,(diag,nodes),
+                            #[cfg(verus_keep_ghost)] &mut source,
+                            #[cfg(verus_keep_ghost)] &mut parsed,
+                            #[cfg(verus_keep_ghost)] &mut tables) {
+                            Ok(row) => row,
+                            Err(e) => return Err(D::body_error(self,&end,e,key,width)),
+                        };
+                        #[cfg(verus_keep_ghost)]
+                        proof! {
+                            let (h,at) = choose|h: Opening<'a>, at: Cursor<'a>| {
+                                &&& #[trigger] h.header_for(*self,at,binding,types)
+                                &&& suffix_of(at,end) && end.position > at.position
+                                &&& at.position < source@.unwrap().1 && source@.unwrap().0.len() > 0
+                                &&& h.input.symbols == source@.unwrap().2
+                                &&& h.supplies(item,source@.unwrap().0)
+                            };
+                            reveal(Opening::header_for);
+                            assert(item.name@ == self.tokens[0].raw@);
+                        }
+                        #[cfg(verus_keep_ghost)]
+                        { original = verus_exec_expr!(Ghost(Some(item))); }
+                        built = Some((item,used,added));
+                    },
+                    2 => {
+                        let Some((_,used,added)) = built.as_ref() else {
+                            return Err(D::stream_error(StreamError::Receipt));
+                        };
+                        let [span] = generated_terminal::omega_copy_span([self.position as u64,end.position as u64]).1;
+                        let (action,charged,after,_) = group_commit(width.is_some(),*used,total,copies,span as usize,nodes,*added,next);
+                        budget = Some((action,charged,after));
+                    },
+                    3 => {
+                        let Some((item,_,_)) = built else { return Err(D::stream_error(StreamError::Receipt)); };
+                        let Some((action,charged,after)) = budget else { return Err(D::stream_error(StreamError::Receipt)); };
+                        host.export::<D>(item,ns.module,key,width,action)?;
+                        let (event,cursor,index) = group_receipt(
+                            self.position,end.position,exports,host.paths.len(),next,
+                        );
+                        #[cfg(verus_keep_ghost)]
+                        proof! {
+                            let j = (old(host).widths().len()+i) as int;
+                            assert(host.assembled@[j].0 == original@.unwrap());
+                            assert(host.funcs.keys@[j]@ == host.funcs.values@[j].spelling());
+                            assert(parsed@.unwrap().retained(host.funcs.values@[j],tables@));
+                            assert(named_export(self.tokens[0].raw.spec_bytes(),width,host.funcs.keys@[j]@));
+                            assert(ext_equal(host.assembled@.take(old(host).widths().len() as int),old(host).assembled@));
+                            assert(ext_equal(host.funcs.values@.take(old(host).widths().len() as int),old(host).funcs.values@));
+                            assert(ext_equal(host.widths().take(old(host).widths().len() as int),old(host).widths()));
+                            assert(host.widths()[old(host).widths().len()+i] == group_width(ws@,i as int));
+                        }
+                        if event == 2 {
+                            self.take(cursor - self.position,Slot::Span).unwrap();
+                            return Ok((charged,after));
+                        }
+                        if event != 1 { unreachable!(); }
+                        i = index;
+                        total = charged;
+                        nodes = after;
+                        break;
+                    },
+                    _ => return Err(D::stream_error(StreamError::Receipt)),
+                }
+                if stage <= phase { return Err(D::stream_error(StreamError::Receipt)); }
+                phase = stage;
             }
-            if event == 2 {
-                self.take(cursor - self.position,Slot::Span).unwrap();
-                return Ok((charged,after));
-            }
-            if event != 1 { unreachable!(); }
-            i = index;
-            total = charged;
-            nodes = after;
         }
     }
 }
