@@ -3069,21 +3069,21 @@ fn proof_rows_record_only_the_ordered_conversions() {
 }
 
 #[test]
-fn proof_rows_slots_reserve_first_and_last_at_capacity() {
+fn proof_rows_select_name_frames_for_the_first_interior_and_final_cells() {
     use column::{PairReply::*, PairStep::*, proof_slot};
 
     for (index, count, expected) in [
         (0, 0, Invalid),
         (0, 1, Invalid),
         (1, 1, Invalid),
-        (0, 2, Write(0,0)),
-        (1, 2, Write(2,1)),
+        (0, 2, Write(3,0)),
+        (1, 2, Write(5,1)),
         (2, 2, Done),
         (3, 2, Invalid),
-        (0, 4072, Write(0,0)),
-        (1, 4072, Write(1,1)),
-        (4070, 4072, Write(1,4070)),
-        (4071, 4072, Write(2,4071)),
+        (0, 4072, Write(3,0)),
+        (1, 4072, Write(4,1)),
+        (4070, 4072, Write(4,4070)),
+        (4071, 4072, Write(5,4071)),
         (4072, 4072, Done),
         (4073, 4072, Invalid),
         (0, 4073, Invalid),
@@ -3095,9 +3095,9 @@ fn proof_rows_slots_reserve_first_and_last_at_capacity() {
         assert_eq!(proof_slot(index, count, Start), expected, "slot {index} of {count}");
         assert_eq!(proof_slot(index, count, Failed), Withdraw, "failed slot {index} of {count}");
     }
-    assert_eq!(proof_slot(0, 2, Written), Write(2,1));
+    assert_eq!(proof_slot(0, 2, Written), Write(5,1));
     assert_eq!(proof_slot(1, 2, Written), Done);
-    assert_eq!(proof_slot(4070, 4072, Written), Write(2,4071));
+    assert_eq!(proof_slot(4070, 4072, Written), Write(5,4071));
     assert_eq!(proof_slot(4071, 4072, Written), Done);
     assert_eq!(proof_slot(4072, 4072, Written), Invalid);
     assert_eq!(proof_slot(usize::MAX, 2, Written), Invalid);
@@ -3437,11 +3437,13 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
             assert_eq!(reader.observe(&row).unwrap(), (true, decoded.clone()));
             assert_eq!(decoded, &[x, 0, y, 0, mag as u64, (mag >> 64) as u64, u64::from(exact < 0), 0]);
             for (pos, total, expected, fields) in [
-                (0, u64::MAX, [1, 1, 0, 5, 6, 9, 0], &[3, 4, 5][..]),
-                (1, 8388608, [1, 2, 1, if exact < 0 { 3 } else { 6 }, 13, 18, 1], &[3, 6, 0, 1, 2][..]),
-                (1, 8388609, [2, 1, 0, 0, 0, 0, 0], &[][..]),
-                (2, 8388605, [0, 2, 0, 0, 0, 0, 0], &[][..]),
-                (2, 8388606, [2, 2, 1, 0, 0, 0, 0], &[][..]),
+                (0, u64::MAX, [3, 1, 0, 0, 0, 0, 0], &[][..]),
+                (1, u64::MAX, [4, 2, 0, 0, 0, 0, 0], &[][..]),
+                (2, u64::MAX, [1, 3, 0, 5, 6, 9, 0], &[3, 4, 5][..]),
+                (3, 8388608, [1, 4, 1, if exact < 0 { 3 } else { 6 }, 13, 18, 1], &[3, 6, 0, 1, 2][..]),
+                (3, 8388609, [2, 3, 0, 0, 0, 0, 0], &[][..]),
+                (4, 8388605, [0, 4, 0, 0, 0, 0, 0], &[][..]),
+                (4, 8388606, [2, 4, 1, 0, 0, 0, 0], &[][..]),
             ] {
                 let mut input = [0; 26];
                 input[0] = pos;
@@ -3465,9 +3467,11 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
     bad_carry[0] = 2;
     assert!(native::interpret(read, &bad_carry).is_err());
     assert!(reader.observe(&bad_carry).is_err());
-    let mut input = [0; 25];
-    input[1..].copy_from_slice(&row);
-    for (index, value) in [(0, 3), (5, 0), (6, 4), (12, 3), (13, 6)] {
+    let mut input = [0; 26];
+    input[2..].copy_from_slice(&row);
+    assert!(native::interpret(part, &input).is_ok());
+    assert!(transition.observe(&input).is_ok());
+    for (index, value) in [(0, 5), (6, 0), (7, 4), (13, 3), (14, 6)] {
         let mut bad = input;
         bad[index] = value;
         assert!(native::interpret(part, &bad).is_err());
@@ -4166,6 +4170,15 @@ fn failed_pair_restores_both_prefixes_including_earlier_conversions() {
     let before = target.clone();
     assert!(matches!(write_trace(&table,b"x",&cells,&mut target,&mut script),
         Err(PairError::Capacity(0,name)) if name == b"x_sound"));
+    assert_eq!(target, before);
+    assert_eq!(script, prior);
+
+    // The second name fails during preparation, before an oversized
+    // declaration can replace that first error.
+    let mut broken_name = table;
+    broken_name[2][0] = 256;
+    assert!(matches!(write_trace(&broken_name,b"x",&cells,&mut target,&mut script),
+        Err(PairError::Layout(0,0,true))));
     assert_eq!(target, before);
     assert_eq!(script, prior);
 

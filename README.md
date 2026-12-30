@@ -1679,14 +1679,18 @@ For example, swapping 1 and 2 preserves the sum 3 but changes the bit
 expression and the MM1 call. [proof_rows](bootstrap/emit.omega) supplies
 nine layouts. Three of them give the complete names `@_witness`, `@_trace@`
 and `@_sound`. [row_fields](bootstrap/proof_bits.omega) selects the arithmetic
-templates and orders their arguments. [proof_part](bootstrap/emit.omega) returns the
-next cursor, destination, template, field range and decimal request. Rust
+templates and orders their arguments. [proof_part](bootstrap/emit.omega)
+requests the theorem name and bit expressions before either line. For a line
+it returns the next cursor, destination, template, field range and decimal
+request. Rust
 returns the destination's byte length after writing each line. Omega uses
 that reply to request the next line, finish the pair or report which file overflowed.
 The [writer](src/backend.rs) writes the MM0 declaration before requesting
 the matching MM1 instruction. If the declaration exceeds its limit,
 that error takes precedence over an invalid MM1 template or an MM1 overflow.
-Both files keep their original contents. [proof_frame](bootstrap/emit.omega)
+A malformed theorem name is rejected during preparation, before the
+declaration is written. Both files keep their original contents.
+[proof_frame](bootstrap/emit.omega)
 selects the name template and fields. Every theorem name uses the label
 first. The middle form also requests a decimal index.
 For example, reversing the two arguments of `xor_site_trace1` gives
@@ -1790,7 +1794,7 @@ Verus checks the generated decision and the resulting row range.
 
 [trace_node](bootstrap/rewrite.omega) chooses the operations, operand order
 and number of conversions. For both witnesses and replay,
-[proof_slot](bootstrap/emit.omega) selects the name suffix, the source
+[proof_slot](bootstrap/emit.omega) selects the name frame, the source
 record and the next position for each MM0/MM1 pair. The record index
 also names the intermediate theorem. With inputs 9 and 4, bounds
 `x >= y && x <= 10` and return value `x + 1`, the three records must

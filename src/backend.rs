@@ -41,6 +41,7 @@ pub struct TraceStep {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PairStep {
+    // Name frame and source cell.
     Write(u64, usize),
     Done,
     Invalid,
@@ -60,15 +61,15 @@ pub enum PairReply {
         if reply == PairReply::Failed { PairStep::Withdraw }
         else if count > 4072 || count < 2 || at > count { PairStep::Invalid }
         else if at == count { PairStep::Done }
-        else { PairStep::Write(if at == 0 { 0 } else if at + 1 == count { 2 } else { 1 }, at as usize) }
+        else { PairStep::Write(if at == 0 { 3 } else if at + 1 == count { 5 } else { 4 }, at as usize) }
     },
 ))]
 pub fn proof_slot(i: usize, count: usize, reply: PairReply) -> PairStep {
     let [slot, source] = generated_emit::omega_proof_slot([i as u64,count as u64,reply as u64]).1;
     match slot {
-        3 => PairStep::Done,
-        4 => PairStep::Invalid,
-        5 => PairStep::Withdraw,
+        6 => PairStep::Done,
+        7 => PairStep::Invalid,
+        8 => PairStep::Withdraw,
         _ => PairStep::Write(slot, source as usize),
     }
 }
@@ -745,6 +746,14 @@ struct ProofPart {
     decimals: bool,
 }
 
+enum ProofRequest {
+    Name(usize),
+    Terms(usize),
+    Line(ProofPart),
+    Done,
+    Capacity(u64),
+}
+
 struct ProofOutput {
     value: [u64;2],
     words: [u64;24],
@@ -909,7 +918,6 @@ verus! {
 const PROLOGUE: u64 = 0;
 const EPILOGUE: u64 = 1;
 const REPLAY_LABEL: u64 = 2;
-const FIRST_CONVERSION_NAME: u64 = 3;
 
 // Return the raw MM0 prefix and render the selected proof or name frame.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1041,17 +1049,20 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires pos <= 2, ordered_pair(*words,value@),
-    ensures r == if pos == 2 { if total <= 8388605 { Ok(None) } else { Err(1) } }
-        else if pos == 0 { Ok(Some(ProofPart {
-            file: 0, template: 5, first: 6, end: 9, next: 1, decimals: false,
-        })) } else if total > 8388608 { Err(0) } else { Ok(Some(ProofPart {
+    requires pos <= 4, ordered_pair(*words,value@),
+    ensures r == if pos == 0 { ProofRequest::Name(1) }
+        else if pos == 1 { ProofRequest::Terms(2) }
+        else if pos == 2 { ProofRequest::Line(ProofPart {
+            file: 0, template: 5, first: 6, end: 9, next: 3, decimals: false,
+        }) } else if pos == 4 {
+            if total <= 8388605 { ProofRequest::Done } else { ProofRequest::Capacity(1) }
+        } else if total > 8388608 { ProofRequest::Capacity(0) } else { ProofRequest::Line(ProofPart {
             file: 1, template: if value@ < 0 { 3 } else { 6 },
-            first: 13, end: 18, next: 2, decimals: true,
-        })) },
+            first: 13, end: 18, next: 4, decimals: true,
+        }) },
 ))]
-fn proof_part(words: &[u64;24], pos: usize, total: usize, #[cfg(verus_keep_ghost)] value: Ghost<i128>)
-    -> Result<Option<ProofPart>, u64>
+fn proof_request(words: &[u64;24], pos: usize, total: usize, #[cfg(verus_keep_ghost)] value: Ghost<i128>)
+    -> ProofRequest
 {
     let [action,next,file,template,first,end,decimals] = generated_emit::omega_proof_part([
         pos as u64,total as u64,
@@ -1061,12 +1072,14 @@ fn proof_part(words: &[u64;24], pos: usize, total: usize, #[cfg(verus_keep_ghost
         words[21],words[22],words[23],
     ]).1;
     match action {
-        0 => Ok(None),
-        1 => Ok(Some(ProofPart {
+        0 => ProofRequest::Done,
+        1 => ProofRequest::Line(ProofPart {
             file, template: template as usize, first: first as usize, end: end as usize,
             next: next as usize, decimals: decimals == 1,
-        })),
-        _ => Err(file),
+        }),
+        2 => ProofRequest::Capacity(file),
+        3 => ProofRequest::Name(next as usize),
+        _ => ProofRequest::Terms(next as usize),
     }
 }
 
@@ -1092,44 +1105,44 @@ fn write_part(t: &ProofTemplates, part: ProofPart, fields: Fields<'_>,
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires i < _len, 2 <= _len <= 4072,
-        slot == if i == 0 { 0int } else if i + 1 == _len { 2 } else { 1 },
+        form == if i == 0 { 3int } else if i + 1 == _len { 5 } else { 4 },
     ensures preserves(old(target)@,final(target)@), preserves(old(proof)@,final(proof)@),
         r.is_err() ==> (r.unwrap_err() is Layout || r.unwrap_err() is Capacity),
         r.is_ok() ==> paired(t@,c,label@,i as int,_len as int,
             old(target)@,final(target)@,old(proof)@,final(proof)@),
 ))]
-fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, slot: u64,
+fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, form: u64,
               target: &mut Vec<u8>, proof: &mut Vec<u8>,
               expected: &mut Vec<u8>, actual: &mut Vec<u8>) -> Result<(), PairError> {
     let plan = row_output(c);
     let mut name = Vec::new();
-    proof_frame(&mut name,t,FIRST_CONVERSION_NAME + slot,label,&[],i)?;
     let n = plan.value;
-    expected.clear();
-    actual.clear();
     let words = &plan.words;
     let [left,right,magnitude] = plan.numbers;
-    let tag = [match write_terms(c.op,left as u64,right as u64,plan.carry,n,expected,actual) {
-        Ok(tag) => tag,
-        Err(e) => return Err(PairError::Term(e)),
-    }];
+    let mut tag = [0u8];
     let mut pos = 0usize;
     let mut total = 0usize;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            pos <= 2,
-            total == if pos == 0 { 0 } else if pos == 1 { target.len() } else { proof.len() },
+            pos <= 4, 3 <= form, form <= 5, plan.carry == 0,
+            total == if pos <= 2 { 0 } else if pos == 3 { target.len() } else { proof.len() },
             verus_proof_expr!(ordered_pair(*words,signed_words(n))),
             verus_proof_expr!(signed_words(n) == conversion(c.op,c.x as int,c.y as int,0)),
             verus_proof_expr!(left == c.x && right == c.y && magnitude == absolute(signed_words(n) as int)),
-            verus_proof_expr!(ext_equal(tag@,seq![if c.op == Op::Sub { b's' } else { b'a' }])),
+            verus_proof_expr!(pos == 0 ==> name@ == seq![]),
+            verus_proof_expr!(pos >= 1 ==> theorem_name(t@,form - 3,i as int,label@,name@)),
+            verus_proof_expr!(pos >= 2 ==> {
+                &&& ext_equal(tag@,seq![if c.op == Op::Sub { b's' } else { b'a' }])
+                &&& expected@ == mm0_term(c.op,left as int,right as int,0,true)
+                &&& actual@ == mm0_term(c.op,left as int,right as int,0,false)
+            }),
             verus_proof_expr!(preserves(old(target)@,target@) && preserves(old(proof)@,proof@)),
-            verus_proof_expr!(pos == 0 ==> target@ == old(target)@),
-            verus_proof_expr!(pos < 2 ==> proof@ == old(proof)@),
-            verus_proof_expr!(pos >= 1 ==>
+            verus_proof_expr!(pos <= 2 ==> target@ == old(target)@),
+            verus_proof_expr!(pos <= 3 ==> proof@ == old(proof)@),
+            verus_proof_expr!(pos >= 3 ==>
                 row_text(t@,5,seq![name@,expected@,actual@],old(target)@,target@)),
-            verus_proof_expr!(pos == 2 ==> target.len() <= 8388608 &&
+            verus_proof_expr!(pos == 4 ==> target.len() <= 8388608 &&
                 mm1_line(t@,c,name@,old(proof)@,proof@)),
         ]);
         #[cfg(verus_keep_ghost)]
@@ -1138,14 +1151,32 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
             verus_proof_expr!(target.len() <= 8388608 && proof.len()+3 <= 8388608),
             verus_proof_expr!(row_text(t@,5,seq![name@,expected@,actual@],old(target)@,target@)),
             verus_proof_expr!(mm1_line(t@,c,name@,old(proof)@,proof@)),
+            verus_proof_expr!(theorem_name(t@,form - 3,i as int,label@,name@)),
+            verus_proof_expr!(expected@ == mm0_term(c.op,c.x as int,c.y as int,0,true)),
+            verus_proof_expr!(actual@ == mm0_term(c.op,c.x as int,c.y as int,0,false)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((2-pos,));
-        let part = match proof_part(words,pos,total,
+        verus_builtin::decreases((4-pos,));
+        let part = match proof_request(words,pos,total,
             #[cfg(verus_keep_ghost)] verus_exec_expr!(Ghost(signed_words(n)))) {
-            Ok(Some(part)) => part,
-            Ok(None) => break,
-            Err(file) => return Err(PairError::Capacity(file,name)),
+            ProofRequest::Name(next) => {
+                proof_frame(&mut name,t,form,label,&[],i)?;
+                pos = next;
+                continue;
+            }
+            ProofRequest::Terms(next) => {
+                expected.clear();
+                actual.clear();
+                tag = [match write_terms(c.op,left as u64,right as u64,plan.carry,n,expected,actual) {
+                    Ok(tag) => tag,
+                    Err(e) => return Err(PairError::Term(e)),
+                }];
+                pos = next;
+                continue;
+            }
+            ProofRequest::Line(part) => part,
+            ProofRequest::Done => break,
+            ProofRequest::Capacity(file) => return Err(PairError::Capacity(file,name)),
         };
         let [(x,ix),(y,iy),(z,iz)] = if part.decimals {
             [decimal(left,false),decimal(right,false),decimal(magnitude,false)]
@@ -1161,13 +1192,13 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
         proof! {
             still_present(old(target)@,prev@.0,target@);
             still_present(old(proof)@,prev@.1,proof@);
-            assert(ext_equal(fields.values(),if pos == 0 { seq![name@,expected@,actual@] }
+            assert(ext_equal(fields.values(),if pos == 2 { seq![name@,expected@,actual@] }
                 else { seq![name@,tag@,sources[0]@,sources[1]@,sources[2]@] }));
         }
         total = written?;
         #[cfg(verus_keep_ghost)]
         proof! {
-            if pos == 1 {
+            if pos == 3 {
                 let k = conversion(c.op,c.x as int,c.y as int,0);
                 let sign = if c.op == Op::Sub { b's' } else { b'a' };
                 let (u,v,w) = (sources[0]@,sources[1]@,sources[2]@);
@@ -1186,9 +1217,9 @@ fn write_pair(t: &ProofTemplates, label: &[u8], c: Cell, i: usize, _len: usize, 
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(mm0_line(t@,c,name@,old(target)@,target@));
-        assert(theorem_name(t@,slot as int,i as int,label@,name@));
+        assert(theorem_name(t@,form - 3,i as int,label@,name@));
         assert(target.len() <= 8388608 && proof.len()+3 <= 8388608);
-        assert(slot == if i == 0 { 0int } else if i+1 == _len { 2 } else { 1 });
+        assert(form - 3 == if i == 0 { 0int } else if i+1 == _len { 2 } else { 1 });
         reveal(paired);
         assert(paired(t@,c,label@,i as int,_len as int,old(target)@,target@,old(proof)@,proof@));
     }
@@ -1236,7 +1267,7 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
             Some(Ok(())) => PairReply::Written,
             Some(Err(_)) => PairReply::Failed,
         };
-        let (slot, source) = match proof_slot(i, cells.len(), response) {
+        let (form, source) = match proof_slot(i, cells.len(), response) {
             PairStep::Invalid => {
                 #[cfg(verus_keep_ghost)]
                 proof! { reveal(pairs); }
@@ -1248,11 +1279,11 @@ pub fn write_trace(t: &ProofTemplates, label: &[u8], cells: &[Cell],
                 proof.truncate(p);
                 return Err(reply.unwrap().unwrap_err());
             }
-            PairStep::Write(slot, source) => (slot, source),
+            PairStep::Write(form, source) => (form, source),
         };
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<(Seq<u8>,Seq<u8>)> = verus_exec_expr!(Ghost((target@,proof@)));
-        let r = write_pair(t,label,cells[source],source,cells.len(),slot,target,proof,&mut expected,&mut actual);
+        let r = write_pair(t,label,cells[source],source,cells.len(),form,target,proof,&mut expected,&mut actual);
         #[cfg(verus_keep_ghost)]
         proof! {
             still_present(old(target)@,prev@.0,target@);
