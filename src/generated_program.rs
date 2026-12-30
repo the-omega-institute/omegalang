@@ -2047,3 +2047,37 @@ pub fn omega_first_occurrence(x: [u64; 4]) -> (bool, [u64; 2]) {
     (true, [t5, t9])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 4u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (3u64 as int) <= (x[0] as int) { 7u64 as int } else { 15u64 as int };
+                let t1 = if (x[0] as int) <= (3u64 as int) { t0 as int } else { 15u64 as int };
+                let t2 = if (2u64 as int) <= (x[0] as int) { 3u64 as int } else { t1 as int };
+                let t3 = if (x[0] as int) <= (2u64 as int) { t2 as int } else { t1 as int };
+                let t4 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { t3 as int };
+                let t5 = if (x[0] as int) <= (1u64 as int) { t4 as int } else { t3 as int };
+                let t6 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { t5 as int };
+                let t7 = if (x[0] as int) <= (0u64 as int) { t6 as int } else { t5 as int };
+                let t8 = (x[0] as int) + (1u64 as int);
+                let t9 = if (t7 as int) <= (x[1] as int) { t8 as int } else { 0u64 as int };
+                let t10 = if (x[1] as int) <= (t7 as int) { t9 as int } else { 0u64 as int };
+                r.1[0] == t10
+            },
+))]
+pub fn omega_bundle_stage(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 4u64);
+    let t0 = if 3u64 <= x[0] { 7u64 } else { 15u64 };
+    let t1 = if x[0] <= 3u64 { t0 } else { 15u64 };
+    let t2 = if 2u64 <= x[0] { 3u64 } else { t1 };
+    let t3 = if x[0] <= 2u64 { t2 } else { t1 };
+    let t4 = if 1u64 <= x[0] { 1u64 } else { t3 };
+    let t5 = if x[0] <= 1u64 { t4 } else { t3 };
+    let t6 = 0u64;
+    let t7 = if x[0] <= 0u64 { t6 } else { t5 };
+    let t8 = x[0].checked_add(1u64).unwrap();
+    let t9 = if t7 <= x[1] { t8 } else { 0u64 };
+    let t10 = if x[1] <= t7 { t9 } else { 0u64 };
+    (true, [t10])
+}
+

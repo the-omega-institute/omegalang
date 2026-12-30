@@ -237,3 +237,13 @@ fn first_occurrence(kind:U64,state:U64,at:U64,hit:U64) -> Reg[2]
     let action=select(state==0,1,select(state==2,2,0));
     return [select(kind==0,0,action),select(kind==0,at,select(state==1,hit,at))];
 }
+
+// A finite artifact can request its next operation only after each
+// preceding operation has stored its result.
+fn bundle_stage(phase:U64,ready:U64)->U64
+    witness(phase=3,ready=7) requires phase<=4
+    ensures result==select(ready==select(phase==0,0,select(phase==1,1,select(phase==2,3,select(phase==3,7,15)))),phase+1,0)
+{
+    let expected=select(phase==0,0,select(phase==1,1,select(phase==2,3,select(phase==3,7,15))));
+    return select(ready==expected,phase+1,0);
+}

@@ -10815,6 +10815,120 @@ pub(crate) fn circuit_path(words: &[u64], countdown: bool) -> ([u64;4], Vec<u8>)
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 4,
+    ensures r == if ready == (match phase {0=>0u64,1=>1,2=>3,3=>7,_=>15}) {
+        phase+1
+    } else {0},
+))]
+pub(crate) fn bundle_stage(phase: u64, ready: u64) -> u64 {
+    generated_program::omega_bundle_stage([phase,ready]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == built as int + 2 * public as int + 4 * graph as int + 8 * proof as int,
+))]
+fn bundle_ready(built: bool, public: bool, graph: bool, proof: bool) -> u64 {
+    built as u64 + 2 * public as u64 + 4 * graph as u64 + 8 * proof as u64
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait BundleTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> BundleTrace for T {}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) trait BundleTrace {
+        spec fn bundle_calls(&self) -> Seq<u64>;
+    }
+}
+
+pub(crate) trait BundleHost: BundleTrace {
+    type Lowered;
+    type Roots;
+    type Circuit;
+    type Proof;
+    type Output;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).bundle_calls() == old(self).bundle_calls().push(1u64)))]
+    fn lower(&mut self) -> Result<Self::Lowered,String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).bundle_calls() == old(self).bundle_calls().push(2u64)))]
+    fn roots(&mut self, built: &Self::Lowered) -> Self::Roots;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).bundle_calls() == old(self).bundle_calls().push(3u64)))]
+    fn circuit(&mut self, built: &mut Self::Lowered, roots: &mut Self::Roots) -> Result<Self::Circuit,String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).bundle_calls() == old(self).bundle_calls().push(4u64)))]
+    fn certificate(&mut self, built: &Self::Lowered, roots: &Self::Roots) -> Result<Self::Proof,String>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).bundle_calls() == old(self).bundle_calls().push(5u64)))]
+    fn deliver(&mut self, built: Self::Lowered, roots: Self::Roots, graph: Self::Circuit, proof: Self::Proof)
+        -> Self::Output;
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> final(host).bundle_calls() == old(host).bundle_calls() + seq![1u64,2,3,4,5],
+        r.is_err() ==> (
+            final(host).bundle_calls() == old(host).bundle_calls().push(1u64) ||
+            final(host).bundle_calls() == old(host).bundle_calls() + seq![1u64,2,3] ||
+            final(host).bundle_calls() == old(host).bundle_calls() + seq![1u64,2,3,4]),
+))]
+pub(crate) fn construct_bundle<H: BundleHost>(host: &mut H, bad: &str) -> Result<H::Output,String> {
+    let mut phase = 0;
+    let mut built: Option<H::Lowered> = None;
+    let mut public: Option<H::Roots> = None;
+    let mut graph: Option<H::Circuit> = None;
+    let mut proof: Option<H::Proof> = None;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase <= 4, built.is_some() == (phase >= 1), public.is_some() == (phase >= 2),
+            graph.is_some() == (phase >= 3), proof.is_some() == (phase == 4),
+            verus_proof_expr!(host.bundle_calls() == old(host).bundle_calls() +
+                seq![1u64,2,3,4,5].take(phase as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(4-phase);
+        let ready = bundle_ready(built.is_some(),public.is_some(),graph.is_some(),proof.is_some());
+        match bundle_stage(phase,ready) {
+            1 => built = Some(host.lower()?),
+            2 => {
+                let Some(b) = built.as_ref() else { return Err(bad.to_owned()); };
+                public = Some(host.roots(b));
+            }
+            3 => {
+                let Some(b) = built.as_mut() else { return Err(bad.to_owned()); };
+                let Some(r) = public.as_mut() else { return Err(bad.to_owned()); };
+                graph = Some(host.circuit(b,r)?);
+            }
+            4 => {
+                let Some(b) = built.as_ref() else { return Err(bad.to_owned()); };
+                let Some(r) = public.as_ref() else { return Err(bad.to_owned()); };
+                if graph.is_none() { return Err(bad.to_owned()); }
+                proof = Some(host.certificate(b,r)?);
+            }
+            5 => {
+                let (Some(b),Some(r),Some(g),Some(p)) = (built,public,graph,proof)
+                    else { return Err(bad.to_owned()); };
+                let output = host.deliver(b,r,g,p);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(ext_equal(seq![1u64,2,3,4,5].take(phase as int).push(5),seq![1u64,2,3,4,5])); }
+                return Ok(output);
+            }
+            _ => return Err(bad.to_owned()),
+        }
+        if phase == 4 { return Err(bad.to_owned()); }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let order = seq![1u64,2,3,4,5];
+            assert(ext_equal(order.take(phase as int).push((phase+1) as u64),order.take(phase+1)));
+        }
+        phase += 1;
+    }
+}
+
 // Omega returns templates in plan order. Both tracks store a byte at
 // the same offset in each row, including the zero padding and terminator.
 #[cfg_attr(verus_keep_ghost, verus_spec(

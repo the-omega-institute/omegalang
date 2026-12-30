@@ -499,8 +499,82 @@ impl column::PortHost for PortTables<'_> {
     }
 }
 
-// verus-boundary 2c5862a69ff8e2f3e7c205d262a5c848e0aa486d69b0b4d6f8132b045ba8d036 Collect public and proof roots and accept the proposed remapping only through the L0 wire map.
+// verus-boundary 6f8c4757cfeec2a7a4eb0007c2e3a5a4304de2cfb73803e1469ec9d1359efe80 Supply the real finite artifact operations to the verified generation schedule.
 pub fn encode(f: &column::Compiled) -> Result<Bundle> {
+    column::construct_bundle(&mut BundleSource(f),BAD_PLAN)
+}
+
+struct Lowered {
+    c: Circuit,
+    witness: Vec<u8>,
+    countdown_bound: Option<u64>,
+    split: Vec<Wire>,
+    order: Vec<OrderBit>,
+    filter: Wire,
+    active: Wire,
+    bad: Wire,
+    values: Values,
+    state: Option<(Word,Word)>,
+}
+
+struct BundleSource<'a>(&'a column::Compiled);
+
+impl column::BundleHost for BundleSource<'_> {
+    type Lowered = Lowered;
+    type Roots = (Vec<Wire>,usize);
+    type Circuit = (Vec<u8>,Option<Substitution>,usize);
+    type Proof = Vec<u8>;
+    type Output = Bundle;
+
+    // verus-boundary f830adeabe98db58f85b8490c9a90c96df3c9e33bee81935d2fff762a3ccbac1 Lower the SSA using the selected circuit and witness plan.
+    fn lower(&mut self) -> Result<Lowered> {
+        lowered(self.0)
+    }
+
+    // verus-boundary ed6119a7bce9087d83e395ef9177fe8ad209591e381408b97d33d94bb8077c9c Bind each public output to its selected source wires.
+    fn roots(&mut self, b: &Lowered) -> Self::Roots {
+        column::public_wires(b.filter,b.bad,b.active,&self.0.result,
+            &self.0.fallback,&b.values.0,b.state)
+    }
+
+    // verus-boundary f46b9b59397757c30d5153256c3068171a16c791229658bf1666e1954322c5d6 Serialize the original graph or bind the graph checked by L0.
+    fn circuit(&mut self, b: &mut Lowered, public: &mut Self::Roots) -> Result<Self::Circuit> {
+        let (roots,mid) = public;
+        let end = roots.len();
+        let sites = b.c.sites.len();
+        let mut tables = PortTables {
+            circuit: &mut b.c, split: &mut b.split, order: &mut b.order,
+            roots, mid: *mid, end,
+        };
+        let sizes = tables.sizes();
+        Ok(match column::transfer_ports(&mut tables,sites,sizes)? {
+            None => (b.c.bytes(b.filter,b.bad),None,end),
+            Some(graph) => {
+                b.c = graph.circuit;
+                (graph.bytes,Some(graph.substitution),end)
+            }
+        })
+    }
+
+    // verus-boundary f7dcc5b71692ca115380929b9087823233bd5a64f5e8fdc3b8d2aea6587c0e9f Bind the certified graph and its mapped outputs to the LRAT producer.
+    fn certificate(&mut self, b: &Lowered, public: &Self::Roots) -> Result<Vec<u8>> {
+        let (roots,_) = public;
+        let mut cnf = Cnf::from(&b.c,roots[0],roots[1]);
+        cnf.proof(&b.c,&b.split,&b.order)
+    }
+
+    // verus-boundary f609d0f25d131d233916d530891b6ed26820d55f67bd91488e920f905981f362 Package the generated OC01, LRAT, witness and exact public mapping.
+    fn deliver(&mut self, b: Lowered, public: Self::Roots, graph: Self::Circuit, lrat: Vec<u8>) -> Bundle {
+        let (roots,mid) = public;
+        let (ocirc,substitution,end) = graph;
+        let (active,result,fallback) = column::report_ports(&roots[..end],mid);
+        Bundle { substitution,ocirc,witness:b.witness,lrat,
+            countdown_bound:b.countdown_bound,active,result,fallback }
+    }
+}
+
+// verus-boundary c993b07b1bfdd38e1fe0436bb16b61f6dfb7a534fafe8ad3bbfceda4f60a059b Bind the circuit traversal to the current SSA and retain the generated proof roots and witness.
+fn lowered(f: &column::Compiled) -> Result<Lowered> {
     let mut c = Circuit::default();
     let (path, witness) = column::circuit_path(&f.witness, f.countdown.is_some());
     let mut countdown_bound = None;
@@ -542,35 +616,7 @@ pub fn encode(f: &column::Compiled) -> Result<Bundle> {
             _ => return Err(BAD_PLAN.into()),
         }
     }
-    let (mut roots, mid) = column::public_wires(filter, bad, active, &f.result,
-        &f.fallback, &values.0, state);
-    let end = roots.len();
-    let sites = c.sites.len();
-    let mut tables = PortTables {
-        circuit: &mut c, split: &mut split, order: &mut order, roots: &mut roots, mid, end,
-    };
-    let sizes = tables.sizes();
-    let (ocirc, substitution) = match column::transfer_ports(&mut tables, sites, sizes)? {
-        None => (c.bytes(filter, bad), None),
-        Some(graph) => {
-            c = graph.circuit;
-            (graph.bytes, Some(graph.substitution))
-        }
-    };
-    let (filter, bad) = (roots[0], roots[1]);
-    let mut cnf = Cnf::from(&c, filter, bad);
-    let lrat = cnf.proof(&c, &split, &order)?;
-    let (active, result, fallback) = column::report_ports(&roots[..end], mid);
-    Ok(Bundle {
-        substitution,
-        ocirc,
-        witness,
-        lrat,
-        countdown_bound,
-        active,
-        result,
-        fallback,
-    })
+    Ok(Lowered { c,witness,countdown_bound,split,order,filter,active,bad,values,state })
 }
 
 impl Bundle {
