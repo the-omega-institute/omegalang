@@ -820,6 +820,8 @@ fn sum_terms_count_shared_paths_without_expanding_them() {
     nodes.push(Binary(Add, all, x));
     let overflow = Temp(nodes.len() - 1);
     assert!(!column::same_sum(&nodes, nodes.len(), overflow, overflow));
+    assert!(!column::same_sum(&nodes, nodes.len(), all, overflow));
+    assert!(!column::same_sum(&nodes, nodes.len(), overflow, all));
     assert!(!column::same_sum(&nodes, nodes.len() - 1, Const(0), overflow));
 }
 
@@ -11807,7 +11809,7 @@ fn visiting_the_last_operand_does_not_increment_a_finished_cursor() {
         assert_eq!(column::operand_step(n,n,walk),None);
     }
     let last = u64::MAX;
-    let compare = |at, left, right| column::generated_word::omega_sum_equal_step([at,last,left,right]).1;
+    let compare = |at, left, right| column::generated_validation::omega_sum_equal_step([at,last,left,right]).1;
     assert_eq!(compare(last-1,last,last),[1,last]);
     assert_eq!(compare(last-1,last,last-1),[2,last-1]);
     assert_eq!(compare(last,0,last),[0,last]);

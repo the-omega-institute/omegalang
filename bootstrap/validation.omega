@@ -260,3 +260,30 @@ fn primary_input(stage:U64,request:U64) -> Reg[3]
     return [select(request==0,0,select(stage==0,1,select(stage==2,3,2))),
         select(request==3,select(stage==2,2,3),request),select(stage<=2,stage,select(request==4,4,3))];
 }
+
+// Merge both replies before storing anything. A missing zero row is
+// omitted (1), an existing row replaced (2), or a new row appended (3).
+fn sum_publish(found:U64,left:Reg[2],right:Reg[2]) -> Reg[3]
+    witness(found=0,left=[2,3],right=[2,0])
+    requires found<=1 && left[0]<=2 && right[0]<=2
+    ensures result==[
+        select(left[0]==0,0,select(right[0]==0,0,select(found==1,2,
+            select(left[1]==0,select(right[1]==0,1,3),3)))),
+        left[1],right[1]]
+{
+    let missing=select(left[1]==0,select(right[1]==0,1,3),3);
+    let action=select(left[0]==0,0,select(right[0]==0,0,select(found==1,2,missing)));
+    return [action,left[1],right[1]];
+}
+
+// No row is needed at the end, and a rejected row leaves the cursor in place.
+fn sum_equal_step(i:U64,len:U64,left:U64,right:U64) -> Reg[2]
+    witness(i=0,len=2,left=1,right=1)
+    requires i<=len
+    ensures result[0]==select(i==len,0,select(left==right,1,2)) &&
+        result[1]==select(result[0]==1,select(i<=18446744073709551614,i,0)+1,i)
+{
+    let action=select(i==len,0,select(left==right,1,2));
+    let next=select(i<=18446744073709551614,i,0)+1;
+    return [action,select(action==1,next,i)];
+}
