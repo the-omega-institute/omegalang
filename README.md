@@ -2620,9 +2620,17 @@ and the full compiler stores it in its staging directory. The [Omega receipt rul
 requires both the target and proof-script slots for a proof delivery, or exactly one expected Rust slot.
 Only then does the writer advance. The same byte limit
 applies to Rust files in both paths.
-The complete definition table precedes both writers. A missing final
-function body therefore fails before an invalid witness in an earlier
-function. The [Omega cursor](bootstrap/ssa.omega) selects the columns of
+The [shared source transaction](src/column.rs) uses
+[`bundle_stage`](bootstrap/program.omega) to request parsing, output-plan
+selection, witness preparation, rendering and delivery. Each request uses
+the results that actually exist. The full compiler opens the selected replay
+input and prepares witnesses in declaration order. Bootstrap keeps its
+supplied witnesses. Verus checks that every delivered stream uses the same
+ordered SSA, assuming the host preparation changes only witness values.
+A missing final function
+body fails before an invalid witness in an earlier function. The host still
+provides the external solver and the output storage. The
+[Omega cursor](bootstrap/ssa.omega) selects the columns of
 both template tables, including position 128, and stops before the next read.
 [Clause scope](bootstrap/statement.omega) also selects prefix protection
 before reading a predicate and restoration after a detached clause. The
@@ -2639,8 +2647,8 @@ For example, instantiate `reflect` at 8 bits and then 16 bits. With
 `x=0, span=256`, driver ID 0 must reject the input and ID 1 must return
 256. Reversing the declaration order must reverse those outcomes.
 Checking the proofs individually cannot detect a swap of the driver IDs.
-The [isolated translation entry](src/column.rs) passes the ordered exports
-directly to both writers. Verus checks the slots, modes and shared function
+The [isolated translation entry](src/column.rs) uses this transaction.
+Verus checks the slots, modes and shared function
 order through the five in-memory byte streams. The [Rust host](src/selfhost.rs)
 supplies the vocabulary, source, genesis and tactic, formats errors and writes
 the named files. The full compiler invokes external tools separately.

@@ -4698,6 +4698,7 @@ fn check_stage(code: u64, proof: ProofFiles) -> Option<CheckStage> {
         Some(Sample(true)), Some(Report(true))][code as usize]
 }
 
+#[derive(Clone, Copy)]
 pub struct OutputPlan {
     pub slots: [bool; 10],
     pub stages: [Option<CheckStage>; 4],
@@ -10826,10 +10827,10 @@ pub(crate) fn bundle_stage(phase: u64, ready: u64) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == built as int + 2 * public as int + 4 * graph as int + 8 * proof as int,
+    ensures r == first as int + 2 * second as int + 4 * third as int + 8 * fourth as int,
 ))]
-fn bundle_ready(built: bool, public: bool, graph: bool, proof: bool) -> u64 {
-    built as u64 + 2 * public as u64 + 4 * graph as u64 + 8 * proof as u64
+pub(crate) fn bundle_ready(first: bool, second: bool, third: bool, fourth: bool) -> u64 {
+    first as u64 + 2 * second as u64 + 4 * third as u64 + 8 * fourth as u64
 }
 
 #[cfg(not(verus_keep_ghost))]
