@@ -6,22 +6,20 @@ pub mod column;
 pub mod front;
 
 use column::{OUTPUTS, OUTPUT_BYTES, TranslationError};
-use std::{env, fs, io::Read, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
 
-// verus-boundary 5bb8de14c8602c027a2451213938a0e748cbbef534c2dae1ef1092e4fbba1c94 Read bounded input and frozen resources, format failures and write the five checked text slots using generated names to a fresh directory.
+// verus-boundary ca94c5b8810e17af9a5cbb3fad0687d0ea508b123d37b2fd2d7e1bdcca38ce9f Read bounded input and frozen resources, format failures and write the five checked text slots using generated names to a fresh directory.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let (Some(source), Some(out), None) = (args.next(), args.next(), args.next()) else {
         return Err("expected a bootstrap source and a fresh directory".into());
     };
-    let mut text = String::new();
-    fs::File::open(source)?
-        .take(front::SOURCE_BYTES as u64 + 1)
-        .read_to_string(&mut text)?;
+    let bytes = front::read_source(fs::File::open(source)?)?;
+    let text = front::source_text(&bytes)?;
     let files = column::translate_module(
-        &text,
+        text,
         &front::WORDS,
         front::Messages,
         include_bytes!("../genesis.mm0"),
