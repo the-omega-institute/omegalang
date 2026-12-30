@@ -20,7 +20,7 @@ pub use self::generated_scanner::{omega_span, omega_block, omega_deliver};
     ensures r == (if i < word.len() { word@[i as int] as int } else { 0int }),
 ))]
 pub(crate) fn decl_byte(word: &[u8], i: usize) -> u64 {
-    if i < word.len() { word[i] as u64 } else { 0 }
+    match super::source_item(word,i,false) { Some(b) => *b as u64, None => 0 }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

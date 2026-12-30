@@ -2840,7 +2840,11 @@ A missing binding never matches, even if the comparison buffer is empty.
 The [source-address rule](bootstrap/statement.omega) resolves cursor offsets
 and one-based token requests before Rust borrows the requested token.
 Verus checks the exact index, including empty input, one-based zero and
-out-of-range requests. Names, lookahead marks and diagnostics use that result.
+out-of-range requests. Declaration fields, witness labels, decimal bytes,
+lookahead marks and signature diagnostics use that result.
+[Function entrance](bootstrap/procedure.omega) requests real lengths for
+the implicit bounds and predicate node tables. An unread table and an empty
+table have distinct responses. Omega decides which table needs processing.
 The generated [binding rule](bootstrap/terminal.omega) distinguishes an
 absent token, a name that shadows the active width, an invalid identifier,
 and an accepted name. The function header, formal parameters, local
