@@ -533,12 +533,14 @@ share a lookup over the current accumulator and the read-only outer table.
 Verus checks these lookups, the slot limit, successive bindings and scope
 exit. The host must supply the same outer bindings throughout an expression.
 
-[range_step](bootstrap/statement.omega) returns the next action, mark and position
+[range_step](bootstrap/statement.omega) requests the action and mark
 for the range header. The first five actions read the index, `in`, `0`, `..`
 and the upper bound. A quantifier stops after the sixth action, `=>`.
 A fold instead reads a comma, state name, colon, type and equals sign.
 For `fold(i in 0..6,ok:U64=1 => ...)` the next token is `1`.
-Rust runs the actions, resolves the type and reports the first error.
+Rust reads the requested field and supplies the actual reply. Omega checks
+name conflicts and the extent, chooses which field to bind, and advances
+the header only after acceptance. Rust reports the selected first error.
 Verus checks the fresh index, zero start, bound in 1..=64 and the quantifier arrow.
 For a fold it also checks the distinct state name, its type and width
 parameter use, and the exact position after the seed's equals sign.

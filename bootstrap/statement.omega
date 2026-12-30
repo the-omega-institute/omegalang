@@ -87,22 +87,41 @@ fn statement_step(want:U64,span:U64,at:U64,ready:U64,seen:U64) -> Reg[4]
     return [event,at,next,select(event==0,span,0)];
 }
 
-// Action 0 ends the header. Actions 1 and 2 read a mark, and 3..6 bind its fields.
-fn range_step(frame:U64,pc:U64) -> Reg[3]
+// Action 0 ends the header. Actions 1 and 2 read a mark, and 3..6 read its fields.
+fn range_step(frame:U64,pc:U64) -> Reg[2]
     witness(frame=2,pc=5) requires 1<=frame && frame<=2 && pc<=10
     ensures result==[
         select(select(frame==2,10,6)<=pc,0,select(pc==0,3,select(pc<=3,1,
             select(pc==4,4,select(pc==5,frame,select(pc==6,5,select(pc==8,6,2))))))),
         select(select(frame==2,10,6)<=pc,0,select(pc==1,31,select(pc==2,25,
-            select(pc==3,32,select(pc==5,select(frame==2,8,28),select(pc==7,18,select(pc==9,19,0))))))),
-        select(select(frame==2,10,6)<=pc,pc,pc+1)]
+            select(pc==3,32,select(pc==5,select(frame==2,8,28),select(pc==7,18,select(pc==9,19,0)))))))]
 {
     let end=select(frame==2,10,6);
     let action=select(end<=pc,0,select(pc==0,3,select(pc<=3,1,
         select(pc==4,4,select(pc==5,frame,select(pc==6,5,select(pc==8,6,2)))))));
     let mark=select(end<=pc,0,select(pc==1,31,select(pc==2,25,
         select(pc==3,32,select(pc==5,select(frame==2,8,28),select(pc==7,18,select(pc==9,19,0)))))));
-    return [action,mark,select(end<=pc,pc,pc+1)];
+    return [action,mark];
+}
+
+// Preserve an actual read error (7) before checking the payload. Reject
+// a taken index (8), a conflicting state name (9) or a bad extent (10).
+// A successful reply selects the field to write and advances the cursor.
+fn range_reply(action:U64,pc:U64,ok:U64,known:U64,same:U64,value:U64) -> Reg[3]
+    witness(action=4,pc=4,ok=1,known=0,same=0,value=64)
+    requires 1<=action && action<=6 && pc<=9 && ok<=1 && known<=1 && same<=1
+    ensures result[0]==select(ok==0,7,
+        select(action==3,select(known==1,8,3),
+        select(action==5,select(known+same==0,5,9),
+        select(action==4,select(value==0,10,select(value<=64,4,10)),action)))) &&
+        result[1]==select(result[0]<=6,pc+1,pc) && result[2]==select(result[0]==4,value,0)
+{
+    let index=select(known==1,8,3);
+    let state=select(known+same==0,5,9);
+    let limit=select(value==0,10,select(value<=64,4,10));
+    let write=select(action==3,index,select(action==5,state,select(action==4,limit,action)));
+    let event=select(ok==0,7,write);
+    return [event,select(event<=6,pc+1,pc),select(event==4,value,0)];
 }
 
 // Consume one checked close. A mismatch and the end leave the cursor alone.
@@ -194,20 +213,6 @@ fn expression_pair(test:U64,pos:U64,width:U64,reply:U64) -> Reg[6]
     return select(reply==0,select(pos==0,first,tail),[3,pos,0,0,0,reply]);
 }
 
-// Bind the current value first, then pop one saved value per request.
-// At completion the saved prefix belongs to the previous frame.
-fn request_slots(top:U64,kind:U64,pos:U64) -> Reg[5]
-    witness(top=4,kind=7,pos=2) requires pos<=4
-    ensures result==[select(pos==0,1,select(select(kind==7,4,2)<=pos,0,2)),select(kind==7,4,2),
-        select(top==0,1,top)-1,select(select(kind==7,4,2)<=pos,0,
-        select(kind==7,select(pos==0,3,select(pos==1,2,select(pos==2,1,0))),select(pos==0,1,0))),
-        select(select(kind==7,4,2)<=pos,pos,pos+1)]
-{
-    let n=select(kind==7,4,2);
-    let slot=select(kind==7,select(pos==0,3,select(pos==1,2,select(pos==2,1,0))),select(pos==0,1,0));
-    return [select(pos==0,1,select(n<=pos,0,2)),n,select(top==0,1,top)-1,
-        select(n<=pos,0,slot),select(n<=pos,pos,pos+1)];
-}
 
 // A field begins at the opening parenthesis (0), after a comma (1)
 // or at the result type (2 single, 3 pair). Return the result shape,

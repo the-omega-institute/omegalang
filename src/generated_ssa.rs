@@ -711,3 +711,57 @@ pub fn omega_bind_route(x: [u64; 4]) -> (bool, [u64; 1]) {
     (true, [t5])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[2] <= 4u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (7u64 as int) <= (x[1] as int) { 4u64 as int } else { 2u64 as int };
+                let t1 = if (x[1] as int) <= (7u64 as int) { t0 as int } else { 2u64 as int };
+                let t2 = if (2u64 as int) <= (x[2] as int) { 1u64 as int } else { 0u64 as int };
+                let t3 = if (x[2] as int) <= (2u64 as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (1u64 as int) <= (x[2] as int) { 2u64 as int } else { t3 as int };
+                let t5 = if (x[2] as int) <= (1u64 as int) { t4 as int } else { t3 as int };
+                let t6 = if (0u64 as int) <= (x[2] as int) { 3u64 as int } else { t5 as int };
+                let t7 = if (x[2] as int) <= (0u64 as int) { t6 as int } else { t5 as int };
+                let t8 = if (0u64 as int) <= (x[2] as int) { 1u64 as int } else { 0u64 as int };
+                let t9 = if (x[2] as int) <= (0u64 as int) { t8 as int } else { 0u64 as int };
+                let t10 = if (7u64 as int) <= (x[1] as int) { t7 as int } else { t9 as int };
+                let t11 = if (x[1] as int) <= (7u64 as int) { t10 as int } else { t9 as int };
+                let t12 = if (t1 as int) <= (x[2] as int) { 0u64 as int } else { 2u64 as int };
+                let t13 = if (0u64 as int) <= (x[2] as int) { 1u64 as int } else { t12 as int };
+                let t14 = if (x[2] as int) <= (0u64 as int) { t13 as int } else { t12 as int };
+                let t15 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { x[0] as int };
+                let t16 = if (x[0] as int) <= (0u64 as int) { t15 as int } else { x[0] as int };
+                let t17 = (t16 as int) - (1u64 as int);
+                let t18 = if (t1 as int) <= (x[2] as int) { 0u64 as int } else { t11 as int };
+                let t19 = (x[2] as int) + (1u64 as int);
+                let t20 = if (t1 as int) <= (x[2] as int) { x[2] as int } else { t19 as int };
+                r.1[0] == t14 && r.1[1] == t1 && r.1[2] == t17 && r.1[3] == t18 && r.1[4] == t20
+            },
+))]
+pub fn omega_request_slots(x: [u64; 3]) -> (bool, [u64; 5]) {
+    assert!(x[2] <= 4u64);
+    let t0 = if 7u64 <= x[1] { 4u64 } else { 2u64 };
+    let t1 = if x[1] <= 7u64 { t0 } else { 2u64 };
+    let t2 = if 2u64 <= x[2] { 1u64 } else { 0u64 };
+    let t3 = if x[2] <= 2u64 { t2 } else { 0u64 };
+    let t4 = if 1u64 <= x[2] { 2u64 } else { t3 };
+    let t5 = if x[2] <= 1u64 { t4 } else { t3 };
+    let t6 = 3u64;
+    let t7 = if x[2] <= 0u64 { t6 } else { t5 };
+    let t8 = 1u64;
+    let t9 = if x[2] <= 0u64 { t8 } else { 0u64 };
+    let t10 = if 7u64 <= x[1] { t7 } else { t9 };
+    let t11 = if x[1] <= 7u64 { t10 } else { t9 };
+    let t12 = if t1 <= x[2] { 0u64 } else { 2u64 };
+    let t13 = 1u64;
+    let t14 = if x[2] <= 0u64 { t13 } else { t12 };
+    let t15 = 1u64;
+    let t16 = if x[0] <= 0u64 { t15 } else { x[0] };
+    let t17 = t16.checked_sub(1u64).unwrap();
+    let t18 = if t1 <= x[2] { 0u64 } else { t11 };
+    let t19 = x[2].checked_add(1u64).unwrap();
+    let t20 = if t1 <= x[2] { x[2] } else { t19 };
+    (true, [t14, t1, t17, t18, t20])
+}
+

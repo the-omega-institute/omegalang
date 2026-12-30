@@ -189,12 +189,6 @@ fn lookahead(stage:U64,a:U64,k:U64,width:U64,b:U64,path:U64,pair:U64) -> U64
     return select(stage==0,width,select(stage==1,head,select(stage==2,sep,tail)));
 }
 
-fn fresh(alias:U64,known:U64) -> U64
-    witness(alias=0,known=0) requires alias<=1 && known<=1
-    ensures result==select(alias==1,0,select(known==1,0,1))
-{
-    return select(alias==1,0,select(known==1,0,1));
-}
 
 
 // Only these exact spellings branch the grammar. 0 EOF, 1 module,

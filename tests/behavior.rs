@@ -14469,16 +14469,35 @@ fn range_header_steps_come_from_the_generated_table() {
         (2, 8), (5, 0), (2, 18), (6, 0), (2, 19),
     ];
     for (pc, &(action, mark)) in expected.iter().enumerate() {
-        let row = column::range_header_step(2, pc);
-        assert_eq!((row[0], row[1], row[2]), (action, mark, pc as u64 + 1));
+        assert_eq!(column::range_header_step(2, pc), [action, mark]);
     }
     for pc in 0..6 {
         let row = column::range_header_step(1, pc);
         let (action, mark) = if pc == 5 { (1, 28) } else { expected[pc] };
-        assert_eq!(row, [action, mark, pc as u64 + 1]);
+        assert_eq!(row, [action, mark]);
     }
-    assert_eq!(column::range_header_step(1, 6), [0, 0, 6]);
-    assert_eq!(column::range_header_step(2, 10), [0, 0, 10]);
+    assert_eq!(column::range_header_step(1, 6), [0, 0]);
+    assert_eq!(column::range_header_step(2, 10), [0, 0]);
+    for (pc, (action, _)) in expected.into_iter().enumerate() {
+        for ok in [false, true] {
+            for known in [false, true] {
+                for same in [false, true] {
+                    for value in [0, 1, 64, 65, u64::MAX] {
+                        let event = match (ok, action) {
+                            (false, _) => 7,
+                            (true, 3) if known => 8,
+                            (true, 5) if known || same => 9,
+                            (true, 4) if !(1..=64).contains(&value) => 10,
+                            _ => action,
+                        };
+                        let next = if event <= 6 { pc + 1 } else { pc };
+                        assert_eq!(column::range_header_reply(action, pc, ok, known, same, value),
+                            [event, next as u64, if event == 4 { value } else { 0 }]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -14672,6 +14691,10 @@ fn fold_and_quantifier_share_extent_without_sharing_the_delimiter() {
         ("002 =>", "002 ,", "expected =>, got"),
         ("2,s", "2=>s", "expected ,, got"),
         ("002 =>", "18446744073709551616 =>", "expected U64 literal"),
+        ("002 =>", "65 ,", "range must be nonempty and finite"),
+        ("002 =>", "18446744073709551616 ,", "expected U64 literal"),
+        ("i in 0..002 =>", "v in 0..65 ,", "range index v shadows"),
+        ("2,s:U64=0", "2,i:Missing 0", "fold binding shadows"),
     ] {
         let error = front::parse(&src.replace(part, bad)).unwrap_err();
         assert!(error.contains(expected), "{bad}: {error}");
