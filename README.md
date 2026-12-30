@@ -2595,15 +2595,19 @@ The isolated translator and the full compiler follow one
 With module output enabled, the remaining actions write the library,
 driver and standalone program in that order. Without it, only the
 standalone program follows the proof. At each position, Omega returns the
-writer and its output slots. [`render_at`](src/column.rs) renders that
-request. The isolated translator stores the result in its private buffer
-and the full compiler stores it in its staging directory. Omega advances
-only after a receipt matches the current output slot. The same byte limit
+writer and its output slots. [`produce`](src/column.rs) runs the same
+render-and-deliver loop for both consumers. The isolated translator stores the result in its private buffer
+and the full compiler stores it in its staging directory. The [Omega receipt rule](bootstrap/body.omega)
+requires both the target and proof-script slots for a proof delivery, or exactly one expected Rust slot.
+Only then does the writer advance. The same byte limit
 applies to Rust files in both paths.
 The complete definition table precedes both writers. A missing final
 function body therefore fails before an invalid witness in an earlier
 function. The [Omega cursor](bootstrap/ssa.omega) selects the columns of
 both template tables, including position 128, and stops before the next read.
+[Clause scope](bootstrap/statement.omega) also selects prefix protection
+before reading a predicate and restoration after a detached clause. The
+host maintains the node store and cache according to that request.
 The full compiler builds and checks the initial MMB certificate before
 requesting the first Rust file. Omega supplies the ordered verification
 steps and their count. A plain build samples
@@ -2919,10 +2923,11 @@ For each generation, rustc builds the translator with the standard library, seve
 
 Only the isolated translator's `module.rs` files feed the next pair of builds, first from A to B and then from B to C. Each build has a separate source and target directory. All three compilers must emit identical Rust and proof files. B and C each translate all modules with `--finite` and 5,000 differential cases per function. The check compares their native programs, reports, circuits, witnesses and LRAT proofs byte for byte. Both pass their own source file to rustc and remap its embedded path to `/omega/impl.rs`. The default check also compares C's generated modules with the checked-in ones.
 
-The isolated translator appends each output in the shared
-[writer plan](bootstrap/emit.omega) order. The proof step appends the MM0 and
-MM1 pair. Each Rust writer appends one file to the same list. Verus
-checks the complete ordered delivery and that later writes preserve the proof pair.
+Both consumers use the shared [writer plan](bootstrap/emit.omega) and
+[`produce`](src/column.rs). The sink handles the MM0 and MM1 pair or
+one Rust file at a time. Verus checks the complete ordered delivery in either
+mode, assuming the sink faithfully stores the named bytes and acknowledges
+each successful write. Later writes preserve the proof pair.
 The proof action carries the named MM0, MM1 and MMB destinations. The
 full compiler uses those same destinations when compiling a replay segment.
 The [finite artifact templates](bootstrap/program.omega) use the finite

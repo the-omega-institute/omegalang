@@ -21,6 +21,8 @@ pub(crate) enum TranslationError {
     Proof(UnitError),
     Layout(usize, (usize,usize,bool)),
     Capacity(usize),
+    Storage(String),
+    Receipt,
 }
 
 pub const OUTPUT_BYTES: usize = 4096 * 2048;
@@ -31,10 +33,53 @@ pub(crate) enum SourceOutput {
     Rust(usize, Vec<u8>),
 }
 
+pub(crate) struct MemorySink {
+    files: SourceFiles,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
+    impl SourceOutput {
+        spec fn files(self) -> Seq<(usize,Vec<u8>)> {
+            match self {
+                Self::Proof(slots,(mm0,mm1)) => seq![(slots.target,mm0),(slots.script,mm1)],
+                Self::Rust(slot,bytes) => seq![(slot,bytes)],
+            }
+        }
+
+        spec fn receipt(self) -> WriterReceipt {
+            match self {
+                Self::Proof(slots,_) => WriterReceipt { first: slots.target, second: slots.script, count: 2 },
+                Self::Rust(slot,_) => WriterReceipt { first: slot, second: 0, count: 1 },
+            }
+        }
+    }
+
+    pub(crate) trait SourceTrace {
+        spec fn received(&self) -> Seq<(usize,Vec<u8>)>;
+    }
+
+    impl SourceTrace for MemorySink {
+        spec fn received(&self) -> Seq<(usize,Vec<u8>)> { self.files@ }
+    }
+
     pub open spec fn source_rendered(fs: &[Compiled], t: Templates, mode: RustFile, bytes: Seq<u8>) -> bool {
         finished(file_order(fs,mode),true,fs.len(),file_effect(fs,mode,t),seq![],bytes)
+    }
+
+    #[verifier::prophetic]
+    spec fn source_sequence(fs: &[Compiled], p: Templates, t: Templates,
+        genesis: Seq<u8>, tactic: Seq<u8>, files: Seq<(usize,Vec<u8>)>, module: bool) -> bool {
+        &&& 0 < fs.len()
+        &&& files.len() == if module { 5int } else { 3int }
+        &&& forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p,i) && generated_at(t,i)
+        &&& files[0].0 == 4 && files[1].0 == 5
+        &&& complete_proofs(p,fs,genesis,tactic,files[0].1@,files[1].1@)
+        &&& if module {
+            &&& files[2].0 == 2 && source_rendered(fs,t,RustFile::Module,files[2].1@)
+            &&& files[3].0 == 3 && source_rendered(fs,t,RustFile::Driver,files[3].1@)
+            &&& files[4].0 == 7 && source_rendered(fs,t,RustFile::Program,files[4].1@)
+        } else { files[2].0 == 7 && source_rendered(fs,t,RustFile::Program,files[2].1@) }
     }
 
     // One ordered table must account for all five byte streams. In particular
@@ -43,14 +88,7 @@ verus! {
     #[verifier::opaque]
     spec fn translation(fs: &[Compiled], exports: Seq<Compiled>, p: Templates, t: Templates,
                          genesis: Seq<u8>, tactic: Seq<u8>, files: SourceFiles) -> bool {
-        &&& 0 < fs.len() && fs@ == exports
-        &&& files.len() == 5
-        &&& forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p,i) && generated_at(t,i)
-        &&& files[0].0 == 4 && files[1].0 == 5
-        &&& complete_proofs(p,fs,genesis,tactic,files[0].1@,files[1].1@)
-        &&& files[2].0 == 2 && source_rendered(fs,t,RustFile::Module,files[2].1@)
-        &&& files[3].0 == 3 && source_rendered(fs,t,RustFile::Driver,files[3].1@)
-        &&& files[4].0 == 7 && source_rendered(fs,t,RustFile::Program,files[4].1@)
+        fs@ == exports && source_sequence(fs,p,t,genesis,tactic,files@,true)
     }
 
     #[verifier::prophetic]
@@ -58,6 +96,38 @@ verus! {
     spec fn delivered(exports: Seq<Compiled>, genesis: Seq<u8>, tactic: Seq<u8>, files: SourceFiles) -> bool {
         exists|fs: &[Compiled], p: Templates, t: Templates|
             #[trigger] translation(fs,exports,p,t,genesis,tactic,files)
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) trait SourceTrace {}
+#[cfg(not(verus_keep_ghost))]
+impl<T> SourceTrace for T {}
+
+pub(crate) trait SourceHost: SourceTrace {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> r.unwrap() == output.receipt()
+            && final(self).received() == old(self).received() + output.files(),
+    ))]
+    fn receive(&mut self, output: SourceOutput) -> Result<WriterReceipt,TranslationError>;
+}
+
+impl SourceHost for MemorySink {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok(),
+    ))]
+    fn receive(&mut self, output: SourceOutput) -> Result<WriterReceipt,TranslationError> {
+        match output {
+            SourceOutput::Proof(slots,(mm0,mm1)) => {
+                self.files.push((slots.target,mm0));
+                self.files.push((slots.script,mm1));
+                Ok(WriterReceipt { first: slots.target, second: slots.script, count: 2 })
+            }
+            SourceOutput::Rust(slot,bytes) => {
+                self.files.push((slot,bytes));
+                Ok(WriterReceipt { first: slot, second: 0, count: 1 })
+            }
+        }
     }
 }
 
@@ -111,6 +181,59 @@ impl OutputPlan {
         };
         Ok(Some(output))
     }
+
+    // Both consumers follow this walk. The host owns storage and can reject
+    // the proof pair before any Rust writer is called.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires 0 < fs.len(), old(host).received().len() == 0,
+            forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i),
+        ensures r.is_ok() ==> source_sequence(fs,p@,t@,genesis@,tactic@,final(host).received(),self.module),
+    ))]
+    pub(crate) fn produce<H: SourceHost>(&self, fs: &[Compiled], p: &ProofTemplates,
+        t: &RustTemplates, genesis: &[u8], tactic: &[u8], host: &mut H)
+        -> Result<(),TranslationError>
+    {
+        let mut at = 0;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(at <= if self.module { 4usize } else { 2usize }),
+                verus_proof_expr!(0 < fs.len()),
+                verus_proof_expr!(forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i)),
+                verus_proof_expr!(at >= 1 ==> valid_functions(fs)),
+                verus_proof_expr!(host.received().len() == if at == 0 { 0int } else { at + 1 }),
+                verus_proof_expr!(at >= 1 ==> host.received()[0].0 == 4 && host.received()[1].0 == 5
+                    && complete_proofs(p@,fs,genesis@,tactic@,host.received()[0].1@,host.received()[1].1@)),
+                verus_proof_expr!(at >= 2 ==> if self.module {
+                    host.received()[2].0 == 2 && source_rendered(fs,t@,RustFile::Module,host.received()[2].1@)
+                } else { host.received()[2].0 == 7 && source_rendered(fs,t@,RustFile::Program,host.received()[2].1@) }),
+                verus_proof_expr!(at >= 3 ==> host.received()[3].0 == 3 && source_rendered(fs,t@,RustFile::Driver,host.received()[3].1@)),
+                verus_proof_expr!(at >= 4 ==> host.received()[4].0 == 7 && source_rendered(fs,t@,RustFile::Program,host.received()[4].1@)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(4-at);
+            let Some(output) = self.render_at(at,fs,p,t,genesis,tactic)? else {
+                return Ok(());
+            };
+            #[cfg(verus_keep_ghost)]
+            let before: Ghost<Seq<(usize,Vec<u8>)>> = verus_exec_expr!(Ghost(host.received()));
+            #[cfg(verus_keep_ghost)]
+            let rendered: Ghost<SourceOutput> = verus_exec_expr!(Ghost(output));
+            let receipt = host.receive(output)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let after = host.received();
+                assert(ext_equal(after.take(before@.len() as int),before@));
+                if at == 0 {
+                    assert(after[0] == rendered@.files()[0] && after[1] == rendered@.files()[1]);
+                } else {
+                    assert(after[0] == before@[0] && after[1] == before@[1]);
+                    assert(after[at as int + 1] == rendered@.files()[0]);
+                }
+            }
+            if !self.accept_writer(&mut at,receipt) { return Err(TranslationError::Receipt); }
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -127,66 +250,14 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
     };
     let fs = functions.as_slice();
     let plan = outputs(true,false,false,fs.len()).unwrap();
-    let mut at = 0;
     let p = proof_templates();
     let t = rust_templates();
-    let mut files: SourceFiles = Vec::with_capacity(5);
-    loop {
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::invariant([
-            at <= 4,
-            verus_proof_expr!(0 < fs.len() && fs@ == ordered@),
-            verus_proof_expr!(forall|i:int| 0 <= i < 129 ==> #[trigger] proof_column(p@,i) && generated_at(t@,i)),
-            verus_proof_expr!(at >= 1 ==> valid_functions(fs)),
-            plan.module,
-            verus_proof_expr!(files.len() == if at == 0 { 0int } else { at + 1 }),
-            verus_proof_expr!(at >= 1 ==> files[0].0 == 4 && files[1].0 == 5
-                && complete_proofs(p@,fs,genesis@,tactic@,files[0].1@,files[1].1@)),
-            verus_proof_expr!(at >= 2 ==> files[2].0 == 2 && source_rendered(fs,t@,RustFile::Module,files[2].1@)),
-            verus_proof_expr!(at >= 3 ==> files[3].0 == 3 && source_rendered(fs,t@,RustFile::Driver,files[3].1@)),
-            verus_proof_expr!(at >= 4 ==> files[4].0 == 7 && source_rendered(fs,t@,RustFile::Program,files[4].1@)),
-        ]);
-        #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(4-at);
-        let slot = match plan.render_at(at,fs,&p,&t,genesis,tactic)? {
-            Some(SourceOutput::Proof(slots,(mm0,mm1))) => {
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(files.len() == 0 && at == 0); }
-                #[cfg(verus_keep_ghost)]
-                let target: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(mm0@));
-                #[cfg(verus_keep_ghost)]
-                let proof: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(mm1@));
-                files.push((slots.target,mm0));
-                files.push((slots.script,mm1));
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(files[0].1@ == target@ && files[1].1@ == proof@);
-                    assert(complete_proofs(p@,fs,genesis@,tactic@,target@,proof@));
-                }
-                slots.target
-            }
-            Some(SourceOutput::Rust(slot,bytes)) => {
-                #[cfg(verus_keep_ghost)]
-                let before: Ghost<Seq<(usize,Vec<u8>)>> = verus_exec_expr!(Ghost(files@));
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(complete_proofs(p@,fs,genesis@,tactic@,before@[0].1@,before@[1].1@)); }
-                files.push((slot,bytes));
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(ext_equal(files@.take(before@.len() as int),before@));
-                    assert(files[0] == before@[0] && files[1] == before@[1]);
-                }
-                slot
-            }
-            None => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(translation(fs,ordered@,p@,t@,genesis@,tactic@,files)) by { reveal(translation); }
-                    assert(delivered(ordered@,genesis@,tactic@,files)) by { reveal(delivered); }
-                }
-                return Ok(files);
-            }
-        };
-        if !plan.accept_writer(&mut at,slot) { unreachable!(); }
+    let mut host = MemorySink { files: Vec::with_capacity(5) };
+    plan.produce(fs,&p,&t,genesis,tactic,&mut host)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(translation(fs,ordered@,p@,t@,genesis@,tactic@,host.files)) by { reveal(translation); }
+        assert(delivered(ordered@,genesis@,tactic@,host.files)) by { reveal(delivered); }
     }
+    Ok(host.files)
 }

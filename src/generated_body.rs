@@ -3,6 +3,46 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 2u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (2u64 as int) <= (x[5] as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[5] as int) <= (2u64 as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[2] as int) <= (x[4] as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (x[4] as int) <= (x[2] as int) { t2 as int } else { 0u64 as int };
+                let t4 = if (1u64 as int) <= (x[5] as int) { 1u64 as int } else { 0u64 as int };
+                let t5 = if (x[5] as int) <= (1u64 as int) { t4 as int } else { 0u64 as int };
+                let t6 = if (0u64 as int) <= (x[4] as int) { t5 as int } else { 0u64 as int };
+                let t7 = if (x[4] as int) <= (0u64 as int) { t6 as int } else { 0u64 as int };
+                let t8 = if (1u64 as int) <= (x[0] as int) { t3 as int } else { t7 as int };
+                let t9 = if (x[0] as int) <= (1u64 as int) { t8 as int } else { t7 as int };
+                let t10 = if (x[1] as int) <= (x[3] as int) { t9 as int } else { 0u64 as int };
+                let t11 = if (x[3] as int) <= (x[1] as int) { t10 as int } else { 0u64 as int };
+                let t12 = if (0u64 as int) <= (x[0] as int) { 0u64 as int } else { t11 as int };
+                let t13 = if (x[0] as int) <= (0u64 as int) { t12 as int } else { t11 as int };
+                r.1[0] == t13
+            },
+))]
+pub fn omega_writer_reply(x: [u64; 6]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 2u64);
+    let t0 = if 2u64 <= x[5] { 1u64 } else { 0u64 };
+    let t1 = if x[5] <= 2u64 { t0 } else { 0u64 };
+    let t2 = if x[2] <= x[4] { t1 } else { 0u64 };
+    let t3 = if x[4] <= x[2] { t2 } else { 0u64 };
+    let t4 = if 1u64 <= x[5] { 1u64 } else { 0u64 };
+    let t5 = if x[5] <= 1u64 { t4 } else { 0u64 };
+    let t6 = t5;
+    let t7 = if x[4] <= 0u64 { t6 } else { 0u64 };
+    let t8 = if 1u64 <= x[0] { t3 } else { t7 };
+    let t9 = if x[0] <= 1u64 { t8 } else { t7 };
+    let t10 = if x[1] <= x[3] { t9 } else { 0u64 };
+    let t11 = if x[3] <= x[1] { t10 } else { 0u64 };
+    let t12 = 0u64;
+    let t13 = if x[0] <= 0u64 { t12 } else { t11 };
+    (true, [t13])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires 1u64 <= x[0] && x[0] <= 3u64 && x[1] <= 4u64,
     ensures r.0 == (true),
             r.0 ==> {

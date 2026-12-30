@@ -1,5 +1,16 @@
 module compiler::statement;
 
+// Protect the existing predicate prefix before another predicate. Use
+// the word cache only for a shared clause and restore detached clauses.
+fn clause_scope(mode:U64,detached:U64,views:U64) -> Reg[4]
+    witness(mode=0,detached=0,views=0)
+    requires mode<=4 && detached<=1 && views<=1
+    ensures result==[select(mode==0,1,0),detached,
+        select(detached==1,0,views),select(detached==1,2,0)]
+{
+    return [select(mode==0,1,0),detached,select(detached==1,0,views),select(detached==1,2,0)];
+}
+
 // Request a fixed mark (2) or a binding (3). An accepted reply advances,
 // with event 6 carrying the binding. End commits the whole span.
 fn statement_step(want:U64,span:U64,at:U64,ready:U64,seen:U64) -> Reg[4]

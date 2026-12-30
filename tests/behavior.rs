@@ -1524,7 +1524,7 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 expected[..4].copy_from_slice(&[false, finite, module, module]);
                 let plan = column::outputs(module, finite, false, count).unwrap();
                 assert_eq!(plan.slots, expected);
-                use column::{RustFile::*, Writer::*};
+                use column::{RustFile::*, Writer::*, WriterReceipt};
                 let proof = column::ProofFiles { target: 4, script: 5, certificate: 6 };
                 assert_eq!(
                     [proof.target, proof.script, proof.certificate].map(|i| column::OUTPUTS[i].as_str()),
@@ -1538,10 +1538,21 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 let mut at = 0;
                 for (i,writer) in expected_writers.into_iter().flatten().enumerate() {
                     assert_eq!(plan.writer_at(at), Some(writer));
-                    let receipt = match writer { Proof(files) => files.target, Rust(slot, _) => slot };
-                    for wrong in (0..10).chain([usize::MAX]).filter(|&slot| slot != receipt) {
-                        assert!(!plan.accept_writer(&mut at,wrong));
-                        assert_eq!(at,i);
+                    let receipt = match writer {
+                        Proof(files) => WriterReceipt { first: files.target, second: files.script, count: 2 },
+                        Rust(slot, _) => WriterReceipt { first: slot, second: 0, count: 1 },
+                    };
+                    for wrong in (0..10).chain([usize::MAX]) {
+                        for incomplete in [
+                            WriterReceipt { first: wrong, ..receipt },
+                            WriterReceipt { second: wrong, ..receipt },
+                            WriterReceipt { count: wrong, ..receipt },
+                        ] {
+                            if incomplete != receipt {
+                                assert!(!plan.accept_writer(&mut at,incomplete));
+                                assert_eq!(at,i);
+                            }
+                        }
                     }
                     assert!(plan.accept_writer(&mut at,receipt));
                     assert_eq!(at, i+1);
@@ -1550,13 +1561,13 @@ fn build_outputs_keep_the_module_pair_and_restrict_replay_to_one_finite_function
                 }
                 for _ in 0..2 {
                     assert_eq!(plan.writer_at(at), None);
-                    assert!(!plan.accept_writer(&mut at,0));
+                    assert!(!plan.accept_writer(&mut at,WriterReceipt { first: 0, second: 0, count: 0 }));
                     assert_eq!(at, if module { 4 } else { 2 });
                 }
                 for mut past in [4, usize::MAX] {
                     let end = past;
                     assert_eq!(plan.writer_at(past), None);
-                    assert!(!plan.accept_writer(&mut past,4));
+                    assert!(!plan.accept_writer(&mut past,WriterReceipt { first: 4, second: 5, count: 2 }));
                     assert_eq!(past, end);
                 }
                 let expected_checks = if finite {
@@ -2888,6 +2899,60 @@ fn isolated_translation_propagates_the_first_parse_or_witness_failure() {
 }
 
 #[test]
+fn shared_source_walk_stops_at_the_first_failed_or_incomplete_delivery() {
+    use column::{SourceHost, SourceOutput, TranslationError, WriterReceipt};
+
+    struct Sink {
+        receipts: Vec<WriterReceipt>,
+        fail_at: Option<usize>,
+        omit_script: bool,
+    }
+
+    impl SourceHost for Sink {
+        fn receive(&mut self, output: SourceOutput) -> std::result::Result<WriterReceipt,TranslationError> {
+            let receipt = match output {
+                SourceOutput::Proof(slots,(target,script)) => {
+                    assert!(!target.is_empty() && !script.is_empty());
+                    WriterReceipt { first: slots.target, second: slots.script, count: 2 }
+                }
+                SourceOutput::Rust(slot,bytes) => {
+                    assert!(!bytes.is_empty());
+                    WriterReceipt { first: slot, second: 0, count: 1 }
+                }
+            };
+            let index = self.receipts.len();
+            self.receipts.push(receipt);
+            if self.fail_at == Some(index) {
+                return Err(TranslationError::Storage("failed".into()));
+            }
+            if index == 0 && self.omit_script {
+                return Ok(WriterReceipt { second: 0, count: 1, ..receipt });
+            }
+            Ok(receipt)
+        }
+    }
+
+    let fs = front::parse(ADD).unwrap();
+    for module in [false,true] {
+        let plan = column::outputs(module,false,false,fs.len()).unwrap();
+        let expected = if module { &[4,2,3,7][..] } else { &[4,7] };
+        let run = |sink: &mut Sink| plan.produce(&fs,proof::templates(),native::templates(),
+            b"",include_bytes!("../tactics/omega_norm.mm1"),sink);
+        let mut sink = Sink { receipts: Vec::new(), fail_at: None, omit_script: false };
+        run(&mut sink).unwrap();
+        assert_eq!(sink.receipts.iter().map(|r| r.first).collect::<Vec<_>>(),expected);
+        for i in 0..expected.len() {
+            let mut sink = Sink { receipts: Vec::new(), fail_at: Some(i), omit_script: false };
+            assert!(matches!(run(&mut sink),Err(TranslationError::Storage(e)) if e == "failed"));
+            assert_eq!(sink.receipts.len(),i+1);
+        }
+        let mut sink = Sink { receipts: Vec::new(), fail_at: None, omit_script: true };
+        assert!(matches!(run(&mut sink),Err(TranslationError::Receipt)));
+        assert_eq!(sink.receipts.len(),1);
+    }
+}
+
+#[test]
 fn shared_rust_writer_applies_the_byte_limit_before_advancing() {
     let definition = |name: &str| front::Function { name: name.into(), ..Default::default() };
     let count = 256;
@@ -2909,7 +2974,7 @@ fn shared_rust_writer_applies_the_byte_limit_before_advancing() {
             assert_eq!(column::OUTPUTS[slot], "driver.rs");
             assert_eq!(bytes.len(), column::OUTPUT_BYTES);
             assert_eq!(at, 2);
-            assert!(plan.accept_writer(&mut at,slot));
+            assert!(plan.accept_writer(&mut at,column::WriterReceipt { first: slot, second: 0, count: 1 }));
             assert_eq!(at, 3);
         } else {
             assert!(matches!(result, Err(column::TranslationError::Capacity(3))));

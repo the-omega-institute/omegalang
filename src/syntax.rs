@@ -3719,14 +3719,16 @@ pub(crate) struct ReadPlan {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == read.detached, r.1 == (read.views && !read.detached),
-        r.2 == (if read.detached { 2u64 } else { 0 }),
+    requires read.mode <= 4,
+    ensures r.0 == (read.mode == 0), r.1 == read.detached,
+        r.2 == (read.views && !read.detached),
+        r.3 == (if read.detached { 2u64 } else { 0 }),
 ))]
-fn clause_scope(read: ReadPlan) -> (bool,bool,u64) {
-    let (_, [detach,cache,finish]) = generated_operand::omega_clause_scope([
-        read.detached as u64,read.views as u64,
+fn clause_scope(read: ReadPlan) -> (bool,bool,bool,u64) {
+    let (_, [protect,detach,cache,finish]) = generated_statement::omega_clause_scope([
+        read.mode,read.detached as u64,read.views as u64,
     ]);
-    (detach == 1,cache == 1,finish)
+    (protect == 1,detach == 1,cache == 1,finish)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -4313,7 +4315,6 @@ impl<'s,H: Diagnostics> BodyRead<'s,H> {
     fn predicate<'a>(&mut self, at: &mut Cursor<'a>, used: &mut bool, request: ReadPlan)
         -> Result<ClauseRows,String>
     {
-        self.store.protect(false);
         let (rows,_) = read_conditions(&mut self.store,at,&self.names,self.env,request,&[],used)?;
         Ok(rows)
     }
@@ -4322,10 +4323,14 @@ impl<'s,H: Diagnostics> BodyRead<'s,H> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires well_marked(*old(at)), marked_types(*old(at)), names.readable(),
         env.ready(), request.mode <= 4, request.detached ==> !request.views,
+        request.mode == 0 ==> !request.views && !request.detached,
         old(store).coherent(), request.views ==> old(store).frozen@.len() <= old(store).body_len,
     ensures r.is_ok() ==> {
         let rows = r.unwrap().0;
-        &&& final(store).coherent() && final(store).pinned() == old(store).pinned()
+        &&& final(store).coherent()
+        &&& final(store).pinned() == if request.mode == 0 {
+            (old(store).ordered@,old(store).body_len,old(store).base)
+        } else { old(store).pinned() }
         &&& if request.detached { final(store).ordered == old(store).ordered }
             else { r.unwrap().1 == final(store).ordered.len() }
         &&& suffix_of(*old(at),*final(at)) && old(at).position < final(at).position
@@ -4347,7 +4352,8 @@ fn read_conditions<'a,'s,H: Diagnostics>(store: &mut NodeStore<H>, at: &mut Curs
         assert(scope.env.mode == request.mode && scope.env.width == env.width);
         assert(scope.env.prior == if request.calls { env.prior } else { None });
     }
-    let (detach,views,finish) = clause_scope(request);
+    let (protect,detach,views,finish) = clause_scope(request);
+    if protect { store.protect(false); }
     let saved = store.enter(detach,views);
     store.begin(at.position);
     match at.clauses(store,used,scope,guard) {

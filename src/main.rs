@@ -285,7 +285,7 @@ fn compare(
 
 use column::{
     DRIVER_FILE, FINITE_DIR, IMPL_FILE, MODULE_FILE, NATIVE_FILE, OUTPUTS, REPLAY_DIR, REPORT_FILE,
-    SourceOutput, TranslationError,
+    SourceHost, SourceOutput, TranslationError, WriterReceipt,
 };
 
 // verus-boundary f9bcfd56defc7afc16c284435af9df45aec4d9e89a294a44a823fbe798740680 Move the planned files and restore previous outputs on a failed rename.
@@ -338,7 +338,42 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary 2872b1857deeba3602dae4192cc9b36feabaa7a147c56a07eee178c10792f141 Read sources, dispatch tools, verify through L0 and publish files.
+struct FileSink<'a> {
+    out: &'a Path,
+    stage: Option<tempfile::TempDir>,
+}
+
+impl SourceHost for FileSink<'_> {
+    // verus-boundary 79ebb0589e9fda3a4682566e26b2882362af18910c02a3a5b653c29c75bf5931 Store the requested text in staging and verify the initial proof before acknowledging its pair.
+    fn receive(&mut self, output: SourceOutput) -> std::result::Result<WriterReceipt, TranslationError> {
+        let store = TranslationError::Storage;
+        match output {
+            SourceOutput::Proof(slots, pair) => {
+                let initial = proof::proof_text(pair).map_err(store)?;
+                let parent = self.out.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                fs::create_dir_all(parent).map_err(|e| store(io(e)))?;
+                let temp = tempfile::Builder::new()
+                    .prefix("omega-")
+                    .tempdir_in(parent)
+                    .map_err(|e| store(io(e)))?;
+                compile_proof(temp.path(), slots, initial).map_err(store)?;
+                self.stage = Some(temp);
+                Ok(WriterReceipt { first: slots.target, second: slots.script, count: 2 })
+            }
+            SourceOutput::Rust(slot, bytes) => {
+                let dir = self.stage.as_ref()
+                    .ok_or_else(|| store("PROOF_GAP: missing proof stage".into()))?.path();
+                let body = String::from_utf8(bytes).expect("invalid Rust file");
+                fs::write(dir.join(&OUTPUTS[slot]), body).map_err(|e| store(io(e)))?;
+                Ok(WriterReceipt { first: slot, second: 0, count: 1 })
+            }
+        }
+    }
+}
+
+// verus-boundary e3286fe7bc072e52c0c8e4117f563990f6fa168d7c1f8a030c3d9c7dd62b37fe Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join(&OUTPUTS[FINITE_DIR]).try_exists().map_err(io)?
         || o.out.join(&OUTPUTS[REPLAY_DIR]).try_exists().map_err(io)?
@@ -385,50 +420,21 @@ fn build(o: Options) -> Result<Value> {
         })?;
     }
     std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
-    let mut stage = None;
-    let mut writer_at = 0;
-    loop {
-        let slot = match plan.render_at(writer_at, &funcs, proof::templates(), native::templates(),
-            genesis, proof::TACTIC)
-        {
-            Ok(Some(SourceOutput::Proof(slots, pair))) => {
-                let initial = proof::proof_text(pair)?;
-                let parent = o
-                    .out
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new("."));
-                fs::create_dir_all(parent).map_err(io)?;
-                let temp = tempfile::Builder::new()
-                    .prefix("omega-")
-                    .tempdir_in(parent)
-                    .map_err(io)?;
-                compile_proof(temp.path(), slots, initial)?;
-                stage = Some(temp);
-                slots.target
-            }
-            Ok(Some(SourceOutput::Rust(slot, bytes))) => {
-                let dir = stage.as_ref().ok_or("PROOF_GAP: missing proof stage")?.path();
-                let body = String::from_utf8(bytes).expect("invalid Rust file");
-                fs::write(dir.join(&OUTPUTS[slot]), body).map_err(io)?;
-                slot
-            }
-            Ok(None) => break,
-            Err(TranslationError::Proof(e)) => return Err(proof::unit_error(&funcs,e)),
-            Err(TranslationError::Capacity(slot)) => {
-                return Err(format!("CAPACITY: {} byte {}", OUTPUTS[slot], proof::OUTPUT_BYTES));
-            }
-            Err(TranslationError::Layout(_, e)) => {
-                emit::check_layout(Err(e));
-                unreachable!();
-            }
-            Err(TranslationError::Parse(e)) => return Err(e),
-        };
-        if !plan.accept_writer(&mut writer_at, slot) {
-            return Err("PROOF_GAP: writer receipt does not match the current output".into());
+    let mut sink = FileSink { out: &o.out, stage: None };
+    match plan.produce(&funcs, proof::templates(), native::templates(), genesis, proof::TACTIC, &mut sink) {
+        Ok(()) => {}
+        Err(TranslationError::Proof(e)) => return Err(proof::unit_error(&funcs,e)),
+        Err(TranslationError::Capacity(slot)) => {
+            return Err(format!("CAPACITY: {} byte {}", OUTPUTS[slot], proof::OUTPUT_BYTES));
         }
+        Err(TranslationError::Layout(_, e)) => {
+            emit::check_layout(Err(e));
+            unreachable!();
+        }
+        Err(TranslationError::Parse(e) | TranslationError::Storage(e)) => return Err(e),
+        Err(TranslationError::Receipt) => return Err("PROOF_GAP: writer receipt does not match the current output".into()),
     }
-    let stage = stage.ok_or("PROOF_GAP: missing proof stage")?;
+    let stage = sink.stage.ok_or("PROOF_GAP: missing proof stage")?;
     let dir = stage.path();
     let report = differential(&funcs, o.count, dir, &plan, replay)?;
     fs::write(dir.join(&OUTPUTS[REPORT_FILE]), report.to_string()).map_err(io)?;

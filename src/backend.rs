@@ -4641,6 +4641,13 @@ pub enum Writer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WriterReceipt {
+    pub first: usize,
+    pub second: usize,
+    pub count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckStage {
     Circuit,
     Sample(bool),
@@ -4684,10 +4691,20 @@ verus! {
         else { None }
     }
 
-    pub(super) open spec fn writer_accepts(writer: Option<Writer>, slot: usize) -> bool {
+    pub(super) open spec fn writer_slot(writer: Option<Writer>, slot: usize) -> bool {
         match writer {
             Some(Writer::Proof(files)) => slot == files.target,
             Some(Writer::Rust(file,_)) => slot == file,
+            None => false,
+        }
+    }
+
+    pub(super) open spec fn writer_accepts(writer: Option<Writer>, receipt: WriterReceipt) -> bool {
+        match writer {
+            Some(Writer::Proof(files)) =>
+                receipt.first == files.target && receipt.second == files.script && receipt.count == 2,
+            Some(Writer::Rust(file,_)) =>
+                receipt.first == file && receipt.second == 0 && receipt.count == 1,
             None => false,
         }
     }
@@ -4695,7 +4712,7 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.0 == planned_writer(module,pos),
-        r.1 == if writer_accepts(r.0,ack) { pos + 1 } else { pos as int },
+        r.1 == if writer_slot(r.0,ack) { pos + 1 } else { pos as int },
 ))]
 fn writer_step(module: bool, pos: usize, ack: usize) -> (Option<Writer>,usize) {
     use Writer::*;
@@ -4733,14 +4750,22 @@ impl OutputPlan {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == writer_accepts(planned_writer(self.module,*old(at)),slot),
+        ensures r == writer_accepts(planned_writer(self.module,*old(at)),receipt),
             *final(at) == if r { *old(at) + 1 } else { *old(at) as int },
     ))]
-    pub(crate) fn accept_writer(&self, at: &mut usize, slot: usize) -> bool {
-        let (_,next) = writer_step(self.module,*at,slot);
-        let accepted = next != *at;
+    pub(crate) fn accept_writer(&self, at: &mut usize, receipt: WriterReceipt) -> bool {
+        let (kind,target,script) = match self.writer_at(*at) {
+            Some(Writer::Proof(files)) => (1,files.target,files.script),
+            Some(Writer::Rust(slot,_)) => (2,slot,0),
+            None => (0,0,0),
+        };
+        let (_, [accepted]) = generated_body::omega_writer_reply([
+            kind,target as u64,script as u64,receipt.first as u64,receipt.second as u64,receipt.count as u64,
+        ]);
+        if accepted == 0 { return false; }
+        let (_,next) = writer_step(self.module,*at,receipt.first);
         *at = next;
-        accepted
+        true
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
