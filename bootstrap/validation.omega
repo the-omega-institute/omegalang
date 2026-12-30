@@ -224,3 +224,30 @@ fn validation_reply(pos:U64,phase:U64,failed:U64,index:U64,detail:U64) -> Reg[4]
     let error=select(phase==0,4,select(phase<=2,1,select(phase==4,4,select(phase==6,3,2))));
     return [select(failed==0,0,error),select(failed==0,pos+1,pos),index,detail];
 }
+
+// Name / inputs / opening marker and signature / witnesses share one walk.
+// The returned cursor effect is checked against the actual read before
+// committing the successor. Action 6 delivers the complete header.
+fn header_route(full:U64,at:U64,given:U64) -> Reg[3]
+    witness(full=1,at=1,given=0) requires full<=1 && at<=3 && given<=1
+    ensures result[0]==select(full==1,select(at==0,1,select(at==1,2,select(at==2,5,6))),
+        select(at==0,3,select(at==1,4,6)))
+        && result[1]==select(result[0]==1,1,select(result[0]==5,1,
+            select(result[0]==4,select(given==0,2,3),3)))
+        && result[2]==select(result[0]==6,at,at+1)
+{
+    let action=select(full==1,select(at==0,1,select(at==1,2,select(at==2,5,6))),
+        select(at==0,3,select(at==1,4,6)));
+    let effect=select(action==1,1,select(action==5,1,select(action==4,select(given==0,2,3),3)));
+    return [action,effect,select(action==6,at,at+1)];
+}
+
+// A terminal cursor cannot substitute for a missing header or witness read.
+fn header_done(full:U64,at:U64,first:U64,second:U64,body:U64) -> U64
+    witness(full=1,at=3,first=1,second=1,body=12) requires full<=1
+    ensures result==select(at==select(full==1,3,2),
+        select(first==1,select(second==1,select(body==select(full==1,12,0),1,0),0),0),0)
+{
+    return select(at==select(full==1,3,2),
+        select(first==1,select(second==1,select(body==select(full==1,12,0),1,0),0),0),0);
+}

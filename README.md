@@ -2948,6 +2948,14 @@ scan or declaration preserves its original diagnostic.
 At the binary source boundary both consumers read at most 65,536 bytes and
 use the same generated capacity decision before decoding UTF-8. Invalid
 UTF-8 reports the first invalid byte; an oversized source reports capacity.
+The shared header route in [validation.omega](bootstrap/validation.omega)
+requests the function name, signature, input witnesses and body marker in
+the appropriate reader. The host checks the actual cursor effect and
+requires the accepted records at delivery. Missing witnesses consume no
+tokens. Name resolution, field reads, text indices, call lookup and
+function-table requests follow their generated request until its terminal
+reply. The [emit rule](bootstrap/emit.omega) also orders the punctuation
+and numeric fragments for list entries and individual Rust operands.
 
 Only the isolated translator's `module.rs` files feed the next pair of builds, first from A to B and then from B to C. Each build has a separate source and target directory. All three compilers must emit identical Rust and proof files. B and C each translate all modules with `--finite` and 5,000 differential cases per function. The check compares their native programs, reports, circuits, witnesses and LRAT proofs byte for byte. Both pass their own source file to rustc and remap its embedded path to `/omega/impl.rs`. The default check also compares C's generated modules with the checked-in ones.
 

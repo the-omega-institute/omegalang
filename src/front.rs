@@ -194,7 +194,7 @@ impl<'a> column::Cursor<'a> {
     fn peek(&self) -> &'a str {
         self.tokens.first().map_or("", |t| t.raw)
     }
-    // verus-boundary 885028c88d0e404db3cb3f6f23b4e8586b50411c0ff1c27e3a7d004ac98bc7da Render the first rejected signature field or type using its original token.
+    // verus-boundary f43fd037a6f9250e8ddd4f2040b50b218c9a8752b82089b967e995a8cba04953 Render the first rejected signature field or type using its original token.
     fn signature_error(word: &str, e: SignatureError<'_>) -> String {
         match e {
             SignatureError::Mark(n, got) => format!("PARSE_ERROR: expected {}, got {got:?}", spelling(0, n as usize)),
@@ -203,6 +203,7 @@ impl<'a> column::Cursor<'a> {
             SignatureError::Unknown => "TYPE_ERROR: unknown type".into(),
             SignatureError::Duplicate => "TYPE_ERROR: duplicate parameter".into(),
             SignatureError::Continuation => "PARSE_ERROR: expected another parameter or a return type".into(),
+            SignatureError::Receipt => "PROOF_GAP: incomplete header read".into(),
             SignatureError::Witness(name, error) => match error {
                 column::InputError::Name => format!("PARSE_ERROR: expected {}, got {:?}", name, word),
                 column::InputError::Mark(n) => format!("PARSE_ERROR: expected {}, got {:?}", spelling(0, n as usize), word),

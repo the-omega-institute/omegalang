@@ -16396,6 +16396,22 @@ fn opening_binds_the_exact_state_type_and_stops_after_requires() {
 }
 
 #[test]
+fn generated_header_route_controls_the_exact_cursor_effect() {
+    for full in [false,true] {
+        for given in [false,true] {
+            let expected = if full {
+                [[1,1,1],[2,3,2],[5,1,3],[6,3,3]]
+            } else {
+                [[3,3,1],[4,if given {3} else {2},2],[6,3,2],[6,3,3]]
+            };
+            for (phase, route) in expected.into_iter().enumerate() {
+                assert_eq!(column::header_route(full,phase as u64,given),route);
+            }
+        }
+    }
+}
+
+#[test]
 fn signature_witness_preserves_inputs_across_every_natural_width() {
     use column::{Atom::Param, Cursor};
     for bits in 1usize..=4096 {
