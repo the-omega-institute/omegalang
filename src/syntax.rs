@@ -2976,45 +2976,15 @@ fn statement_effect(kind: u64, first_end: u64, last_end: u64) -> [u64;6] {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires bind <= 1, reply <= 2,
-    ensures r == if bind == 0 || reply == 1 { 2int } else if reply == 0 { 1 } else { 0 },
+    requires bind <= 1, lookup <= 2, trailer <= 2,
+    ensures r == if bind == 1 && lookup == 0 { 1int }
+        else if bind == 1 && lookup == 2 { 0 }
+        else if trailer == 0 { 2 }
+        else if trailer == 2 { 5 }
+        else if bind == 1 { 3 } else { 4 },
 ))]
-pub(crate) fn statement_commit(bind: u64, reply: u64) -> u64 {
-    generated_delivery::omega_statement_commit([bind,reply]).1[0]
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires old(names).readable(), bind <= 1, bind == 1 ==> name.is_some(),
-        value.lanes.len() > 0, value.bits <= 4096,
-    ensures final(names).readable(),
-        if bind == 0 { r == Ok(Some(value)) && *final(names) == *old(names) }
-        else {
-            let key = name.unwrap().spec_bytes();
-            if old(names).contains(key) || old(names).values.len() >= 4096 {
-                r == Err(()) && *final(names) == *old(names)
-            } else {
-                r == Ok(None) && installed(*old(names),*final(names),key,value)
-            }
-        },
-))]
-fn bind_statement(names: &mut Symbols<Value>, name: Option<&str>, value: Value, bind: u64)
-    -> Result<Option<Value>,()>
-{
-    if statement_commit(bind,0) == 2 { return Ok(Some(value)); }
-    let mut key = Vec::new();
-    key.extend_from_slice(name.unwrap().as_bytes());
-    #[cfg(verus_keep_ghost)]
-    proof! { assert(key@ == name.unwrap().spec_bytes()); }
-    let inserted = names.bind(key,value).is_some();
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if inserted {
-            assert(ext_equal(names.keys@.drop_last(),old(names).keys@));
-            assert(installed(*old(names),*names,name.unwrap().spec_bytes(),value));
-            names.readable_result(*old(names),value);
-        }
-    }
-    if statement_commit(bind,2 - inserted as u64) == 2 { Ok(None) } else { Err(()) }
+pub(crate) fn statement_commit(bind: u64, lookup: u64, trailer: u64) -> u64 {
+    generated_delivery::omega_statement_commit([bind,lookup,trailer]).1[0]
 }
 
 #[derive(Debug)]
@@ -3324,11 +3294,71 @@ verus! {
 
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires well_marked(*old(self)), marked_types(*old(self)), old(names).readable(),
+            bind <= 1, bind == 1 ==> captured.is_some(),
+            value.lanes.len() > 0, value.bits <= 4096, 1 <= closing.len() <= 3,
+            forall|i:int| 0 <= i < closing.len() ==> 1 <= #[trigger] closing[i] < 40,
+        ensures final(names).readable(),
+            r.is_err() ==> *final(self) == *old(self) && *final(names) == *old(names),
+            (r == Err(StatementError::Reassignment)) == (bind == 1
+                && (old(names).contains(captured.unwrap().spec_bytes()) || old(names).values.len() >= 4096)),
+            r.is_err() && r.unwrap_err() != StatementError::Reassignment ==>
+                exists|i:int| #[trigger] first_bad_mark(old(self).tokens@,closing@,binding,r.unwrap_err(),i),
+            r.is_ok() ==> {
+                &&& suffix_of(*old(self),*final(self))
+                &&& final(self).position == old(self).position + closing.len()
+                &&& closing.len() <= old(self).tokens.len()
+                &&& forall|i:int| 0 <= i < closing.len() ==> #[trigger] old(self).tokens[i].body == closing[i]
+                &&& if bind == 1 {
+                    r == Ok(None) && installed(*old(names),*final(names),captured.unwrap().spec_bytes(),value)
+                } else { r == Ok(Some(value)) && *final(names) == *old(names) }
+            },
+    ))]
+    fn complete_statement(&mut self, names: &mut Symbols<Value>, captured: Option<&str>,
+        value: Value, bind: u64, closing: &[u64], binding: Option<(&[u8],u64)>)
+        -> Result<Option<Value>,StatementError<'a>>
+    {
+        let name = captured.unwrap_or("");
+        let (admitted, slot) = if statement_commit(bind,0,0) == 1 {
+            names.resolve_symbol(name.as_bytes(),true)
+        } else { (None,0) };
+        let lookup = if bind == 0 { 0 } else if admitted.is_some() { 1 } else { 2 };
+        if statement_commit(bind,lookup,0) == 0 { return Err(StatementError::Reassignment); }
+        let trailer = self.statement_marks(closing,binding);
+        let reply = if trailer.is_ok() { 1 } else { 2 };
+        match statement_commit(bind,lookup,reply) {
+            3 => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(bind == 1 && admitted.is_some());
+                    assert(names.gap(name.spec_bytes(),slot as int));
+                }
+                let mut key = Vec::new();
+                key.extend_from_slice(name.as_bytes());
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(key@ == name.spec_bytes()); }
+                names.insert(slot,key,value);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(ext_equal(names.keys@.drop_last(),old(names).keys@));
+                    assert(installed(*old(names),*names,name.spec_bytes(),value));
+                    names.readable_result(*old(names),value);
+                }
+                Ok(None)
+            }
+            4 => Ok(Some(value)),
+            5 => Err(trailer.unwrap_err()),
+            _ => unreachable!(),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(host).coherent(), well_marked(*old(self)), marked_types(*old(self)), branch <= 2, old(names).readable(),
             env.ready(), old(fault)@.is_none(),
             env.mode == 0, env.prior == if branch == 2 { None } else { original@ },
             statement_plan(if old(self).tokens.len() == 0 { 0 } else { old(self).tokens[0].body },branch,code),
         ensures final(host).coherent(), final(host).pinned() == old(host).pinned(),
+            r.is_err() ==> *final(names) == *old(names),
             r.is_err() ==> {
             let ts = old(self).tokens@;
             let err = r.unwrap_err();
@@ -3359,8 +3389,7 @@ impl<'a> Cursor<'a> {
                     &&& if code[0] == 1 && (scope.contains(ts[1].raw.spec_bytes()) || scope.values.len() >= 4096) {
                         err == StatementError::Reassignment && *final(names) == scope
                     } else {
-                        &&& if code[0] == 1 { installed(scope,*final(names),ts[1].raw.spec_bytes(),v) }
-                            else { *final(names) == scope }
+                        &&& *final(names) == scope
                         &&& exists|i:int| #[trigger] first_bad_mark(final(self).tokens@,post,env.binding,err,i)
                     }
                 }
@@ -3446,23 +3475,10 @@ impl<'a> Cursor<'a> {
             if bind == 1 { assert(captured.unwrap().spec_bytes() == old(self).tokens@[1].raw.spec_bytes()); }
             assert(*names == *old(names) && value == log@.last().3);
         }
-        let result = match bind_statement(names,captured,value,bind) {
-            Ok(result) => result,
-            Err(()) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(bind == 1 && code[0] == 1);
-                    assert(*names == *old(names));
-                    assert(old(names).contains(old(self).tokens@[1].raw.spec_bytes())
-                        || old(names).values.len() >= 4096);
-                }
-                return Err(StatementError::Reassignment);
-            }
-        };
-
         #[cfg(verus_keep_ghost)]
         let tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
-        self.statement_marks(&code[last as usize..last_end as usize],env.binding)?;
+        let result = self.complete_statement(names,captured,value,bind,
+            &code[last as usize..last_end as usize],env.binding)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             suffix_step(*old(self),tail@,*self);
@@ -3543,10 +3559,10 @@ impl<'a> Cursor<'a> {
             let entry: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
             let ts = self.tokens;
             let code = statement(body_mark(ts, 0), branch);
-            let action = generated_validation::omega_block_names([
-                code[0],count as u64,names.values.len() as u64,
+            let prepare = generated_validation::omega_block_names([
+                code[0],count as u64,names.values.len() as u64,0,
             ]).1[0];
-            if action == 1 { saved.extend_from_slice(&names.order); }
+            if prepare == 1 { saved.extend_from_slice(&names.order); }
             #[cfg(verus_keep_ghost)]
             let prior: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(*names));
             #[cfg(verus_keep_ghost)]
@@ -3555,30 +3571,36 @@ impl<'a> Cursor<'a> {
                 #[cfg(verus_keep_ghost)] branch,
                 #[cfg(verus_keep_ghost)] original,
                 #[cfg(verus_keep_ghost)] log,
-                #[cfg(verus_keep_ghost)] &mut fault)?;
+                #[cfg(verus_keep_ghost)] &mut fault);
+            let reply = match &result { Ok(None) => 1, Ok(Some(_)) => 2, Err(_) => 3 };
+            let action = generated_validation::omega_block_names([
+                code[0],count as u64,names.values.len() as u64,reply,
+            ]).1[0];
             #[cfg(verus_keep_ghost)]
             proof! {
-                suffix_step(*old(self), entry@, *self);
-                type_suffix(*old(self), entry@, *self);
-                let i = entry@.position - old(self).position;
-                let ts = entry@.tokens;
-                let all = old(self).tokens;
-                let j = log@.last().1 - entry@.position;
-                assert(ts[0] == all[i]);
-                assert(ts[j] == all[i+j]);
-                if result.is_none() {
-                    assert(ts[1] == all[i+1]);
-                    assert(ts[2] == all[i+2]);
-                    assert(names.values.len() == prior@.values.len() + 1);
-                    assert(saved@ == old(names).order@);
-                    assert(log@.last().2 == prior@);
-                    assert(ext_equal(names.keys@.take(count as int),prior@.keys@.take(count as int)));
-                    assert(ext_equal(names.values@.take(count as int),prior@.values@.take(count as int)));
-                    extend_locals(all@,old(self).position as int,*old(names),log@,
-                        *names,self.position as int,env.binding);
-                } else {
-                    let (start,end,_,_) = log@.last();
-                    lift_return(*old(self),entry@,branch,start as int,end as int,self.position as int);
+                if result.is_ok() {
+                    suffix_step(*old(self), entry@, *self);
+                    type_suffix(*old(self), entry@, *self);
+                    let i = entry@.position - old(self).position;
+                    let ts = entry@.tokens;
+                    let all = old(self).tokens;
+                    let j = log@.last().1 - entry@.position;
+                    assert(ts[0] == all[i]);
+                    assert(ts[j] == all[i+j]);
+                    if reply == 1 {
+                        assert(ts[1] == all[i+1]);
+                        assert(ts[2] == all[i+2]);
+                        assert(names.values.len() == prior@.values.len() + 1);
+                        assert(saved@ == old(names).order@);
+                        assert(log@.last().2 == prior@);
+                        assert(ext_equal(names.keys@.take(count as int),prior@.keys@.take(count as int)));
+                        assert(ext_equal(names.values@.take(count as int),prior@.values@.take(count as int)));
+                        extend_locals(all@,old(self).position as int,*old(names),log@,
+                            *names,self.position as int,env.binding);
+                    } else {
+                        let (start,end,_,_) = log@.last();
+                        lift_return(*old(self),entry@,branch,start as int,end as int,self.position as int);
+                    }
                 }
             }
             if action >= 2 {
@@ -3594,7 +3616,11 @@ impl<'a> Cursor<'a> {
                     assert(names.order@ == old(names).order@);
                     names.same_index(*old(names));
                 }
-                return Ok(result.unwrap());
+                return match result {
+                    Ok(Some(value)) => Ok(value),
+                    Err(error) => Err(error),
+                    _ => unreachable!(),
+                };
             }
         }
     }
@@ -14143,5 +14169,78 @@ impl<'a> Cursor<'a> {
             assert(inputs.complete(*old(self),*self,binding,*types,initial));
         }
         Ok(inputs)
+    }
+}
+
+#[cfg(test)]
+mod statement_tests {
+    use super::*;
+    use crate::front::{Messages, lex};
+
+    #[test]
+    fn incomplete_local_never_enters_the_scope() {
+        let types = symbols();
+        let env = EvalScope {
+            types: &types, binding: None, pair: false, width: 64, prior: None, mode: 0,
+        };
+        let mut names = symbols();
+        let mut host = node_store((Messages, 0));
+        let mut used = false;
+        for (source, expected) in [
+            ("let prior=1;", None),
+            ("let next=prior}", Some(("}", false))),
+            ("let prior=prior}", Some(("}", true))),
+            ("let next=prior;", None),
+        ] {
+            let tokens = lex(source).unwrap();
+            let mut at = Cursor { tokens: &tokens, position: 0 };
+            let result = at.read_statement(
+                &mut names, &mut host, &mut used, statement(tokens[0].body, 0), env,
+            );
+            match expected {
+                None => assert!(matches!(result, Ok(None)), "{source}"),
+                Some((raw, false)) => {
+                    assert!(matches!(result, Err(StatementError::Mark(3, got)) if got == raw));
+                    assert!(names.get("next").is_none());
+                    assert_eq!(at.tokens[0].raw, raw);
+                }
+                Some((raw, true)) => {
+                    assert!(matches!(result, Err(StatementError::Reassignment)));
+                    assert_eq!(at.tokens[0].raw, raw);
+                }
+            }
+            assert_eq!(names.get("prior").unwrap().lanes, [Atom::Const(1)]);
+        }
+        assert_eq!(names.get("next").unwrap().lanes, [Atom::Const(1)]);
+    }
+
+    #[test]
+    fn failed_block_restores_its_entry_scope() {
+        let types = symbols();
+        let env = EvalScope {
+            types: &types, binding: None, pair: false, width: 64, prior: None, mode: 0,
+        };
+        let read = ReadPlan { calls: true, mode: 0, detached: false, views: false };
+        let mut names = symbols();
+        names.bind(b"z".to_vec(), Value { reg: false, bits: 64, lanes: vec![Atom::Param(0)] });
+        names.bind(b"a".to_vec(), Value { reg: false, bits: 64, lanes: vec![Atom::Param(1)] });
+        let original = names.order.clone();
+        for (source, ok) in [
+            ("let b=z; return b}", false),
+            ("let b=z; let m=a; return m;}", true),
+            ("let b=z; let m=missing; return m;}", false),
+            ("let b=z; let b=b}", false),
+            ("return a;}", true),
+        ] {
+            let tokens = lex(source).unwrap();
+            let mut at = Cursor { tokens: &tokens, position: 0 };
+            let mut host = node_store((Messages, 2));
+            let result = at.read_block(&mut names, &mut host, &mut false, 0, read, env);
+            assert_eq!(result.is_ok(), ok, "{source}");
+            assert_eq!(names.order, original, "{source}");
+            assert_eq!(names.get("z").unwrap().lanes, [Atom::Param(0)]);
+            assert_eq!(names.get("a").unwrap().lanes, [Atom::Param(1)]);
+            assert!(names.get("b").is_none() && names.get("m").is_none());
+        }
     }
 }

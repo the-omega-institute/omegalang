@@ -6,14 +6,17 @@ fn countdown_commit(pos:U64,saved:U64) -> Reg[2]
     return [select(saved==4,1,0),select(saved==4,pos+22,pos)];
 }
 
-// 0 continues, 1 saves the parameter index before the first local.
-// Both 2 and 3 return. Only 3 restores an index interleaved with locals.
-fn block_names(action:U64,base:U64,rows:U64) -> U64
-    witness(action=1,base=2,rows=2)
-    requires action<=2 && base<=rows && rows<=4096
-    ensures result==select(base==rows,action,select(action==2,3,0))
+// Before a statement, save the parameter index before the first local.
+// An accepted local continues. A returned value and an error both exit
+// and restore the saved index whenever the block added a local.
+fn block_names(kind:U64,base:U64,rows:U64,reply:U64) -> U64
+    witness(kind=1,base=2,rows=3,reply=3)
+    requires kind<=2 && base<=rows && rows<=4096 && reply<=3
+    ensures result==select(reply==0,select(kind==1,select(base==rows,1,0),0),
+        select(reply==1,0,select(base==rows,2,3)))
 {
-    return select(base==rows,action,select(action==2,3,0));
+    return select(reply==0,select(kind==1,select(base==rows,1,0),0),
+        select(reply==1,0,select(base==rows,2,3)));
 }
 
 // The same opcode has different meanings in the body and saved contract.

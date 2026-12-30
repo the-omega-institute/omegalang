@@ -884,36 +884,36 @@ including the failed token and the unchanged cursor on a mismatch.
 The [statement grammar](bootstrap/body.omega) gives the required tokens.
 [Omega's execution rule](bootstrap/delivery.omega) returns both token
 ranges and the local installation flag in one request. After the expression,
-Omega requests a binding or the closing range. The binding reply determines
-whether the reader reports a duplicate or proceeds to the closing tokens.
+Omega requests a vacancy check for a local before reading the closing range.
+The lookup reply determines whether the reader reports a duplicate or reads the
+closing tokens. Only a successful closing reply installs the local or returns
+the expression value.
 Suppose `x` is
 already in scope. In `let x=missing` the unknown name comes first. Fixing
 the right side to `x` exposes the duplicate. With a fresh destination,
 `let y=x` reaches the missing semicolon. The statement reader calls the
 expression evaluator directly with the current names and cursor. Verus
 checks the first failure and follows the evaluator's register flag, width
-and ordered words into the new binding or return. The trace exists only
-in the proof.
+and ordered words into the new binding or return. A failed statement preserves
+its entry name table. The trace exists only in the proof.
 
-Rust checks each requested token slice and runs the selected action.
-After the closing tokens match, the reader returns the statement result. Grouped
+Rust checks each requested token slice and runs the selected action. Grouped
 conditions have their own cursor for scanning and closing parentheses.
 
 Each branch has its own locals.
 [Omega](bootstrap/validation.omega) requests a copy of the sorted parameter
 index before the first `let`. Later bindings reuse that snapshot. The
-return action either leaves the index alone or drops the local rows and
-restores the index. The evaluator supplies the value for that action.
+actual return or error ends the block. Omega decides whether to drop local
+rows and restore the original index before delivering that outcome.
 
 The [body reader](src/syntax.rs) runs the block in the mode selected by
 [Omega](bootstrap/validation.omega) and takes its return value directly.
 For `let t=y; return [x,t];`, the second word must come from `y` even
 when the contract asks for `[x,x]`. The mismatch reaches the proof checker.
 Verus checks the consumed spans, binding order, return value, flag and
-closing tokens. It proves that a successful block restores the original
-parameter names, values and index. [Rust](src/front.rs) supplies the
-initial environment. A parse
-error discards the entire definition.
+closing tokens. The checked exit restores the original parameter names,
+values and index on both outcomes. [Rust](src/front.rs) supplies the initial
+environment. A parse error discards the entire definition.
 
 For `let q=p; let k=axis; return q[k];`, the [name resolver](bootstrap/decl.omega)
 selects the binding for both `q` and `k`. Inside brackets an expansion index

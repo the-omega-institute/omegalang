@@ -306,9 +306,21 @@ fn local_errors_precede_the_saved_group_close_and_contract_suffix() {
 fn block_checks_rhs_before_binding_and_then_checks_terminator() {
     let plan = front::parse(include_str!("../bootstrap/delivery.omega")).unwrap();
     let commit = finite::encode(plan.iter().find(|f| f.name == "statement_commit").unwrap()).unwrap();
-    for (bind, reply, expected) in [(0,0,2), (0,1,2), (0,2,2), (1,0,1), (1,1,2), (1,2,0)] {
-        assert_eq!(column::statement_commit(bind,reply),expected);
-        assert_eq!(commit.observe(&[bind,reply]).unwrap(),(true,vec![expected]));
+    for bind in 0..=1 {
+        for lookup in 0..=2 {
+            for trailer in 0..=2 {
+                let expected = match (bind, lookup, trailer) {
+                    (1,0,_) => 1,
+                    (1,2,_) => 0,
+                    (_,_,0) => 2,
+                    (_,_,2) => 5,
+                    (1,1,1) => 3,
+                    _ => 4,
+                };
+                assert_eq!(column::statement_commit(bind,lookup,trailer),expected);
+                assert_eq!(commit.observe(&[bind,lookup,trailer]).unwrap(),(true,vec![expected]));
+            }
+        }
     }
 
     let head = "fn f(x:U64)->U64 witness(x=3) requires x<=4 ensures result==x {";
