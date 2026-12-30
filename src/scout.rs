@@ -246,9 +246,10 @@ fn replay(f: &Function, args: &[u64]) -> Result<Option<String>> {
     Ok(None)
 }
 
-// verus-boundary 6d096a403808d737ccc9b1848324c2f4a61f1c1e22707a835bfc0e893c1368f6 Dispatch the solver and convert its replies to witness inputs or CLI diagnostics.
-pub fn prepare(
-    f: &mut Function,
+// verus-boundary c7add6c7cc7c946461405cb62f7585bf791dda1f97c9ffe02deb78cce82d11dc Dispatch the solver and convert its replies to a candidate witness or CLI diagnostics while borrowing the original SSA.
+pub(crate) fn prepare_witness(
+    f: &Function,
+    replacement: &mut Option<Vec<u64>>,
     mut execute: impl FnMut(&str, &[&str], &str, Duration) -> Result<Reply>,
 ) -> Result<()> {
     let mut solve = |f: &Function, bug: bool| {
@@ -267,23 +268,24 @@ pub fn prepare(
     let mut counterexample = None;
     let mut failure = None;
     loop {
+        let witness = replacement.as_deref().unwrap_or(&f.witness);
         let ok = match state {
             0 => true,
             1 => {
                 if let Some(values) = solve(f, false)? {
                     replay(f, &values)?;
-                    f.witness = values;
+                    *replacement = Some(values);
                     true
                 } else {
                     false
                 }
             }
             2 => {
-                gap = proof::validate(f).err();
+                gap = proof::validate_count(f, witness.len()).err();
                 gap.is_none()
             }
             3 => {
-                failure = replay(f, &f.witness).ok().flatten();
+                failure = replay(f, witness).ok().flatten();
                 true
             }
             4 => {
@@ -297,7 +299,7 @@ pub fn prepare(
             6 => return Err("VACUOUS_PRECONDITION: solver found no witness".into()),
             7 => return Err(gap.unwrap()),
             8 => {
-                let values = counterexample.as_ref().unwrap_or(&f.witness);
+                let values = counterexample.as_deref().unwrap_or(witness);
                 return Err(format!(
                     "COUNTEREXAMPLE:{}",
                     serde_json::json!({"function":f.name,"args":values,"failure":failure.unwrap()})
@@ -307,7 +309,21 @@ pub fn prepare(
             _ => unreachable!(),
         };
         state = column::scout_step(
-            state, f.witness.len(), f.inputs, f.countdown.is_some(), ok, failure.is_some(),
+            state, replacement.as_deref().unwrap_or(&f.witness).len(), f.inputs,
+            f.countdown.is_some(), ok, failure.is_some(),
         );
     }
+}
+
+#[cfg(test)]
+pub fn prepare(
+    f: &mut Function,
+    execute: impl FnMut(&str, &[&str], &str, Duration) -> Result<Reply>,
+) -> Result<()> {
+    let mut replacement = None;
+    let result = prepare_witness(f, &mut replacement, execute);
+    if let Some(witness) = replacement {
+        f.witness = witness;
+    }
+    result
 }

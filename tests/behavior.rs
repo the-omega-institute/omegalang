@@ -3039,24 +3039,31 @@ fn source_transaction_prepares_the_same_table_before_both_writers() {
     struct Sink {
         prepare_calls: usize,
         fail_preparation: bool,
+        malformed: bool,
         files: Vec<(usize, Vec<u8>)>,
     }
 
     impl SourcePreparation for Sink {
-        fn prepare_source(&mut self, plan: &column::OutputPlan, fs: &mut Vec<column::Compiled>)
-            -> std::result::Result<(), TranslationError>
+        fn prepare_source(&mut self, plan: &column::OutputPlan, fs: &[column::Compiled])
+            -> std::result::Result<Vec<Option<Vec<u64>>>, TranslationError>
         {
             self.prepare_calls += 1;
             assert!(self.files.is_empty());
             assert!(plan.module);
-            assert_eq!(fs.len(), 1);
             assert_eq!(fs[0].name, "add");
             assert_eq!(fs[0].witness, [1,2]);
-            fs[0].witness = vec![3,4];
+            if fs.len() == 2 {
+                assert_eq!(fs[1].name, "twice");
+                assert_eq!(fs[1].witness, [6]);
+                return Ok(vec![Some(vec![3,4]), None]);
+            }
+            assert_eq!(fs.len(), 1);
             if self.fail_preparation {
                 Err(TranslationError::Storage("preparation failed".into()))
+            } else if self.malformed {
+                Ok(vec![Some(vec![3,4]), Some(vec![5,6])])
             } else {
-                Ok(())
+                Ok(vec![Some(vec![3,4])])
             }
         }
     }
@@ -3096,6 +3103,18 @@ fn source_transaction_prepares_the_same_table_before_both_writers() {
         b"", include_bytes!("../tactics/omega_norm.mm1")).unwrap();
     assert_eq!(sink.files, expected);
 
+    let second = "fn twice(x:U64)->U64 witness(x=6)
+        requires x<=10 ensures result==x+x {return x+x;}";
+    let combined = format!("{source}\n{second}");
+    let prepared = combined.replace("a=1,b=2", "a=3,b=4");
+    let mut fs = Vec::new();
+    let mut sink = Sink::default();
+    run(&combined,mode,&mut fs,&mut sink).unwrap();
+    assert_eq!(fs[0].witness, [3,4]);
+    assert_eq!(fs[1].witness, [6]);
+    assert_eq!(sink.files,column::translate_module(&prepared,&front::WORDS,front::Messages,
+        b"",include_bytes!("../tactics/omega_norm.mm1")).unwrap());
+
     let mut fs = Vec::new();
     let mut sink = Sink { fail_preparation: true, ..Sink::default() };
     assert!(matches!(run(source,mode,&mut fs,&mut sink),
@@ -3103,6 +3122,13 @@ fn source_transaction_prepares_the_same_table_before_both_writers() {
     assert_eq!(sink.prepare_calls, 1);
     assert!(sink.files.is_empty());
     assert_eq!(fs[0].name, "add");
+    assert_eq!(fs[0].witness, [1,2]);
+
+    let mut fs = Vec::new();
+    let mut sink = Sink { malformed: true, ..Sink::default() };
+    assert!(matches!(run(source,mode,&mut fs,&mut sink),Err(TranslationError::Receipt)));
+    assert_eq!(fs[0].witness, [1,2]);
+    assert!(sink.files.is_empty());
 
     for (invalid, request) in [("fn", mode), (source, SourceMode { replay:true, ..mode })] {
         let mut fs = Vec::new();

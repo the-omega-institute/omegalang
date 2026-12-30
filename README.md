@@ -2624,9 +2624,12 @@ The [shared source transaction](src/column.rs) uses
 [`bundle_stage`](bootstrap/program.omega) to request parsing, output-plan
 selection, witness preparation, rendering and delivery. Each request uses
 the results that actually exist. The full compiler opens the selected replay
-input and prepares witnesses in declaration order. Bootstrap keeps its
-supplied witnesses. Verus checks that every delivered stream uses the same
-ordered SSA, assuming the host preparation changes only witness values.
+input and borrows the immutable definition table to prepare optional
+witnesses in declaration order. Bootstrap keeps its supplied witnesses.
+The shared transaction rejects an incorrectly sized replacement list;
+Verus proves that each replacement applies to its original function,
+all other fields remain identical, and every delivered stream uses that
+same ordered SSA.
 A missing final function
 body fails before an invalid witness in an earlier function. The host still
 provides the external solver and the output storage. The
