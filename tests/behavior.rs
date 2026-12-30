@@ -11875,7 +11875,8 @@ fn declaration_stream_restarts_aliases_and_keeps_qualified_group_exports() {
 
 #[test]
 fn declaration_expansion_charges_each_extra_body_once() {
-    for (widths, instances) in [("8 , 16", 2), ("8 , 16 , 32", 3), ("8 , 16 , 32 , 64", 4)] {
+    for instances in [2, 3, 4, 65, 113] {
+        let widths = (1..=instances).map(|width| width.to_string()).collect::<Vec<_>>().join(" , ");
         let head = format!("@ instantiate ( B = [ {widths} ] ) fn < const B : usize >");
         let build = |lane: &str, expanded: usize| {
             let body = format!(
@@ -11891,7 +11892,9 @@ fn declaration_expansion_charges_each_extra_body_once() {
             }
             format!("{src}{head} {body}")
         };
-        assert_eq!(front::parse(&build("Nat [ B ]", 4096)).unwrap().len(), instances);
+        let functions = front::parse(&build("Nat [ B ]", 4096)).unwrap();
+        assert_eq!(functions.len(), instances);
+        assert_eq!(functions.last().unwrap().name, format!("f_b{instances}"));
         assert_eq!(
             front::parse(&build("Nat [ B ]", 4097)).unwrap_err(),
             "CAPACITY: expanded token 4096 at f"

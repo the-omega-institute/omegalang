@@ -1438,47 +1438,77 @@ fn instance(ws: &[u64], i: usize) -> (Option<u64>,usize,usize) {
     ensures r == copies * span, r <= 16777216,
 ))]
 fn copy_charge(copies: usize, span: usize) -> u64 {
-    let mut unit = span as u64;
+    let (mut round, mut left, mut charge) = (0u64, copies as u64, 0u64);
+    #[cfg(verus_keep_ghost)]
+    let mut prefix: Ghost<int> = verus_exec_expr!(Ghost(0int));
+    #[cfg(verus_keep_ghost)]
+    let mut powers: Ghost<Seq<int>> = verus_exec_expr!(Ghost(Seq::empty()));
     #[cfg(verus_keep_ghost)]
     proof! {
+        powers@ = seq![1int,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192];
         assert(copies * span <= 16777216) by(nonlinear_arith)
             requires copies <= 4096, span <= 4096;
+        assert(powers@[0] == 1 && powers@[13] == 8192);
+        assert forall|j:int| 0 <= j <= 13 implies 1 <= #[trigger] powers@[j] <= 8192 by {}
+        assert forall|j:int| 0 <= j < 13 implies #[trigger] powers@[j+1] == 2 * powers@[j] by {}
     }
-    let mut charge = 0u64;
-    let mut left = copies as u64;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(unit == span && left == copies);
-        assert(charge + unit * left == copies * span) by(nonlinear_arith)
-            requires charge == 0, unit == span, left == copies;
-    }
-    while left != 0 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            verus_proof_expr!(charge + unit * left == copies * span),
+            round <= 13, left <= 8191, charge <= 16777216,
+            copies <= 4096, span <= 4096,
             verus_proof_expr!(copies * span <= 16777216),
-            verus_proof_expr!(charge <= 16777216 && (left > 0 ==> unit <= 16777216)),
+            verus_proof_expr!(powers@.len() == 14 && powers@[13] == 8192),
+            verus_proof_expr!(forall|j:int| 0 <= j <= 13 ==> 1 <= #[trigger] powers@[j] <= 8192),
+            verus_proof_expr!(forall|j:int| 0 <= j < 13 ==> #[trigger] powers@[j+1] == 2 * powers@[j]),
+            verus_proof_expr!(0 <= prefix@ && charge == prefix@ * span),
+            verus_proof_expr!(left + 8192 * prefix@ == copies * powers@[round as int]),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases(left);
-        let next = left / 2;
-        let odd = left % 2;
-        let [paid,doubled] = generated_expr::omega_charge_step([charge,unit,odd]).1;
+        verus_builtin::decreases(13-round);
+        let [live,next,remaining,paid] = generated_delivery::omega_charge_budget([
+            round,left,charge,span as u64,
+        ]).1;
+        if live == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if round == 13 {
+                    assert(prefix@ == copies);
+                } else if span != 0 {
+                    assert(left == 0 && charge == 0);
+                    assert(prefix@ == 0) by(nonlinear_arith)
+                        requires prefix@ * span == 0, span > 0, prefix@ >= 0;
+                    assert(copies == 0) by(nonlinear_arith)
+                        requires copies * powers@[round as int] == 0,
+                            powers@[round as int] >= 1, copies >= 0;
+                }
+            }
+            return charge;
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(left == next * 2 + odd);
-            assert(paid + doubled * next == charge + unit * left) by(nonlinear_arith)
-                requires left == next * 2 + odd, odd <= 1,
-                    paid == charge + if odd == 1 { unit as int } else { 0 },
-                    doubled == unit + unit;
-            assert(paid <= 16777216 && (next > 0 ==> doubled <= 16777216)) by(nonlinear_arith)
-                requires paid + doubled * next <= 16777216, paid >= 0, doubled >= 0;
+            let bit = if left >= 4096 { 1int } else { 0 };
+            let prev = prefix@;
+            let scale = powers@[round as int];
+            let next_scale = powers@[next as int];
+            prefix@ = 2 * prev + bit;
+            assert(next_scale == 2 * scale);
+            assert(remaining == 2 * left - 8192 * bit && remaining <= 8191);
+            assert(remaining + 8192 * prefix@ == copies * next_scale) by(nonlinear_arith)
+                requires next_scale == 2 * scale, remaining == 2 * left - 8192 * bit,
+                    prefix@ == 2 * prev + bit, left + 8192 * prev == copies * scale;
+            assert(paid == prefix@ * span) by(nonlinear_arith)
+                requires paid == 2 * charge + bit * span, charge == prev * span, prefix@ == 2 * prev + bit;
+            assert(copies * next_scale <= copies * 8192) by(nonlinear_arith)
+                requires copies >= 0, next_scale <= 8192;
+            assert(prefix@ <= copies);
+            assert(paid <= copies * span) by(nonlinear_arith)
+                requires prefix@ <= copies, span >= 0, paid == prefix@ * span;
         }
+        round = next;
+        left = remaining;
         charge = paid;
-        unit = doubled;
-        left = next;
     }
-    charge
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

@@ -204,15 +204,6 @@ fn limb_source(plan:U64,pos:U64) -> Reg[2]
     return [select(plan==1,1,select(pos<=0,1,2)),0];
 }
 
-// Charge this bit of the copy count and double the span for the next bit.
-fn charge_step(total:U64,unit:U64,odd:U64) -> Reg[2]
-    witness(total=3,unit=5,odd=1)
-    requires total<=16777216 && unit<=16777216 && odd<=1
-    ensures result==[total+select(odd==1,unit,0),unit+unit]
-{
-    return [total+select(odd==1,unit,0),unit+unit];
-}
-
 // 1 checks the index, 2 checks literals and 3 reads the last lane.
 // Text skips setup (0) and starts at zero. Read the remaining lanes
 // backwards: 4 binds a text byte, 5 also checks the bound register word.

@@ -831,11 +831,12 @@ group is ready to advance the source.
 Every instance starts at the same body with the same visible exports.
 The host advances by the last instance's measured span after registering
 its export successfully.
-[The charge rules](bootstrap/terminal.omega) subtract the two source
-positions and accumulate the extra copies one count bit at a time.
-Three widths charge twice the original span. Rust provides the actual
-cursors and divides the remaining copy count by two. Verus checks the
-exact total against both cursors and the copy count.
+[The span rule](bootstrap/terminal.omega) subtracts the two source
+positions. [The charge rule](bootstrap/delivery.omega) consumes the
+extra copy count from its highest bit and supplies both the next state
+and the stop action. Three widths charge twice the original span.
+Rust passes each state back to the rule. Verus proves that the final
+charge equals the measured span times the extra copy count.
 For example, width `008` adds the suffix `_b8` to `copy`, so an existing
 `copy_b8` prevents publication even in a different module.
 [The export-name rule](bootstrap/decl.omega) handles the export outcome
