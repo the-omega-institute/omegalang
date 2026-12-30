@@ -719,7 +719,7 @@ Rust 从同一份定义取出签名槽数、循环数值、谓词长度和节点
 
 [Omega](bootstrap/vocabulary.omega) 用 `首字节 + 3 × 尾字节 + 7 × 字节数` 为三张固定词表选择候选槽。空串和超过 9 字节的词元均不命中。这个上限只用于固定语法词，较长的标识符仍然合法。`result` 和 `resxlt` 落在同一槽，因此 Omega 会核对长度和每个字节再确认命中。
 
-生产[前端](src/front.rs)从源码构建有类型的 SSA，可以在缺少 Rust 输出、求解器、电路与证明后端时独立编译。[语法模块](src/syntax.rs)与[共用 SSA](src/ir.rs)合计使用 `tokens`、`scanner`、`text`、`vocabulary`、`terminal`、`word`、`decl`、`statement`、`validation`、`body`、`procedure`、`operand`、`wiring`、`ssa`、`expr` 和 `layout` 十六个生成模块。整机通过 [column.rs](src/column.rs) 复用同一份定义。Omega 选择声明中需要检查的名字、类型和数字。缺少分号时，诊断和匹配读取同一份生成字节。实例名和两路输出共用 [text.omega](bootstrap/text.omega) 的十进制规则。手写 Rust 仍负责遍历、绑定、存储、类型节点组装和诊断。前端独立构建只验收依赖边界，整机独立自举仍待验证。
+生产[前端](src/front.rs)从源码构建有类型的 SSA，可以在缺少 Rust 输出、求解器、电路与证明后端时独立编译。[语法模块](src/syntax.rs)与[共用 SSA](src/ir.rs)合计使用 `tokens`、`scanner`、`text`、`vocabulary`、`terminal`、`word`、`decl`、`statement`、`validation`、`body`、`procedure`、`operand`、`wiring`、`ssa`、`expr` 和 `layout` 十六个生成模块。整机通过 [column.rs](src/column.rs) 复用同一份定义。Omega 选择声明中需要检查的名字、类型和数字。缺少分号时，诊断和匹配读取同一份生成字节。实例名和两路输出共用 [text.omega](bootstrap/text.omega) 的十进制规则。手写 Rust 仍负责遍历、绑定、存储、类型节点组装和诊断。前端独立构建验收依赖边界，整机验收另见[架构与自举审查](docs/ARCHITECTURE.zh-CN.md)。
 
 [两个生成器](src/backend.rs)借用 [ir.rs](src/ir.rs) 中的同一份有类型函数表。给定函数、契约和完整见证后，生成器可以在没有分词器和解析器源码的目录中构建与运行。证明生成还需要固定的 genesis 和策略文件。[整机入口](src/column.rs) 将前端与两路生成器一起交给 Rust 和 Verus。Rust 仍负责遍历表和分派生成动作。
 
@@ -769,6 +769,8 @@ Omega 的 `cnf_step` 先选常假和常真，再按电路顺序为每个门写�
 `signature_row` 先请求字段和类型，再选择登记形参与检查分隔符，或者读取结果类型后的见证标记。生成规则保留重复形参和缺少分隔符的原诊断。Verus 核对字段与类型的实际跨度、追加的完整名称和类型，以及见证游标。
 
 B 的两端只使用 A 隔离生成的 `module.rs`，C 同样使用 B 隔离生成的模块。A、B、C 使用独立的源码和目标目录。三者生成的 Rust 和证明必须逐字节相同。B 和 C 还各自用 `--finite` 编译全部模块，每个函数执行 5,000 组差分，并比较两轮生成的原生程序、报告、电路、见证和 LRAT。两轮都将临时源码路径映射为 `/omega/impl.rs`。
+
+[架构与自举审查](docs/ARCHITECTURE.zh-CN.md) 登记余下手写文件、执行职责及源码和生产路径审查范围，并记录锁定 rewrite 原件、当前完整模块和科研仓的实际消费。
 
 ### 交付重建的编译器
 

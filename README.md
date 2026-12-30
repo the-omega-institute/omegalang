@@ -2987,6 +2987,8 @@ and the witness cursor before the signature can be assembled.
 
 Only the isolated translator's `module.rs` files feed the next pair of builds, first from A to B and then from B to C. Each build has a separate source and target directory. All three compilers must emit identical Rust and proof files. B and C each translate all modules with `--finite` and 5,000 differential cases per function. The check compares their native programs, reports, circuits, witnesses and LRAT proofs byte for byte. Both pass their own source file to rustc and remap its embedded path to `/omega/impl.rs`. The default check also compares C's generated modules with the checked-in ones.
 
+The [architecture and bootstrap audit](docs/ARCHITECTURE.zh-CN.md) lists the remaining handwritten files, their execution responsibilities, and the scope of the source and production-path review. It records the fixed historical rewrite fixture separately from the current complete module and its research consumer.
+
 Both consumers use the shared [writer plan](bootstrap/emit.omega) and
 [`produce`](src/column.rs). The sink handles the MM0 and MM1 pair or
 one Rust file at a time. Each accepted receipt advances the same request
