@@ -1,0 +1,216 @@
+module compiler::procedure;
+
+// Select the ordered body and contract instructions, local-check retention,
+// first instruction and countdown result slot.
+fn procedure(look:U64,pair:U64,inputs:U64,reg:U64,same:U64) -> Reg[35]
+    witness(look=11,pair=1,inputs=2,reg=0,same=0)
+    requires look<=33 && pair<=1 && reg<=1 && same<=1
+    ensures result==[select(look==14,3,select(pair==1,32,7)),
+        select(look==14,3,select(pair==1,11,4)),
+        select(look==14,select(inputs==1,select(pair<=0,select(reg<=0,
+        select(same==1,44,45),45),45),45),select(pair==1,11,43)),
+        select(pair==1,40,46),select(pair==1,12,22),select(pair==1,41,40),
+        select(pair==1,13,44),12,42,10,46,
+        22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,select(look==14,0,1),2,0]
+{
+    let loopcase=select(inputs==1,select(pair<=0,select(reg<=0,select(same==1,44,45),45),45),45);
+    return [select(look==14,3,select(pair==1,32,7)),select(look==14,3,select(pair==1,11,4)),
+        select(look==14,loopcase,select(pair==1,11,43)),
+        select(pair==1,40,46),select(pair==1,12,22),select(pair==1,41,40),
+        select(pair==1,13,44),12,42,10,46,
+        22,23,24,25,17,6,26,41,22,23,24,25,17,7,26,5,42,9,29,43,44,select(look==14,0,1),2,0];
+}
+
+// Read 22 body tokens before four saved tokens. Code 40 repeats the state
+// name. Codes 41..44 capture the guard, invariant, step and exit.
+fn countdown(look:U64) -> Reg[27]
+    witness(look=17) requires 0<=look
+    ensures result==[14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,
+        22,23,select(look==17,17,18),select(look==17,25,44),select(look==17,1,0)]
+{
+    return [14,40,15,41,19,40,16,42,20,40,12,40,2,40,21,43,3,10,4,40,3,10,
+        22,23,select(look==17,17,18),select(look==17,25,44),select(look==17,1,0)];
+}
+
+// Split the virtual countdown stream and select the numeric field.
+fn loop_slot(pos:U64,code:U64) -> Reg[3]
+    witness(pos=25,code=44) requires pos<=26 && code<=44
+    ensures result==[22,select(pos<=21,22,pos)-22,select(code<=40,41,code)-41]
+{
+    return [22,select(pos<=21,22,pos)-22,select(code<=40,41,code)-41];
+}
+
+// Select the node store and result slot. A fallback restores the main
+// block after checking its own arithmetic count.
+fn block_effect(read:U64,detached:U64) -> Reg[6]
+    witness(read=1,detached=1) requires detached<=read && read<=1
+    ensures result==[read+detached,detached,1,select(read==detached,1,0),
+        detached,select(read==detached,2,1)]
+{
+    return [read+detached,detached,1,select(read==detached,1,0),detached,select(read==detached,2,1)];
+}
+
+// Request the next marker or select a clause and the result binding.
+fn contract_effect(bound:U64,pair:U64,done:U64,mode:U64) -> Reg[4]
+    witness(bound=1,pair=1,done=1,mode=4)
+    requires bound<=1 && pair<=1 && done<=3 && mode<=5
+    ensures result[0]==select(bound==0,5,select(mode==5,6,
+            select(done==0,select(mode==2+pair,1,0),
+                select(done==1,select(pair==1,select(mode==4,2,0),select(mode==0,4,0)),
+                    select(pair==1,select(done==2,select(mode==1,3,0),select(mode==0,4,0)),0)))))
+        && result[1]==select(result[0]==1,1,select(result[0]==2,1,0))
+        && result[2]==select(result[0]==1,1,0)
+        && result[3]==select(result[0]==2,1,0)
+{
+    let finish=select(mode==0,4,0);
+    let begin=select(mode==2+pair,1,0);
+    let swap=select(pair==1,select(mode==4,2,0),finish);
+    let rest=select(pair==1,select(done==2,select(mode==1,3,0),finish),0);
+    let clause=select(done==0,begin,select(done==1,swap,rest));
+    let action=select(bound==0,5,select(mode==5,6,clause));
+    let compare=select(action==1,1,0);
+    let exchange=select(action==2,1,0);
+    return [action,select(action==1,1,select(action==2,1,0)),compare,exchange];
+}
+
+// Check the clause result before committing equations or delivering the pair.
+fn contract_commit(phase:U64,done:U64,count:U64,expected:U64,actual:U64,nodes:U64,pair:U64) -> Reg[5]
+    witness(phase=1,done=0,count=1,expected=1,actual=1,nodes=0,pair=1)
+    requires phase<=4 && done<=3 && pair<=1
+    ensures result[0]==select(phase==1,select(expected==actual,select(count==0,4,1),4),
+        select(phase==3,select(nodes==0,2,5),
+        select(phase==4,select(expected==actual,select(count==0,3,6),6),0)))
+        && result[1]==select(result[0]==1,1,select(phase==2,2,select(result[0]==2,3,done)))
+        && result[2]==select(result[0]==1,1,select(phase==2,1,0))
+        && result[3]==select(result[0]==3,1+pair,0)
+        && result[4]==select(result[0]==3,pair,0)
+{
+    let outcome=select(phase==1,select(expected==actual,select(count==0,4,1),4),
+        select(phase==3,select(nodes==0,2,5),
+        select(phase==4,select(expected==actual,select(count==0,3,6),6),0)));
+    let next=select(outcome==1,1,select(phase==2,2,select(outcome==2,3,done)));
+    let observe=select(outcome==1,1,select(phase==2,1,0));
+    return [outcome,next,observe,select(outcome==3,1+pair,0),select(outcome==3,pair,0)];
+}
+
+// Check a fixed token on the chosen stream or request a semantic read.
+fn procedure_step(at:U64,end:U64,split:U64,op:U64,ready:U64,seen:U64) -> Reg[2]
+    witness(at=4,end=7,split=4,op=22,ready=0,seen=0)
+    requires at<=32
+    ensures result==[select(end<=at,0,select(op<=39,select(ready==0,1,select(op==seen,2,1)),op)),
+        select(split<=at,1,0)]
+{
+    let token=select(ready==0,1,select(op==seen,2,1));
+    let event=select(end<=at,0,select(op<=39,token,op));
+    return [event,select(split<=at,1,0)];
+}
+
+// Commit the body cursor only after exactly four saved contract tokens.
+fn countdown_commit(pos:U64,saved:U64) -> Reg[2]
+    witness(pos=4074,saved=4) requires pos<=4074
+    ensures result==[select(saved==4,1,0),select(saved==4,pos+22,pos)]
+{
+    return [select(saved==4,1,0),select(saved==4,pos+22,pos)];
+}
+
+// Cursor effects: one token (1), no token (2), or a nonempty span (3).
+fn move_kind(saved:U64,op:U64) -> U64
+    witness(saved=1,op=44) requires saved<=1
+    ensures result==select(op<=39,1,select(saved==1,select(op==44,2,3),select(op==46,2,3)))
+{
+    return select(op<=39,1,select(saved==1,select(op==44,2,3),select(op==46,2,3)));
+}
+
+fn move_accept(kind:U64,a:U64,b:U64) -> U64
+    witness(kind=3,a=22,b=24) requires a<=4096
+    ensures result==select(kind==1,select(a+1==b,1,0),
+        select(kind==2,select(a==b,1,0),select(b<=a,0,1)))
+{
+    return select(kind==1,select(a+1==b,1,0),
+        select(kind==2,select(a==b,1,0),select(b<=a,0,1)));
+}
+
+// Only the requested stream may move. Validate its actual cursor effect.
+fn procedure_commit(at:U64,split:U64,op:U64,c:Reg[4]) -> Reg[2]
+    witness(at=5,split=11,op=41,c=[16,3,21,3])
+    requires at<=32 && c[0]<=4096 && c[1]<=4096
+    ensures result[0]==select(split<=at,
+        select(c[0]==c[2],move_accept(move_kind(1,op),c[1],c[3]),0),
+        select(c[1]==c[3],move_accept(move_kind(0,op),c[0],c[2]),0))
+        && result[1]==select(result[0]==1,at+1,at)
+{
+    let event=select(split<=at,
+        select(c[0]==c[2],move_accept(move_kind(1,op),c[1],c[3]),0),
+        select(c[1]==c[3],move_accept(move_kind(0,op),c[0],c[2]),0));
+    return [event,select(event==1,at+1,at)];
+}
+
+// A fixed mark already matched (2), a name must match (40), and a
+// numeric field (41..44) must have been read. Keep first-error order.
+fn loop_reply(at:U64,event:U64,reply:U64) -> Reg[2]
+    witness(at=15,event=43,reply=2)
+    requires at<=26 && reply<=2
+    ensures result[0]==select(event<=2,select(event==2,0,1),
+        select(event==40,select(reply==2,0,1),select(reply==0,2,select(reply==1,3,0))))
+        && result[1]==select(result[0]==0,at+1,at)
+{
+    let number=select(reply==0,2,select(reply==1,3,0));
+    let name=select(reply==2,0,1);
+    let error=select(event<=2,select(event==2,0,1),select(event==40,name,number));
+    return [error,select(error==0,at+1,at)];
+}
+
+// Read a function in order. Replies are unread (0), empty (1), or
+// populated (2). Requests 8 and 9 ask for the width and predicate tables.
+// Only explicit preconditions
+// request clause 40 from the current input stream.
+fn entrance(done:U64,widths:U64,nodes:U64) -> Reg[2]
+    witness(done=2,widths=1,nodes=0)
+    requires done<=6 && widths<=2 && nodes<=2
+    ensures result[0]==select(done==2,
+        select(widths==0,8,select(widths==2,3,select(nodes==0,9,select(nodes==1,5,4)))),
+        select(done==3,select(nodes==0,9,select(nodes==1,5,4)),done+1))
+        && result[1]==select(result[0]==2,40,0)
+{
+    let check=select(nodes==0,9,select(nodes==1,5,4));
+    let narrow=select(widths==0,8,select(widths==2,3,check));
+    let step=select(done==2,narrow,select(done==3,check,done+1));
+    return [step,select(step==2,40,0)];
+}
+
+// The same opcode has different meanings in the body and saved contract.
+// Keep expression mode separate from the return syntax of a block.
+// Read 7 covers the guard and all saved clauses. Only the two success
+// equations can reuse views. Both fallback reads use a fresh store.
+fn branch(post:U64,action:U64) -> Reg[6]
+    witness(post=0,action=41) requires post<=1 && 40<=action && action<=46
+    ensures result==[select(post==1,select(action==40,1,0),
+        select(action==41,1,select(action==43,1,0))),
+        select(post==1,select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0)))),0),
+        select(post==1,select(action<=43,7,8),
+            select(action==40,7,select(action<=43,2,
+                select(action==44,4,select(action==45,5,6))))),
+        select(action==42+post,1,0),select(post==1,select(action<=41,1,0),0),
+        select(post==1,0,select(action==41,1,select(action==42,2,0)))]
+{
+    let scope=select(action==41,1,select(action==43,1,0));
+    let mode=select(action==40,2,select(action==41,3,select(action==42,4,select(action==43,1,0))));
+    let clause=select(action<=43,7,8);
+    let block=select(action==40,7,select(action<=43,2,select(action==44,4,select(action==45,5,6))));
+    let form=select(action==41,1,select(action==42,2,0));
+    return [select(post==1,select(action==40,1,0),scope),select(post==1,mode,0),
+        select(post==1,clause,block),select(action==42+post,1,0),
+        select(post==1,select(action<=41,1,0),0),select(post==1,0,form)];
+}
+
+// Keep the original error or commit only a completed read with the right cursor.
+fn function_reply(done:U64,action:U64,before:U64,after:U64,failed:U64) -> Reg[2]
+    witness(done=2,action=5,before=35,after=42,failed=0)
+    requires done<=6 && action<=6 && before<=4096 && failed<=1
+    ensures result==[select(failed==1,0,select(move_accept(select(action==3,2,select(action==4,2,3)),before,after)==1,1,2)),
+        select(result[0]==1,action,done)]
+{
+    let kind=select(action==3,2,select(action==4,2,3));
+    let event=select(failed==1,0,select(move_accept(kind,before,after)==1,1,2));
+    return [event,select(event==1,action,done)];
+}

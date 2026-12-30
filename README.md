@@ -874,12 +874,19 @@ at the start of the prefix. A bare `let` at the end of input reports
 unexpected EOF. Verus checks the first failure, the captured name and
 the cursor against the original tokens.
 
-For a fixed token, the [procedure rule](bootstrap/tokens.omega) first
+For a fixed token, the [procedure rule](bootstrap/procedure.omega) first
 requests the mark from the body or saved contract. At the end of a
 sequence and for name or number captures, it skips the fixed mark.
 An absent requested token still supplies zero. Rust reads only the
 requested slice. Verus checks the result against the original slices,
 including the failed token and the unchanged cursor on a mismatch.
+The receipt keeps the other stream at its original position. A fixed
+marker advances exactly one token, a completed clause or block advances
+by its actual span, and result binding and final delivery keep both
+cursors in place. The semantic instruction stays pending while the host
+reads its operands. The countdown reader uses the same instruction
+requests, with a separate receipt for the matched name or numeric field,
+and commits its 22 body tokens only after checking all four saved tokens.
 
 The [statement grammar](bootstrap/body.omega) gives the required tokens.
 [Omega's execution rule](bootstrap/delivery.omega) returns both token
@@ -943,12 +950,12 @@ requests it. Verus checks the resulting selection chain, including the
 zero result past the end of the text.
 
 The function name uses the same binder as the parameter names. The
-[signature window](bootstrap/tokens.omega) supplies the field offsets and
+[signature window](bootstrap/statement.omega) supplies the field offsets and
 the return shape together. The body reader uses that shape after the
 witness has been read. The [opening rule](bootstrap/body.omega) tests the
 exact count, register tag, word count and bit width for a single state
 parameter.
-[Omega](bootstrap/statement.omega) directs one loop from the signature through
+[Omega](bootstrap/procedure.omega) directs one loop from the signature through
 function assembly. After explicit conditions it asks whether the narrow bounds
 are empty. It asks about predicate nodes only when it needs their reply.
 Rust visits the requested table and uses the next phase returned by Omega.
@@ -1014,14 +1021,14 @@ keeps the signature and witness while the body reader borrows the scope.
 Verus checks that the resulting function has the source name, parameter
 order, input count, output type and exact witness words read from that
 header. Swapping the inputs of a witnessed subtraction changes its meaning
-even when the types and lengths agree. The [Omega branch rule](bootstrap/validation.omega)
+even when the types and lengths agree. The [Omega branch rule](bootstrap/procedure.omega)
 requests separate storage for both the fallback body and its equality.
 [Rust](src/front.rs) supplies the registered vocabulary and formats errors.
 The checked path ends at the ordered export vector. The caller must still
 supply the actual source and use those functions for the two outputs.
 The proof of this handoff does not establish the meaning of every SSA node.
 
-After the opening brace, [Omega](bootstrap/body.omega) schedules the
+After the opening brace, [Omega](bootstrap/procedure.omega) schedules the
 body, result binding and saved contract together. An ordinary return
 takes five steps. A flag and value take 30, including the fallback
 before binding. A countdown has one step and reads its own exit clause.
@@ -1050,7 +1057,7 @@ selects the first return error from the type, source and number of new
 operations. Verus checks the width and each output word, including zero
 extension. A fallback can use only inputs and constants.
 
-[The block effect](bootstrap/body.omega) selects the table used for the
+[The block effect](bootstrap/procedure.omega) selects the table used for the
 read, how it closes, the saved result slot, and which node count the
 return check uses. The main block seals its SSA and saves its count. The
 fallback starts with an empty table, restores the sealed table after its
@@ -1061,7 +1068,7 @@ requested table operations and Verus checks the encounter order, source
 counts and retained table. [Clause scope](bootstrap/operand.omega) handles
 cache use and restoring the table for detached equalities.
 
-[The contract reader](bootstrap/statement.omega) requests the initial
+[The contract reader](bootstrap/procedure.omega) requests the initial
 success binding before reading the first contract marker. It selects
 the clause, the exchange to the fallback binding, the guard scope and
 when to compare the success guard or record the shared SSA length.
@@ -1077,11 +1084,11 @@ return the reader saves the success value and binds the fallback before
 checking the failure guard. That binding stays live for the failure
 equations. At exit the saved value comes first. Verus checks this order,
 the original parameters, both equation tables and both SSA outputs.
-[Branch rules](bootstrap/validation.omega) select the return form separately
+[Branch rules](bootstrap/procedure.omega) select the return form separately
 from the expression mode, call scope and node store. For example, the
 success block can call `math::keep(x)` in a local binding or a return.
 Moving that call into the fallback fails even with the full module path.
-For the input precondition, [the function reader](bootstrap/statement.omega)
+For the input precondition, [the function reader](bootstrap/procedure.omega)
 sends the current stream and clause number to the same branch rule.
 For example, after defining `keep`, a body can use `return keep(x);`.
 The same call in `requires keep(x) <= 9` is out of scope.
@@ -2745,7 +2752,7 @@ The production [front end](src/front.rs) can parse source into typed SSA
 without the Rust writer, solver, circuits or proof generator. Its
 [syntax module](src/syntax.rs) and [SSA definitions](src/ir.rs) use the
 generated modules for `tokens`, `scanner`, `text`, `vocabulary`, `terminal`, `word`, `decl`, `statement`,
-`validation`, `body`, `operand`, `wiring`, `ssa`, `expr` and `layout`. The full compiler
+`validation`, `body`, `procedure`, `operand`, `wiring`, `ssa`, `expr` and `layout`. The full compiler
 reuses these definitions through [column.rs](src/column.rs). Omega selects
 identifier, type and decimal checks for a declaration. A missing semicolon
 uses the same generated bytes for matching and diagnostics. Instance names

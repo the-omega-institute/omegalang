@@ -76,7 +76,6 @@ fn decimal_path(n: U64, c: U64) -> U64
     return select(c <= 47, 0, select(c <= 57, path, 0));
 }
 
-
 // Clamp both arms before arithmetic. A failed parse has no usable digit.
 fn digit_inputs(n:U64,c:U64) -> Reg[4]
     witness(n=1844674407370955161,c=53)
@@ -217,22 +216,6 @@ fn ascii_run(mode: U64, x: Reg[8]) -> U64
 {
     return fold(i in 0..8, n:U64=0 =>
         select(n+continues(mode,x[i])<=i,n,i+1));
-}
-
-// Read one instruction in the body/contract schedule. The exclusive end
-// can coincide with the split. At that point the slot is just padding.
-// Event 1 requests a mark before the reply and rejects after the reply.
-// An absent token replies with mark 0. Event 0 stops and event 2 matches.
-fn procedure_step(at:U64,end:U64,split:U64,op:U64,ready:U64,seen:U64) -> Reg[3]
-    witness(at=4,end=7,split=4,op=22,ready=0,seen=0)
-    requires at<=32
-    ensures result==[select(end<=at,0,select(op<=39,select(ready==0,1,select(op==seen,2,1)),op)),
-        select(split<=at,1,0),
-        select(2<=select(end<=at,0,select(op<=39,select(ready==0,1,select(op==seen,2,1)),op)),at+1,at)]
-{
-    let token=select(ready==0,1,select(op==seen,2,1));
-    let event=select(end<=at,0,select(op<=39,token,op));
-    return [event,select(split<=at,1,0),select(2<=event,at+1,at)];
 }
 
 // A completed token may be borrowed only between two character

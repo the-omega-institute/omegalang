@@ -516,13 +516,13 @@ fn guard_extends_the_precondition_prefix_without_evaluating_success_on_failure()
 fn procedure_retries_missing_and_wrong_tokens_on_the_selected_stream() {
     use column::{Cursor, Phase, procedure};
     let bad = front::lex("typo").unwrap();
-    // The host reads expressions and blocks between requests. Supply only
-    // the fixed words and leave the start of the next definition in place.
+    // The host reads a placeholder for each semantic request. Keep the
+    // fixed words and the beginning of the next definition in place.
     for (first, paired, live, saved, requests) in [
-        ("return", false, "fn", "ensures", 4),
-        ("if", true, "if { else { } fn",
-         "ensures result . 0 == true ==> ensures result . 0 == false ==> ( ) &&", 8),
-        ("while", false, "fn", "", 1),
+        ("return", false, "value fn", "ensures value", 4),
+        ("if", true, "if value { value else { value } fn",
+         "ensures result . 0 == true ==> value ensures result . 0 == false ==> ( value ) && value", 8),
+        ("while", false, "value fn", "", 1),
     ] {
         let mut plan = procedure(front::lex(first).unwrap()[0].body, paired, 1, false, true);
         let words = front::lex(live).unwrap();
@@ -535,11 +535,23 @@ fn procedure_retries_missing_and_wrong_tokens_on_the_selected_stream() {
             // succeeds with empty streams and consumes neither stream.
             let mut a = Cursor { tokens: &[], position: body.position };
             let mut b = Cursor { tokens: &[], position: post.position };
+            let at = plan.at;
             match plan.next(&mut a, &mut b) {
                 Ok(None) => break,
                 Ok(Some(phase)) => {
                     assert_ne!(phase, Phase::Matched);
                     assert!(seen < requests);
+                    assert_eq!((a.position, b.position), (body.position, post.position));
+                    assert_eq!(plan.at, at);
+                    assert_eq!(plan.next(&mut body, &mut post), Ok(Some(phase)));
+                    assert_eq!(plan.at, at);
+                    let before = [body.position,post.position];
+                    if !matches!(phase, Phase::Bind | Phase::Finish) {
+                        let cursor = if at < plan.code[1] as usize { &mut body } else { &mut post };
+                        assert_eq!(cursor.take(1,column::Slot::Span).unwrap()[0].raw, "value");
+                    }
+                    plan.accept(before,body,post);
+                    assert_eq!(plan.at, at+1);
                     seen += 1;
                 }
                 Err((code, raw)) => {
@@ -559,13 +571,36 @@ fn procedure_retries_missing_and_wrong_tokens_on_the_selected_stream() {
                     continue;
                 }
             }
-            assert_eq!((a.position, b.position), (body.position, post.position));
         }
         assert_eq!(seen, requests);
         assert_eq!(post.position, 13 + contract.len());
         assert!(post.tokens.is_empty());
         assert_eq!(plan.next(&mut body, &mut post), Ok(None));
         assert_eq!((body.position, body.tokens[0].raw), (4095, "fn"));
+    }
+}
+
+#[test]
+fn procedure_receipts_require_the_selected_stream_and_exact_cursor_effect() {
+    for at in [2,11,31,32] {
+        for split in [2,11,32] {
+            for op in [1,33,40,41,42,43,44,45,46] {
+                for before in [[0usize,0],[10,20],[4095,4096],[4096,4095]] {
+                    for after in [before,[before[0]+1,before[1]],[before[0],before[1]+1],
+                        [before[0]+2,before[1]],[before[0],before[1]+2],
+                        [before[0]+1,before[1]+1],[before[0].saturating_sub(1),before[1]],
+                        [before[0],before[1].saturating_sub(1)]] {
+                        let selected = usize::from(split<=at);
+                        let quiet = (selected==0 && op==46) || (selected==1 && op==44);
+                        let moved = if op<40 { after[selected]==before[selected]+1 }
+                            else if quiet { after[selected]==before[selected] }
+                            else { after[selected]>before[selected] };
+                        let expected = (after[1-selected]==before[1-selected] && moved).then_some(at+1);
+                        assert_eq!(column::procedure_receipt(at,split,op,before,after),expected);
+                    }
+                }
+            }
+        }
     }
 }
 
