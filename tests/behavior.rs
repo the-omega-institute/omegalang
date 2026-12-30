@@ -7576,10 +7576,6 @@ fn generated_prefix_requests_only_in_range_items() {
         (1, 2, 2, 0, 1, (3, 1)),
         (1, 2, 2, 1, 1, (0, 2)),
         (1, 2, 2, 1, 2, (1, 1)),
-        (2, 0, 0, 0, 0, (1, 0)),
-        (2, 2, 2, 0, 0, (3, 0)),
-        (2, 2, 2, 1, 1, (0, 2)),
-        (2, 2, 2, 1, 2, (1, 1)),
         (0, usize::MAX, usize::MAX, usize::MAX - 1, 1, (0, usize::MAX)),
     ] {
         let words = [mode, left as u64, right as u64, at as u64, reply];
@@ -8999,16 +8995,25 @@ fn decimal_suffix_matches_signed_magnitudes_through_u128() {
 }
 
 #[test]
-fn decimal_step_matches_wide_arithmetic() {
+fn decimal_token_commits_only_a_valid_digit_and_finishes_nonempty_input() {
     let last = u64::MAX / 10;
-    for prefix in [0, 1, 47, last - 1, last, last + 1, u64::MAX] {
-        for c in 0..=u8::MAX {
-            let expected = if c.is_ascii_digit() {
-                u64::try_from(10 * u128::from(prefix) + u128::from(c - b'0')).ok()
-            } else {
-                None
-            };
-            assert_eq!(column::decimal_step(prefix, c), expected, "{prefix} {c}");
+    for (at, size) in [(0, 0), (0, 2), (2, 2), (usize::MAX - 1, usize::MAX), (usize::MAX, usize::MAX)] {
+        for prefix in [0, 1, 47, last - 1, last, last + 1, u64::MAX] {
+            for c in 0..=u8::MAX {
+                let digit = if c.is_ascii_digit() {
+                    u64::try_from(10 * u128::from(prefix) + u128::from(c - b'0')).ok()
+                } else {
+                    None
+                };
+                let expected = if at == size {
+                    (if size == 0 { 0 } else { 2 }, at, prefix)
+                } else if let Some(value) = digit {
+                    (1, at + 1, value)
+                } else {
+                    (0, at, prefix)
+                };
+                assert_eq!(column::decimal_event(at, size, prefix, c), expected, "{at}/{size} {prefix} {c}");
+            }
         }
     }
 }
@@ -9018,7 +9023,7 @@ fn decimal_circuits_compose_at_the_last_digit_and_preserve_zero_pairs() {
     let tokens = front::parse(include_str!("../bootstrap/tokens.omega")).unwrap();
     let text = front::parse(include_str!("../bootstrap/text.omega")).unwrap();
     let inputs = finite::encode(tokens.iter().find(|f| f.name == "digit_inputs").unwrap()).unwrap();
-    let digit = finite::encode(tokens.iter().find(|f| f.name == "read_digit").unwrap()).unwrap();
+    let token = finite::encode(tokens.iter().find(|f| f.name == "decimal_token").unwrap()).unwrap();
     let pair = finite::encode(text.iter().find(|f| f.name == "decimal_pair").unwrap()).unwrap();
     let limit = u64::MAX / 10;
     for prefix in [0, limit - 1, limit, limit + 1, u64::MAX] {
@@ -9027,8 +9032,10 @@ fn decimal_circuits_compose_at_the_last_digit_and_preserve_zero_pairs() {
             assert!(active);
             let n = c.is_ascii_digit().then(|| u128::from(prefix) * 10 + u128::from(c - b'0'))
                 .and_then(|n| u64::try_from(n).ok());
-            assert_eq!(digit.observe(&parts).unwrap(), (true, vec![n.is_some() as u64, n.unwrap_or(0)]));
-            assert_eq!(column::decimal_step(prefix, c), n);
+            let next = u64::from(n.is_some());
+            let args = [vec![0, 1, prefix], parts].concat();
+            assert_eq!(token.observe(&args).unwrap(),
+                (true, vec![next, next, n.unwrap_or(prefix)]));
         }
     }
     for value in [0, 9, 10, 99, 100, 10001, u64::MAX as u128, u128::MAX] {

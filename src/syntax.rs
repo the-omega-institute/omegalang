@@ -13127,16 +13127,20 @@ impl Pair<'_> {
     }
 }
 
-/// Append one ASCII digit exactly when the whole decimal value fits.
+// The host supplies the byte at the current position, or padding at EOF.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r.is_some() == (48 <= c <= 57 && 10 * prefix + c - 48 <= u64::MAX),
-        r.is_some() ==> r.unwrap() == 10 * prefix + c - 48,
+    requires pos <= size,
+    ensures r.0 == if pos == size { if size == 0 { 0u64 } else { 2 } }
+            else if 48 <= c <= 57 && 10 * prefix + c - 48 <= u64::MAX { 1 } else { 0 },
+        r.1 == if r.0 == 1 { pos + 1 } else { pos as int },
+        r.2 == if r.0 == 1 { 10 * prefix + c - 48 } else { prefix as int },
 ))]
-pub fn decimal_step(prefix: u64, c: u8) -> Option<u64> {
-    let (_, parts) = generated_tokens::omega_digit_inputs([prefix, c as u64]);
-    let (_, [ok, value]) = generated_tokens::omega_read_digit(parts);
-    if ok == 0 { None } else { Some(value) }
+pub(crate) fn decimal_event(pos: usize, size: usize, prefix: u64, c: u8) -> (u64,usize,u64) {
+    let [path, n, digit, last] = generated_tokens::omega_digit_inputs([prefix,c as u64]).1;
+    let [action, advance, value] = generated_tokens::omega_decimal_token([
+        pos as u64, size as u64, prefix, path, n, digit, last,
+    ]).1;
+    (action, pos + advance as usize, value)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -13161,25 +13165,21 @@ verus! {
         (s.len() > 0 && #[trigger] decimal_read(s@, 0, v as int)),
 ))]
 pub fn read_decimal(s: &[u8]) -> Option<u64> {
-    let (mut action, mut i) = prefix_request(2, s.len(), s.len(), 0, 0);
-    if action == 1 { return None; }
-    let mut acc = 0u64;
+    let (mut i, mut acc) = (0usize, 0u64);
     #[cfg(verus_keep_ghost)]
     proof! { vstd::assert_seqs_equal!(s@.subrange(0, s@.len() as int), s@); }
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= s.len(), s.len() > 0,
-            (action == 3 && i < s.len()) || (action == 0 && i == s.len()),
+            i <= s.len(),
             verus_proof_expr!(forall|v: u64| #[trigger] decimal_read(s@, 0, v as int)
                 == decimal_read(s@.subrange(i as int, s@.len() as int), acc as int, v as int)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((s.len() - i,));
-        if action == 0 { return Some(acc); }
-        let byte = s[i];
-        let digit = decimal_step(acc, byte);
-        let (reply, next) = prefix_request(2, s.len(), s.len(), i, if digit.is_some() { 1 } else { 2 });
+        let byte = if i < s.len() { s[i] } else { 0 };
+        let (action, next, value) = decimal_event(i, s.len(), acc, byte);
+        if action == 2 { return Some(value); }
         #[cfg(verus_keep_ghost)]
         proof! {
             if i < s.len() {
@@ -13188,18 +13188,18 @@ pub fn read_decimal(s: &[u8]) -> Option<u64> {
                 vstd::assert_seqs_equal!(rest.drop_first(), s@.subrange(i + 1, s@.len() as int));
             }
         }
-        if reply == 1 {
+        if action == 0 {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert forall|v: u64| #[trigger] decimal_read(s@, 0, v as int) implies false by {
+                assert forall|v: u64| s.len() > 0 && #[trigger] decimal_read(s@, 0, v as int)
+                    implies false by {
                     let rest = s@.subrange(i as int, s@.len() as int);
                     decimal_lower_bound(rest.drop_first(), 10 * acc + byte - 48, v as int);
                 }
             }
             return None;
         }
-        acc = digit.unwrap();
-        action = reply;
+        acc = value;
         i = next;
     }
 }
@@ -13675,7 +13675,7 @@ impl<'a> Cursor<'a> {
         -> Result<Field<'a>,SignatureError<'a>>
     {
         let ts = self.tokens;
-        let [pair,offset,second,span] = generated_tokens::omega_signature_window([prior]).1;
+        let [pair,offset,second,span] = generated_statement::omega_signature_window([prior]).1;
         let (i,j) = (offset as usize,second as usize);
         if span == 0 { return Ok(Field::Output { at: i, open: j, pair: pair == 1 }); }
         let mut open = 21;

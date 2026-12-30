@@ -2757,14 +2757,15 @@ violates that contract. Independent tests check the actual spellings and
 order. Rust initializes the index and formats diagnostics.
 
 The [prefix rule](bootstrap/expr.omega) requests the next byte, SSA word,
-path token or decimal digit at its exact position. The first request can
-finish immediately. Paths of different lengths, empty decimals and exhausted
-sequences require no item read. After each reply, the rule selects the next
-position or stops at the first difference or invalid digit. Rust reads only
-the requested item and carries the accumulated decimal value. [Verus](src/ir.rs)
-checks every requested position against both lengths and compares the
-complete prefix. [Verus](src/syntax.rs) checks the whole path and number
-against their respective definitions.
+or path token at its exact position. Paths of different lengths and
+exhausted sequences require no item read. After each reply, the rule
+advances or stops at the first difference. [Verus](src/ir.rs) checks the
+requested positions and the complete prefix.
+[The decimal rules](bootstrap/tokens.omega) classify the actual byte,
+then decide whether to consume it and commit its value, reject the
+token, or return the complete number. Empty tokens and overflow are
+rejected. [Verus](src/syntax.rs) checks the whole number against the
+input bytes.
 
 Binding names use [the same comparison](bootstrap/terminal.omega) for
 symbol table keys, witness names, width parameters, quantifier and fold

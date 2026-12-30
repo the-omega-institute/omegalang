@@ -1,17 +1,17 @@
 module compiler::expressions;
 
-// Read a prefix of a name or SSA key (0), a path (1) or a decimal literal (2).
-// Reply 0 starts a scan, 1 matches, 2 is less/invalid, 3 is greater.
+// Read a prefix of a name or SSA key (0) or a path (1).
+// Reply 0 starts a scan, 1 matches, 2 is less, 3 is greater.
 // Action 3 requests an actual item. The other actions finish at the returned position.
 fn prefix(mode:U64,a:U64,b:U64,at:U64,reply:U64) -> Reg[2]
     witness(mode=0,a=3,b=4,at=2,reply=1)
-    requires mode<=2 && reply<=3
+    requires mode<=1 && reply<=3
     ensures result[1]==select(reply==1,select(at<=18446744073709551614,at,18446744073709551614)+1,at)
-        && result[0]==select(select(mode==1,select(a==b,0,1),select(mode==2,select(a==0,1,0),0))==1,
+        && result[0]==select(select(mode==1,select(a==b,0,1),0)==1,
             1,select(2<=reply,select(reply==2,1,2),
                 select(a<=result[1],select(b<=result[1],0,1),select(b<=result[1],2,3))))
 {
-    let reject=select(mode==1,select(a==b,0,1),select(mode==2,select(a==0,1,0),0));
+    let reject=select(mode==1,select(a==b,0,1),0);
     let next=select(at<=18446744073709551614,at,18446744073709551614)+1;
     let pos=select(reply==1,next,at);
     let end=select(a<=pos,select(b<=pos,0,1),select(b<=pos,2,3));
