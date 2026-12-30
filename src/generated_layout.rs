@@ -461,6 +461,22 @@ pub fn omega_type_bits(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 5u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (4u64 as int) { 4u64 as int } else { 6u64 as int };
+                let t1 = if (x[0] as int) <= (2u64 as int) { 1u64 as int } else { t0 as int };
+                r.1[0] == t1
+            },
+))]
+pub fn omega_type_span(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 5u64);
+    let t0 = if x[0] <= 4u64 { 4u64 } else { 6u64 };
+    let t1 = if x[0] <= 2u64 { 1u64 } else { t0 };
+    (true, [t1])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[1] <= 3u64,
     ensures r.0 == (true),
             r.0 ==> {
@@ -640,6 +656,7 @@ pub fn omega_type_reference(x: [u64; 6]) -> (bool, [u64; 5]) {
     assert!(x[3] <= 3u64);
     assert!(x[4] <= 3u64);
     assert!(x[5] <= 3u64);
+    assert!(t22 <= 5u64);
     (true, [t48, t60, t63, t22, t65])
 }
 
@@ -804,7 +821,7 @@ pub fn omega_declared_slots(x: [u64; 3]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 2u64 <= x[0] && x[0] <= 5u64 && x[2] <= 3u64 && x[4] <= 1u64,
+    requires 1u64 <= x[0] && x[0] <= 5u64 && x[2] <= 3u64 && x[4] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {
                 let t0 = if (x[0] as int) <= (3u64 as int) { 0u64 as int } else { 1u64 as int };
@@ -824,77 +841,85 @@ pub fn omega_declared_slots(x: [u64; 3]) -> (bool, [u64; 1]) {
                 let t14 = if (x[0] as int) <= (5u64 as int) { t13 as int } else { x[4] as int };
                 let t15 = if (3u64 as int) <= (x[0] as int) { t12 as int } else { t14 as int };
                 let t16 = if (x[0] as int) <= (3u64 as int) { t15 as int } else { t14 as int };
-                let t17 = if (t1 as int) <= (64u64 as int) { t1 as int } else { 0u64 as int };
-                let t18 = if (1u64 as int) <= (t0 as int) { t17 as int } else { 1u64 as int };
-                let t19 = if (t0 as int) <= (1u64 as int) { t18 as int } else { 1u64 as int };
-                let t20 = if (0u64 as int) <= (t10 as int) { 1u64 as int } else { t10 as int };
-                let t21 = if (t10 as int) <= (0u64 as int) { t20 as int } else { t10 as int };
-                let t22 = (0u64 as int) + (32u64 as int);
-                let t23 = (t22 as int) + (t22 as int);
-                let t24 = (t23 as int) + (t23 as int);
-                let t25 = (t24 as int) + (t24 as int);
-                let t26 = (t25 as int) + (t25 as int);
+                let t17 = if (0u64 as int) <= (t10 as int) { 6u64 as int } else { 5u64 as int };
+                let t18 = if (t10 as int) <= (0u64 as int) { t17 as int } else { 5u64 as int };
+                let t19 = if (1u64 as int) <= (x[0] as int) { 1u64 as int } else { t18 as int };
+                let t20 = if (x[0] as int) <= (1u64 as int) { t19 as int } else { t18 as int };
+                let t21 = if (t1 as int) <= (64u64 as int) { t1 as int } else { 0u64 as int };
+                let t22 = if (1u64 as int) <= (t0 as int) { t21 as int } else { 1u64 as int };
+                let t23 = if (t0 as int) <= (1u64 as int) { t22 as int } else { 1u64 as int };
+                let t24 = if (0u64 as int) <= (t10 as int) { 1u64 as int } else { t10 as int };
+                let t25 = if (t10 as int) <= (0u64 as int) { t24 as int } else { t10 as int };
+                let t26 = (0u64 as int) + (32u64 as int);
                 let t27 = (t26 as int) + (t26 as int);
                 let t28 = (t27 as int) + (t27 as int);
-                let t29 = (t28 as int) + (1u64 as int);
-                let t30 = if (t29 as int) <= (t21 as int) { t22 as int } else { 0u64 as int };
-                let t31 = (t30 as int) + (16u64 as int);
+                let t29 = (t28 as int) + (t28 as int);
+                let t30 = (t29 as int) + (t29 as int);
+                let t31 = (t30 as int) + (t30 as int);
                 let t32 = (t31 as int) + (t31 as int);
-                let t33 = (t32 as int) + (t32 as int);
-                let t34 = (t33 as int) + (t33 as int);
-                let t35 = (t34 as int) + (t34 as int);
+                let t33 = (t32 as int) + (1u64 as int);
+                let t34 = if (t33 as int) <= (t25 as int) { t26 as int } else { 0u64 as int };
+                let t35 = (t34 as int) + (16u64 as int);
                 let t36 = (t35 as int) + (t35 as int);
                 let t37 = (t36 as int) + (t36 as int);
-                let t38 = (t37 as int) + (1u64 as int);
-                let t39 = if (t38 as int) <= (t21 as int) { t31 as int } else { t30 as int };
-                let t40 = (t39 as int) + (8u64 as int);
+                let t38 = (t37 as int) + (t37 as int);
+                let t39 = (t38 as int) + (t38 as int);
+                let t40 = (t39 as int) + (t39 as int);
                 let t41 = (t40 as int) + (t40 as int);
-                let t42 = (t41 as int) + (t41 as int);
-                let t43 = (t42 as int) + (t42 as int);
-                let t44 = (t43 as int) + (t43 as int);
+                let t42 = (t41 as int) + (1u64 as int);
+                let t43 = if (t42 as int) <= (t25 as int) { t35 as int } else { t34 as int };
+                let t44 = (t43 as int) + (8u64 as int);
                 let t45 = (t44 as int) + (t44 as int);
                 let t46 = (t45 as int) + (t45 as int);
-                let t47 = (t46 as int) + (1u64 as int);
-                let t48 = if (t47 as int) <= (t21 as int) { t40 as int } else { t39 as int };
-                let t49 = (t48 as int) + (4u64 as int);
+                let t47 = (t46 as int) + (t46 as int);
+                let t48 = (t47 as int) + (t47 as int);
+                let t49 = (t48 as int) + (t48 as int);
                 let t50 = (t49 as int) + (t49 as int);
-                let t51 = (t50 as int) + (t50 as int);
-                let t52 = (t51 as int) + (t51 as int);
-                let t53 = (t52 as int) + (t52 as int);
+                let t51 = (t50 as int) + (1u64 as int);
+                let t52 = if (t51 as int) <= (t25 as int) { t44 as int } else { t43 as int };
+                let t53 = (t52 as int) + (4u64 as int);
                 let t54 = (t53 as int) + (t53 as int);
                 let t55 = (t54 as int) + (t54 as int);
-                let t56 = (t55 as int) + (1u64 as int);
-                let t57 = if (t56 as int) <= (t21 as int) { t49 as int } else { t48 as int };
-                let t58 = (t57 as int) + (2u64 as int);
+                let t56 = (t55 as int) + (t55 as int);
+                let t57 = (t56 as int) + (t56 as int);
+                let t58 = (t57 as int) + (t57 as int);
                 let t59 = (t58 as int) + (t58 as int);
-                let t60 = (t59 as int) + (t59 as int);
-                let t61 = (t60 as int) + (t60 as int);
-                let t62 = (t61 as int) + (t61 as int);
+                let t60 = (t59 as int) + (1u64 as int);
+                let t61 = if (t60 as int) <= (t25 as int) { t53 as int } else { t52 as int };
+                let t62 = (t61 as int) + (2u64 as int);
                 let t63 = (t62 as int) + (t62 as int);
                 let t64 = (t63 as int) + (t63 as int);
-                let t65 = (t64 as int) + (1u64 as int);
-                let t66 = if (t65 as int) <= (t21 as int) { t58 as int } else { t57 as int };
-                let t67 = (t66 as int) + (1u64 as int);
+                let t65 = (t64 as int) + (t64 as int);
+                let t66 = (t65 as int) + (t65 as int);
+                let t67 = (t66 as int) + (t66 as int);
                 let t68 = (t67 as int) + (t67 as int);
-                let t69 = (t68 as int) + (t68 as int);
-                let t70 = (t69 as int) + (t69 as int);
-                let t71 = (t70 as int) + (t70 as int);
+                let t69 = (t68 as int) + (1u64 as int);
+                let t70 = if (t69 as int) <= (t25 as int) { t62 as int } else { t61 as int };
+                let t71 = (t70 as int) + (1u64 as int);
                 let t72 = (t71 as int) + (t71 as int);
                 let t73 = (t72 as int) + (t72 as int);
-                let t74 = (t73 as int) + (1u64 as int);
-                let t75 = if (t74 as int) <= (t21 as int) { t67 as int } else { t66 as int };
-                let t76 = (t75 as int) + (1u64 as int);
-                let t77 = if (0u64 as int) <= (t10 as int) { 0u64 as int } else { t76 as int };
-                let t78 = if (t10 as int) <= (0u64 as int) { t77 as int } else { t76 as int };
-                let t79 = if (1u64 as int) <= (t0 as int) { t19 as int } else { t78 as int };
-                let t80 = if (t0 as int) <= (1u64 as int) { t79 as int } else { t78 as int };
+                let t74 = (t73 as int) + (t73 as int);
+                let t75 = (t74 as int) + (t74 as int);
+                let t76 = (t75 as int) + (t75 as int);
+                let t77 = (t76 as int) + (t76 as int);
+                let t78 = (t77 as int) + (1u64 as int);
+                let t79 = if (t78 as int) <= (t25 as int) { t71 as int } else { t70 as int };
+                let t80 = (t79 as int) + (1u64 as int);
                 let t81 = if (0u64 as int) <= (t10 as int) { 0u64 as int } else { t80 as int };
                 let t82 = if (t10 as int) <= (0u64 as int) { t81 as int } else { t80 as int };
-                r.1[0] == t82 && r.1[1] == t10 && r.1[2] == t0 && r.1[3] == t16
+                let t83 = if (1u64 as int) <= (t0 as int) { t23 as int } else { t82 as int };
+                let t84 = if (t0 as int) <= (1u64 as int) { t83 as int } else { t82 as int };
+                let t85 = if (0u64 as int) <= (t10 as int) { 0u64 as int } else { t84 as int };
+                let t86 = if (t10 as int) <= (0u64 as int) { t85 as int } else { t84 as int };
+                let t87 = if (x[0] as int) <= (4u64 as int) { 4u64 as int } else { 6u64 as int };
+                let t88 = if (x[0] as int) <= (2u64 as int) { 1u64 as int } else { t87 as int };
+                let t89 = if (6u64 as int) <= (t20 as int) { 0u64 as int } else { t88 as int };
+                let t90 = if (t20 as int) <= (6u64 as int) { t89 as int } else { t88 as int };
+                r.1[0] == t86 && r.1[1] == t10 && r.1[2] == t0 && r.1[3] == t16 && r.1[4] == t20 && r.1[5] == t90
             },
 ))]
-pub fn omega_type_storage(x: [u64; 5]) -> (bool, [u64; 4]) {
-    assert!(2u64 <= x[0] && x[0] <= 5u64 && x[2] <= 3u64 && x[4] <= 1u64);
+pub fn omega_type_storage(x: [u64; 5]) -> (bool, [u64; 6]) {
+    assert!(1u64 <= x[0] && x[0] <= 5u64 && x[2] <= 3u64 && x[4] <= 1u64);
     let t0 = if x[0] <= 3u64 { 0u64 } else { 1u64 };
     let t1 = if x[0] <= 3u64 { 1u64 } else { x[1] };
     let t2 = if 5u64 <= x[0] { x[3] } else { 64u64 };
@@ -912,74 +937,83 @@ pub fn omega_type_storage(x: [u64; 5]) -> (bool, [u64; 4]) {
     let t14 = if x[0] <= 5u64 { t13 } else { x[4] };
     let t15 = if 3u64 <= x[0] { t12 } else { t14 };
     let t16 = if x[0] <= 3u64 { t15 } else { t14 };
-    let t17 = if t1 <= 64u64 { t1 } else { 0u64 };
-    let t18 = if 1u64 <= t0 { t17 } else { 1u64 };
-    let t19 = if t0 <= 1u64 { t18 } else { 1u64 };
-    let t20 = 1u64;
-    let t21 = if t10 <= 0u64 { t20 } else { t10 };
-    let t22 = 0u64.checked_add(32u64).unwrap();
-    let t23 = t22.checked_add(t22).unwrap();
-    let t24 = t23.checked_add(t23).unwrap();
-    let t25 = t24.checked_add(t24).unwrap();
-    let t26 = t25.checked_add(t25).unwrap();
+    let t17 = 6u64;
+    let t18 = if t10 <= 0u64 { t17 } else { 5u64 };
+    let t19 = if 1u64 <= x[0] { 1u64 } else { t18 };
+    let t20 = if x[0] <= 1u64 { t19 } else { t18 };
+    let t21 = if t1 <= 64u64 { t1 } else { 0u64 };
+    let t22 = if 1u64 <= t0 { t21 } else { 1u64 };
+    let t23 = if t0 <= 1u64 { t22 } else { 1u64 };
+    let t24 = 1u64;
+    let t25 = if t10 <= 0u64 { t24 } else { t10 };
+    let t26 = 0u64.checked_add(32u64).unwrap();
     let t27 = t26.checked_add(t26).unwrap();
     let t28 = t27.checked_add(t27).unwrap();
-    let t29 = t28.checked_add(1u64).unwrap();
-    let t30 = if t29 <= t21 { t22 } else { 0u64 };
-    let t31 = t30.checked_add(16u64).unwrap();
+    let t29 = t28.checked_add(t28).unwrap();
+    let t30 = t29.checked_add(t29).unwrap();
+    let t31 = t30.checked_add(t30).unwrap();
     let t32 = t31.checked_add(t31).unwrap();
-    let t33 = t32.checked_add(t32).unwrap();
-    let t34 = t33.checked_add(t33).unwrap();
-    let t35 = t34.checked_add(t34).unwrap();
+    let t33 = t32.checked_add(1u64).unwrap();
+    let t34 = if t33 <= t25 { t26 } else { 0u64 };
+    let t35 = t34.checked_add(16u64).unwrap();
     let t36 = t35.checked_add(t35).unwrap();
     let t37 = t36.checked_add(t36).unwrap();
-    let t38 = t37.checked_add(1u64).unwrap();
-    let t39 = if t38 <= t21 { t31 } else { t30 };
-    let t40 = t39.checked_add(8u64).unwrap();
+    let t38 = t37.checked_add(t37).unwrap();
+    let t39 = t38.checked_add(t38).unwrap();
+    let t40 = t39.checked_add(t39).unwrap();
     let t41 = t40.checked_add(t40).unwrap();
-    let t42 = t41.checked_add(t41).unwrap();
-    let t43 = t42.checked_add(t42).unwrap();
-    let t44 = t43.checked_add(t43).unwrap();
+    let t42 = t41.checked_add(1u64).unwrap();
+    let t43 = if t42 <= t25 { t35 } else { t34 };
+    let t44 = t43.checked_add(8u64).unwrap();
     let t45 = t44.checked_add(t44).unwrap();
     let t46 = t45.checked_add(t45).unwrap();
-    let t47 = t46.checked_add(1u64).unwrap();
-    let t48 = if t47 <= t21 { t40 } else { t39 };
-    let t49 = t48.checked_add(4u64).unwrap();
+    let t47 = t46.checked_add(t46).unwrap();
+    let t48 = t47.checked_add(t47).unwrap();
+    let t49 = t48.checked_add(t48).unwrap();
     let t50 = t49.checked_add(t49).unwrap();
-    let t51 = t50.checked_add(t50).unwrap();
-    let t52 = t51.checked_add(t51).unwrap();
-    let t53 = t52.checked_add(t52).unwrap();
+    let t51 = t50.checked_add(1u64).unwrap();
+    let t52 = if t51 <= t25 { t44 } else { t43 };
+    let t53 = t52.checked_add(4u64).unwrap();
     let t54 = t53.checked_add(t53).unwrap();
     let t55 = t54.checked_add(t54).unwrap();
-    let t56 = t55.checked_add(1u64).unwrap();
-    let t57 = if t56 <= t21 { t49 } else { t48 };
-    let t58 = t57.checked_add(2u64).unwrap();
+    let t56 = t55.checked_add(t55).unwrap();
+    let t57 = t56.checked_add(t56).unwrap();
+    let t58 = t57.checked_add(t57).unwrap();
     let t59 = t58.checked_add(t58).unwrap();
-    let t60 = t59.checked_add(t59).unwrap();
-    let t61 = t60.checked_add(t60).unwrap();
-    let t62 = t61.checked_add(t61).unwrap();
+    let t60 = t59.checked_add(1u64).unwrap();
+    let t61 = if t60 <= t25 { t53 } else { t52 };
+    let t62 = t61.checked_add(2u64).unwrap();
     let t63 = t62.checked_add(t62).unwrap();
     let t64 = t63.checked_add(t63).unwrap();
-    let t65 = t64.checked_add(1u64).unwrap();
-    let t66 = if t65 <= t21 { t58 } else { t57 };
-    let t67 = t66.checked_add(1u64).unwrap();
+    let t65 = t64.checked_add(t64).unwrap();
+    let t66 = t65.checked_add(t65).unwrap();
+    let t67 = t66.checked_add(t66).unwrap();
     let t68 = t67.checked_add(t67).unwrap();
-    let t69 = t68.checked_add(t68).unwrap();
-    let t70 = t69.checked_add(t69).unwrap();
-    let t71 = t70.checked_add(t70).unwrap();
+    let t69 = t68.checked_add(1u64).unwrap();
+    let t70 = if t69 <= t25 { t62 } else { t61 };
+    let t71 = t70.checked_add(1u64).unwrap();
     let t72 = t71.checked_add(t71).unwrap();
     let t73 = t72.checked_add(t72).unwrap();
-    let t74 = t73.checked_add(1u64).unwrap();
-    let t75 = if t74 <= t21 { t67 } else { t66 };
-    let t76 = t75.checked_add(1u64).unwrap();
-    let t77 = 0u64;
-    let t78 = if t10 <= 0u64 { t77 } else { t76 };
-    let t79 = if 1u64 <= t0 { t19 } else { t78 };
-    let t80 = if t0 <= 1u64 { t79 } else { t78 };
+    let t74 = t73.checked_add(t73).unwrap();
+    let t75 = t74.checked_add(t74).unwrap();
+    let t76 = t75.checked_add(t75).unwrap();
+    let t77 = t76.checked_add(t76).unwrap();
+    let t78 = t77.checked_add(1u64).unwrap();
+    let t79 = if t78 <= t25 { t71 } else { t70 };
+    let t80 = t79.checked_add(1u64).unwrap();
     let t81 = 0u64;
     let t82 = if t10 <= 0u64 { t81 } else { t80 };
+    let t83 = if 1u64 <= t0 { t23 } else { t82 };
+    let t84 = if t0 <= 1u64 { t83 } else { t82 };
+    let t85 = 0u64;
+    let t86 = if t10 <= 0u64 { t85 } else { t84 };
+    let t87 = if x[0] <= 4u64 { 4u64 } else { 6u64 };
+    let t88 = if x[0] <= 2u64 { 1u64 } else { t87 };
+    let t89 = if 6u64 <= t20 { 0u64 } else { t88 };
+    let t90 = if t20 <= 6u64 { t89 } else { t88 };
+    assert!(x[0] <= 5u64);
     assert!(1u64 <= 32u64);
-    assert!(1u64 <= t21);
+    assert!(1u64 <= t25);
     assert!(2u64 <= 32u64);
     assert!(4u64 <= 32u64);
     assert!(8u64 <= 32u64);
@@ -987,14 +1021,14 @@ pub fn omega_type_storage(x: [u64; 5]) -> (bool, [u64; 4]) {
     assert!(32u64 <= 32u64);
     assert!(t0 <= 1u64);
     assert!(t10 <= 4096u64);
-    assert!(t19 <= 64u64);
-    assert!(t21 <= 4096u64);
-    assert!(t30 <= 63u64);
-    assert!(t39 <= 63u64);
-    assert!(t48 <= 63u64);
-    assert!(t57 <= 63u64);
-    assert!(t66 <= 63u64);
-    (true, [t82, t10, t0, t16])
+    assert!(t23 <= 64u64);
+    assert!(t25 <= 4096u64);
+    assert!(t34 <= 63u64);
+    assert!(t43 <= 63u64);
+    assert!(t52 <= 63u64);
+    assert!(t61 <= 63u64);
+    assert!(t70 <= 63u64);
+    (true, [t86, t10, t0, t16, t20, t90])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

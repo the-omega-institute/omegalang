@@ -1154,46 +1154,41 @@ fn sum_node(node: Node, at: usize, body: usize, left: u64, right: u64) -> SumNod
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == (match atom {
-        Atom::Const(0) => Some(old),
-        Atom::Temp(i) if i >= limit => None,
-        _ if old + count <= u64::MAX => Some((old + count) as u64),
-        _ => None,
-    }),
-        r.is_some() ==> forall|read: spec_fn(Atom) -> nat| read(Atom::Const(0)) == 0 ==>
-            #[trigger] weight((atom, r.unwrap()), read) ==
+    ensures r[0] == (match atom {
+        Atom::Const(0) => 1u64,
+        Atom::Temp(i) if i >= limit => 0,
+        _ if old + count <= u64::MAX => 2,
+        _ => 0,
+    }), r[0] <= 2,
+        r[1] == if r[0] == 2 { old + count } else { old as int },
+        r[0] != 0 ==> forall|read: spec_fn(Atom) -> nat| read(Atom::Const(0)) == 0 ==>
+            #[trigger] weight((atom, r[1]), read) ==
                 weight((atom, old), read) + weight((atom, count), read),
 ))]
-pub fn sum_source(atom: Atom, limit: usize, old: u64, count: u64) -> Option<u64> {
+fn sum_reply(atom: Atom, limit: usize, old: u64, count: u64) -> [u64; 2] {
     let (tag, value) = key(atom);
-    match generated_word::omega_sum_source([tag, value, limit as u64, old, count]).1[0] {
-        1 => {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(atom == Atom::Const(0));
-                assert forall|read: spec_fn(Atom) -> nat| read(Atom::Const(0)) == 0 implies
-                    #[trigger] weight((atom, count), read) == 0 by {
-                    assert(read(atom) == 0);
-                    assert(read(atom) * count == 0) by(nonlinear_arith)
-                        requires read(atom) == 0;
-                }
+    let [low, carry] = generated_word::omega_sum_count([old, 0, count, 0]).1;
+    let reply = generated_word::omega_sum_source([tag, value, limit as u64, old, low, carry]).1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if reply[0] == 1 {
+            assert(atom == Atom::Const(0));
+            assert forall|read: spec_fn(Atom) -> nat| read(Atom::Const(0)) == 0 implies
+                #[trigger] weight((atom, count), read) == 0 by {
+                assert(read(atom) == 0);
+                assert(read(atom) * count == 0) by(nonlinear_arith)
+                    requires read(atom) == 0;
             }
-            Some(old)
-        }
-        2 => {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|read: spec_fn(Atom) -> nat|
-                    #[trigger] weight((atom, (old + count) as u64), read) ==
-                        weight((atom, old), read) + weight((atom, count), read) by {
-                    let x = read(atom);
-                    assert(x * (old + count) == x * old + x * count) by(nonlinear_arith);
-                }
+        } else if reply[0] == 2 {
+            assert forall|read: spec_fn(Atom) -> nat|
+                #[trigger] weight((atom, reply[1]), read) ==
+                    weight((atom, old), read) + weight((atom, count), read) by {
+                let x = read(atom);
+                assert(x * (old + count) == x * old + x * count) by(nonlinear_arith);
             }
-            Some(old + count)
         }
-        _ => None,
     }
+    reply
 }
 
 // The directory only proposes a position. Before changing a row,
@@ -1318,7 +1313,8 @@ impl SumTable {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
-        ensures ret.is_some() ==> forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) ==> {
+        ensures ret.is_none() ==> final(self).rows@ == old(self).rows@,
+            ret.is_some() ==> forall|read:spec_fn(Atom) -> nat| #[trigger] zero_read(read) ==> {
             &&& total_weight(final(self).rows@, false, read)
                 == total_weight(old(self).rows@, false, read) + weight((a,l), read)
             &&& total_weight(final(self).rows@, true, read)
@@ -1327,13 +1323,22 @@ impl SumTable {
     ))]
     fn add(&mut self, a: Atom, limit: usize, l: u64, r: u64) -> Option<()> {
         let (i, left, right) = self.find(a)?;
-        let row = (a, sum_source(a, limit, left, l)?, sum_source(a, limit, right, r)?);
-        if i < self.rows.len() {
-            self.rows[i] = row;
-        } else if row.1 != 0 || row.2 != 0 {
-            let (tag, id) = key(a);
-            self.slots.insert(((tag as u128) << 64) | id as u128, i);
-            self.rows.push(row);
+        let left_reply = sum_reply(a, limit, left, l);
+        let right_reply = sum_reply(a, limit, right, r);
+        let [action, next_left, next_right] = generated_validation::omega_sum_publish([
+            (i < self.rows.len()) as u64, left_reply[0], left_reply[1], right_reply[0], right_reply[1],
+        ]).1;
+        let row = (a, next_left, next_right);
+        match action {
+            0 => return None,
+            1 => (),
+            2 => self.rows[i] = row,
+            3 => {
+                let (tag, id) = key(a);
+                self.slots.insert(((tag as u128) << 64) | id as u128, i);
+                self.rows.push(row);
+            }
+            _ => unreachable!(),
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1433,7 +1438,7 @@ impl SumTable {
                 let (_, left, right) = self.rows[i];
                 (left, right)
             } else { (0, 0) };
-            let [action, next] = generated_word::omega_sum_equal_step([
+            let [action, next] = generated_validation::omega_sum_equal_step([
                 i as u64, len as u64, left, right,
             ]).1;
             match action {

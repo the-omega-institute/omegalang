@@ -13878,14 +13878,14 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((3-stage,
                 verus_proof_expr!((name == 3) as int + (length[0] == 3) as int + (width[0] == 3) as int)));
-            let [action,at,next,form,span] = type_reference(head,stage,mark,name,length[0],width[0]);
+            let [action,at,next,form,_span] = type_reference(head,stage,mark,name,length[0],width[0]);
             #[cfg(verus_keep_ghost)]
             proof! {
                 if action != 10 {
                     assert(form == source_form(ts@) as u64) by {
                         if stage == 0 {} else if stage == 1 {} else if stage == 2 {} else {}
                     }
-                    assert(form >= 3 ==> span <= ts.len());
+                    assert(form >= 3 ==> _span <= ts.len());
                 }
             }
             match action {
@@ -13905,14 +13905,15 @@ impl<'a> Cursor<'a> {
                 3 => return Err(TypeError::Identifier),
                 4 => return Err(TypeError::Literal),
                 1 | 5 => {
-                    let (item,seen) = if action == 1 { (TypeUse::Alias(word), used) } else {
-                        let [slots,bits,tag,seen] =
-                            generated_layout::omega_type_storage([form,length[1],width[0],width[1],used as u64]).1;
-                        if bits == 0 { return Err(TypeError::Extent); }
-                        (TypeUse::Builtin(Type { reg: tag == 1, slots: slots as usize, bits: bits as u16 }), seen == 1)
+                    let [slots,bits,tag,seen,commit,span] =
+                        generated_layout::omega_type_storage([form,length[1],width[0],width[1],used as u64]).1;
+                    let item = match commit {
+                        1 => TypeUse::Alias(word),
+                        5 => TypeUse::Builtin(Type { reg: tag == 1, slots: slots as usize, bits: bits as u16 }),
+                        _ => return Err(TypeError::Extent),
                     };
                     self.take(span as usize,Slot::Span).unwrap();
-                    return Ok((item,seen));
+                    return Ok((item,seen == 1));
                 }
                 _ => unreachable!(),
             }

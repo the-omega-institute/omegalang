@@ -47,6 +47,8 @@ register checks the closing bracket before requesting its arguments.
 Then it reads the lane count and asks for the width if the count is a
 valid number. For example, `Reg[Bad,8]` reports the literal error without
 reading the width. A built-in type does not request alias identity.
+The storage rule returns the dimensions and the cursor advance together.
+An invalid extent returns a rejection with zero advance.
 
 [The declaration rule](bootstrap/decl.omega) selects the width table slot.
 The parser uses that slot both to detect a duplicate and to record an accepted
@@ -1987,8 +1989,12 @@ selected source and the resulting full key against the original node.
 For a `U64` success equation, `(x+y)+(x+z)` can also match
 `(x+x)+(y+z)`. You can group the first operand in `(y+z)+x==result`
 or enclose the entire condition in `(result==x+(y+z))`.
-[Omega](bootstrap/word.omega) splits only single-word
-additions, drops literal zero and compares each source and its count.
+[Omega](bootstrap/word.omega) splits only single-word additions and drops
+literal zero. It adds each count as two words and rejects a nonzero high
+word. [The row rule](bootstrap/validation.omega) uses both replies to
+decide whether to reject, skip, replace or append the row. Rust stores
+the returned counts after that decision. Verus checks that a rejected
+row leaves the table unchanged and that accepted counts preserve the sum.
 Two copies of `1` remain distinct from a single `2`. Subtractions,
 selections and limb operations retain their original node identities.
 Every new node must be an addition reached from the contract sum.

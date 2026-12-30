@@ -49,18 +49,6 @@ fn same_key(a:Reg[2],b:Reg[2]) -> U64
 }
 
 // Finish (0), advance past matching counts (1), or reject (2).
-// No row is needed at the end, and a rejected row leaves the cursor in place.
-fn sum_equal_step(i:U64,len:U64,left:U64,right:U64) -> Reg[2]
-    witness(i=0,len=2,left=1,right=1)
-    requires i<=len
-    ensures result[0]==select(i==len,0,select(left==right,1,2)) &&
-        result[1]==select(result[0]==1,select(i<=18446744073709551614,i,0)+1,i)
-{
-    let action=select(i==len,0,select(left==right,1,2));
-    let next=select(i<=18446744073709551614,i,0)+1;
-    return [action,select(action==1,next,i)];
-}
-
 // Descend through both sums together. Split a live addition (2),
 // retain opaque body terms (1). Only the written side may add nodes.
 fn sum_node(tag:U64,at:U64,body:U64,left:U64,right:U64) -> U64
@@ -74,17 +62,29 @@ fn sum_node(tag:U64,at:U64,body:U64,left:U64,right:U64) -> U64
         select(tag==0,select(left==0,select(right==0,1,2),2),1));
 }
 
-// Ignore literal zero (1). Count a source (2) only if it predates
-// its use and its new multiplicity fits in a word.
-fn sum_source(a:Reg[2],limit:U64,old:U64,count:U64) -> U64
-    witness(a=[2,1],limit=2,old=1,count=2) requires a[0]<=2
-    ensures result==select(same_key(a,[1,0])==1,1,
+// Ignore literal zero (1). Publish a count (2) only if the source
+// predates its use and addition did not carry into the high word.
+fn sum_source(a:Reg[2],limit:U64,old:U64,added:Nat[128]) -> Reg[2]
+    witness(a=[2,1],limit=2,old=1,added=[3,0])
+    requires a[0]<=2 && added[1]<=1
+    ensures result[0]==select(same_key(a,[1,0])==1,1,
         select(select(a[0]==2,select(limit<=a[1],1,0),0)==1,0,
-        select(old<=18446744073709551615-count,2,0)))
+        select(added[1]==0,2,0))) &&
+        result[1]==select(result[0]==2,added[0],old)
 {
     let late=select(a[0]==2,select(limit<=a[1],1,0),0);
-    let add=select(old<=18446744073709551615-count,2,0);
-    return select(same_key(a,[1,0])==1,1,select(late==1,0,add));
+    let add=select(added[1]==0,2,0);
+    let action=select(same_key(a,[1,0])==1,1,select(late==1,0,add));
+    return [action,select(action==2,added[0],old)];
+}
+
+// Compute both words of the multiplicity before any table update.
+fn sum_count(old:Nat[128],count:Nat[128]) -> Nat[128]
+    witness(old=[1,0],count=[2,0])
+    requires old[1]<=0 && count[1]<=0
+    ensures result==old+count
+{
+    return old+count;
 }
 
 // Query kind and lower and upper slots.
