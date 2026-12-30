@@ -3032,6 +3032,88 @@ fn shared_source_walk_stops_at_the_first_failed_or_incomplete_delivery() {
 }
 
 #[test]
+fn source_transaction_prepares_the_same_table_before_both_writers() {
+    use column::{SourceHost, SourceMode, SourceOutput, SourcePreparation, TranslationError, WriterReceipt};
+
+    #[derive(Default)]
+    struct Sink {
+        prepare_calls: usize,
+        fail_preparation: bool,
+        files: Vec<(usize, Vec<u8>)>,
+    }
+
+    impl SourcePreparation for Sink {
+        fn prepare_source(&mut self, plan: &column::OutputPlan, fs: &mut Vec<column::Compiled>)
+            -> std::result::Result<(), TranslationError>
+        {
+            self.prepare_calls += 1;
+            assert!(self.files.is_empty());
+            assert!(plan.module);
+            assert_eq!(fs.len(), 1);
+            assert_eq!(fs[0].name, "add");
+            assert_eq!(fs[0].witness, [1,2]);
+            fs[0].witness = vec![3,4];
+            if self.fail_preparation {
+                Err(TranslationError::Storage("preparation failed".into()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl SourceHost for Sink {
+        fn receive(&mut self, output: SourceOutput)
+            -> std::result::Result<WriterReceipt, TranslationError>
+        {
+            assert_eq!(self.prepare_calls, 1);
+            match output {
+                SourceOutput::Proof(slots,(target,script)) => {
+                    self.files.push((slots.target,target));
+                    self.files.push((slots.script,script));
+                    Ok(WriterReceipt { first: slots.target, second: slots.script, count: 2 })
+                }
+                SourceOutput::Rust(slot,bytes) => {
+                    self.files.push((slot,bytes));
+                    Ok(WriterReceipt { first: slot, second: 0, count: 1 })
+                }
+            }
+        }
+    }
+
+    let source = "fn add(a:U64,b:U64)->U64 witness(a=1,b=2)
+        requires a<=10 && b<=10 ensures result==a+b {return a+b;}";
+    let mode = SourceMode { module: true, finite: false, replay: false };
+    let mut sink = Sink::default();
+    let mut fs = Vec::new();
+    let run = |source, mode, fs: &mut Vec<column::Compiled>, sink: &mut Sink| {
+        column::translate_into(source, &front::WORDS, front::Messages, mode,
+            b"", include_bytes!("../tactics/omega_norm.mm1"), fs, sink)
+    };
+    run(source,mode,&mut fs,&mut sink).unwrap();
+    assert_eq!(fs[0].witness, [3,4]);
+    let prepared = source.replace("a=1,b=2", "a=3,b=4");
+    let expected = column::translate_module(&prepared, &front::WORDS, front::Messages,
+        b"", include_bytes!("../tactics/omega_norm.mm1")).unwrap();
+    assert_eq!(sink.files, expected);
+
+    let mut fs = Vec::new();
+    let mut sink = Sink { fail_preparation: true, ..Sink::default() };
+    assert!(matches!(run(source,mode,&mut fs,&mut sink),
+        Err(TranslationError::Storage(e)) if e == "preparation failed"));
+    assert_eq!(sink.prepare_calls, 1);
+    assert!(sink.files.is_empty());
+    assert_eq!(fs[0].name, "add");
+
+    for (invalid, request) in [("fn", mode), (source, SourceMode { replay:true, ..mode })] {
+        let mut fs = Vec::new();
+        let mut sink = Sink::default();
+        assert!(run(invalid,request,&mut fs,&mut sink).is_err());
+        assert_eq!(sink.prepare_calls, 0);
+        assert!(sink.files.is_empty());
+    }
+}
+
+#[test]
 fn source_entry_checks_capacity_before_utf8() {
     use std::io::Cursor;
     let limit = front::SOURCE_BYTES;

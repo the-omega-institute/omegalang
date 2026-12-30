@@ -197,7 +197,8 @@ pub fn interpret(f: &Function, args: &[u64]) -> Result<(bool, Vec<u64>)> {
     ))
 }
 
-// verus-boundary 435bb38f7485b9b3414c15805869b1f657a42608473d4fc2f40eb56bbc46387b Cache the immutable rows produced and transposed in column.
+#[cfg(test)]
+// Cache the immutable rows for direct writer comparisons.
 pub(crate) fn templates() -> &'static column::RustTemplates {
     static TABLE: std::sync::OnceLock<column::RustTemplates> = std::sync::OnceLock::new();
     TABLE.get_or_init(column::rust_templates)

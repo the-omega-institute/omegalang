@@ -285,7 +285,7 @@ fn compare(
 
 use column::{
     DRIVER_FILE, FINITE_DIR, IMPL_FILE, MODULE_FILE, NATIVE_FILE, OUTPUTS, REPLAY_DIR, REPORT_FILE,
-    SourceHost, SourceOutput, TranslationError, WriterReceipt,
+    SourceHost, SourceMode, SourceOutput, SourcePreparation, TranslationError, WriterReceipt,
 };
 
 // verus-boundary f9bcfd56defc7afc16c284435af9df45aec4d9e89a294a44a823fbe798740680 Move the planned files and restore previous outputs on a failed rename.
@@ -341,6 +341,8 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
 struct FileSink<'a> {
     out: &'a Path,
     stage: Option<tempfile::TempDir>,
+    replay_path: Option<PathBuf>,
+    replay: Option<fs::File>,
 }
 
 impl SourceHost for FileSink<'_> {
@@ -373,7 +375,30 @@ impl SourceHost for FileSink<'_> {
     }
 }
 
-// verus-boundary 0be9d33de1b5777d5b56b40cac7dcb2b3115a3c8ab237f3a7ee13ad0e73ff6a0 Read sources, dispatch tools, verify through L0 and publish files.
+impl SourcePreparation for FileSink<'_> {
+    // verus-boundary 7053e259cac72934f0f13147b459f1735cfdc174df8e71b02ab886b2b9d3ef53 Open the planned replay input and prepare witnesses in declaration order through the solver interface.
+    fn prepare_source(&mut self, plan: &column::OutputPlan, functions: &mut Vec<column::Compiled>)
+        -> std::result::Result<(), TranslationError>
+    {
+        let failed = TranslationError::Storage;
+        if plan.slots[REPLAY_DIR] {
+            let path = self.replay_path.take().ok_or_else(|| failed("USAGE: missing replay path".into()))?;
+            self.replay = Some(fs::File::open(path).map_err(|e| failed(io(e)))?);
+        }
+        let mut at = 0;
+        while let Some(id) = column::next_function(&mut at, functions.len()) {
+            let f = &mut functions[id];
+            scout::prepare(f, scout::run).map_err(|err| {
+                failed(if err.starts_with("COUNTEREXAMPLE:") { err } else { format!("{err} ({})", f.name) })
+            })?;
+        }
+        std::str::from_utf8(omegamm0_core::GENESIS)
+            .map_err(|_| failed("GENESIS_MISMATCH: invalid UTF-8".into()))?;
+        Ok(())
+    }
+}
+
+// verus-boundary fbe70fffe04f6f4508e04788f7079251682624a9a9e1541ed50969f3fb4b3ebe Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join(&OUTPUTS[FINITE_DIR]).try_exists().map_err(io)?
         || o.out.join(&OUTPUTS[REPLAY_DIR]).try_exists().map_err(io)?
@@ -390,30 +415,13 @@ fn build(o: Options) -> Result<Value> {
     }
     let source = front::read_source(fs::File::open(o.source).map_err(io)?).map_err(io)?;
     let text = front::source_text(&source)?;
-    let mut funcs = front::parse(text)?;
-    let plan = column::outputs(o.module, o.finite, o.replay.is_some(), funcs.len())
-        .ok_or("USAGE: replay requires --finite and one function")?;
-    let replay = if plan.slots[REPLAY_DIR] {
-        let path = o.replay.ok_or("USAGE: missing replay path")?;
-        Some(fs::File::open(path).map_err(io)?)
-    } else {
-        None
-    };
-    let mut at = 0;
-    while let Some(id) = column::next_function(&mut at, funcs.len()) {
-        let f = &mut funcs[id];
-        scout::prepare(f, scout::run).map_err(|err| {
-            if err.starts_with("COUNTEREXAMPLE:") {
-                err
-            } else {
-                format!("{err} ({})", f.name)
-            }
-        })?;
-    }
-    std::str::from_utf8(genesis).map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
-    let mut sink = FileSink { out: &o.out, stage: None };
-    match plan.produce(&funcs, proof::templates(), native::templates(), genesis, proof::TACTIC, &mut sink) {
-        Ok(()) => {}
+    let mode = SourceMode { module: o.module, finite: o.finite, replay: o.replay.is_some() };
+    let mut funcs = Vec::new();
+    let mut sink = FileSink { out: &o.out, stage: None, replay_path: o.replay, replay: None };
+    let plan = match column::translate_into(text, &front::WORDS, front::Messages, mode,
+        genesis, proof::TACTIC, &mut funcs, &mut sink)
+    {
+        Ok(plan) => plan,
         Err(TranslationError::Proof(e)) => return Err(proof::unit_error(&funcs,e)),
         Err(TranslationError::Capacity(slot)) => {
             return Err(format!("CAPACITY: {} byte {}", OUTPUTS[slot], proof::OUTPUT_BYTES));
@@ -424,10 +432,10 @@ fn build(o: Options) -> Result<Value> {
         }
         Err(TranslationError::Parse(e) | TranslationError::Storage(e)) => return Err(e),
         Err(TranslationError::Receipt) => return Err("PROOF_GAP: writer receipt does not match the current output".into()),
-    }
+    };
     let stage = sink.stage.ok_or("PROOF_GAP: missing proof stage")?;
     let dir = stage.path();
-    let report = differential(&funcs, o.count, dir, &plan, replay)?;
+    let report = differential(&funcs, o.count, dir, &plan, sink.replay)?;
     fs::write(dir.join(&OUTPUTS[REPORT_FILE]), report.to_string()).map_err(io)?;
     publish(stage, &o.out, plan.slots)?;
     Ok(report)

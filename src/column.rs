@@ -57,10 +57,12 @@ verus! {
 
     pub(crate) trait SourceTrace {
         spec fn received(&self) -> Seq<(usize,Vec<u8>)>;
+        spec fn retains_witnesses() -> bool;
     }
 
     impl SourceTrace for MemorySink {
         spec fn received(&self) -> Seq<(usize,Vec<u8>)> { self.files@ }
+        spec fn retains_witnesses() -> bool { true }
     }
 
     pub open spec fn source_rendered(fs: &[Compiled], t: Templates, mode: RustFile, bytes: Seq<u8>) -> bool {
@@ -82,20 +84,24 @@ verus! {
         } else { files[2].0 == 7 && source_rendered(fs,t,RustFile::Program,files[2].1@) }
     }
 
-    // One ordered table must account for all five byte streams. In particular
-    // the driver cannot assign ordinals using a second enumeration of names.
+    // One ordered table accounts for every byte stream in either output mode.
     #[verifier::prophetic]
-    #[verifier::opaque]
-    spec fn translation(fs: &[Compiled], exports: Seq<Compiled>, p: Templates, t: Templates,
-                         genesis: Seq<u8>, tactic: Seq<u8>, files: SourceFiles) -> bool {
-        fs@ == exports && source_sequence(fs,p,t,genesis,tactic,files@,true)
+    pub closed spec fn completed_source(exports: Seq<Compiled>, genesis: Seq<u8>, tactic: Seq<u8>,
+        files: Seq<(usize,Vec<u8>)>, module: bool) -> bool {
+        exists|fs: &[Compiled], p: Templates, t: Templates|
+            fs@ == exports && #[trigger] source_sequence(fs,p,t,genesis,tactic,files,module)
     }
 
     #[verifier::prophetic]
     #[verifier::opaque]
     spec fn delivered(exports: Seq<Compiled>, genesis: Seq<u8>, tactic: Seq<u8>, files: SourceFiles) -> bool {
-        exists|fs: &[Compiled], p: Templates, t: Templates|
-            #[trigger] translation(fs,exports,p,t,genesis,tactic,files)
+        completed_source(exports,genesis,tactic,files@,true)
+    }
+
+    pub open spec fn prepared_source(before: Seq<Compiled>, after: Seq<Compiled>) -> bool {
+        &&& before.len() == after.len()
+        &&& forall|i:int| 0 <= i < before.len() ==>
+            #[trigger] after[i] == (Function { witness:after[i].witness, ..before[i] })
     }
 }
 
@@ -110,6 +116,20 @@ pub(crate) trait SourceHost: SourceTrace {
             && final(self).received() == old(self).received() + output.files(),
     ))]
     fn receive(&mut self, output: SourceOutput) -> Result<WriterReceipt,TranslationError>;
+}
+
+// Preparation may obtain a concrete witness, but cannot replace the SSA or
+// change the declaration order. Bootstrap retains the supplied witnesses.
+pub(crate) trait SourcePreparation: SourceHost {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(fs).len() > 0,
+        ensures r.is_ok() ==> {
+            &&& final(self).received() == old(self).received()
+            &&& prepared_source(old(fs)@,final(fs)@)
+            &&& Self::retains_witnesses() ==> final(fs)@ == old(fs)@
+        },
+    ))]
+    fn prepare_source(&mut self, plan: &OutputPlan, fs: &mut Vec<Compiled>) -> Result<(),TranslationError>;
 }
 
 impl SourceHost for MemorySink {
@@ -128,6 +148,15 @@ impl SourceHost for MemorySink {
                 Ok(WriterReceipt { first: slot, second: 0, count: 1 })
             }
         }
+    }
+}
+
+impl SourcePreparation for MemorySink {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.is_ok(),))]
+    fn prepare_source(&mut self, _: &OutputPlan, _: &mut Vec<Compiled>) -> Result<(),TranslationError> {
+        // Every bootstrap definition supplies its own witness. The proof
+        // writer validates it in the same declaration order as the CLI.
+        Ok(())
     }
 }
 
@@ -273,6 +302,98 @@ impl OutputPlan {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SourceMode {
+    pub module: bool,
+    pub finite: bool,
+    pub replay: bool,
+}
+
+// Run the same source-to-text transaction for the isolated bootstrap and
+// the full compiler. The host owns the table on failure as well as success,
+// so diagnostics can use the exact definition that the writer rejected.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires words.valid(), old(fs).len() == 0, old(host).received().len() == 0,
+    ensures r.is_ok() ==> final(fs).len() > 0,
+        r.is_ok() ==> prepared_source(final(ordered)@,final(fs)@),
+        r.is_ok() && H::retains_witnesses() ==> final(fs)@ == final(ordered)@,
+        r.is_ok() ==> r.unwrap().module == mode.module,
+        r.is_ok() ==> completed_source(final(fs)@,genesis@,tactic@,final(host).received(),mode.module),
+))]
+pub(crate) fn translate_into<D: Diagnostics,H: SourcePreparation>(src: &str, words: &Vocabulary,
+    diag: D, mode: SourceMode, genesis: &[u8], tactic: &[u8], fs: &mut Vec<Compiled>, host: &mut H,
+    #[cfg(verus_keep_ghost)] ordered: &mut Ghost<Seq<Compiled>>,
+) -> Result<OutputPlan,TranslationError> {
+    let mut phase = 0u64;
+    let mut plan: Option<OutputPlan> = None;
+    let mut prepared = false;
+    let mut written = false;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase <= 4,
+            verus_proof_expr!(words.valid()),
+            verus_proof_expr!((fs.len() > 0) == (phase >= 1)),
+            plan.is_some() == (phase >= 2),
+            prepared == (phase >= 3), written == (phase == 4),
+            verus_proof_expr!(phase >= 1 ==> prepared_source(ordered@,fs@)),
+            verus_proof_expr!(phase >= 1 && (!prepared || H::retains_witnesses()) ==> fs@ == ordered@),
+            verus_proof_expr!(plan.is_some() ==> plan.unwrap().module == mode.module),
+            verus_proof_expr!(!written ==> host.received().len() == 0),
+            verus_proof_expr!(written ==> completed_source(fs@,genesis@,tactic@,host.received(),mode.module)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            fs.len() > 0,
+            verus_proof_expr!(prepared_source(ordered@,fs@)),
+            verus_proof_expr!(H::retains_witnesses() ==> fs@ == ordered@),
+            verus_proof_expr!(plan.is_some() && plan.unwrap().module == mode.module),
+            verus_proof_expr!(completed_source(fs@,genesis@,tactic@,host.received(),mode.module)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(4-phase);
+        let ready = bundle_ready(!fs.is_empty(),plan.is_some(),prepared,written);
+        match bundle_stage(phase,ready) {
+            1 if fs.is_empty() => {
+                *fs = match compile_source(src,words,diag,#[cfg(verus_keep_ghost)] ordered) {
+                    Ok(table) => table,
+                    Err(e) => return Err(TranslationError::Parse(e)),
+                };
+            }
+            2 if !fs.is_empty() && plan.is_none() => {
+                plan = match outputs(mode.module,mode.finite,mode.replay,fs.len()) {
+                    Some(p) => Some(p),
+                    None => return Err(TranslationError::Storage("USAGE: replay requires --finite and one function".to_owned())),
+                };
+            }
+            3 if !prepared && !fs.is_empty() => {
+                let Some(p) = plan.as_ref() else { return Err(TranslationError::Receipt); };
+                host.prepare_source(p,fs)?;
+                prepared = true;
+            }
+            4 if prepared && !written && !fs.is_empty() => {
+                let Some(plan) = plan.as_ref() else { return Err(TranslationError::Receipt); };
+                let p = proof_templates();
+                let t = rust_templates();
+                plan.produce(fs,&p,&t,genesis,tactic,host)?;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(completed_source(fs@,genesis@,tactic@,host.received(),mode.module))
+                        by { reveal(completed_source); }
+                }
+                written = true;
+            }
+            5 if written => break,
+            _ => return Err(TranslationError::Receipt),
+        }
+        phase += 1;
+    }
+    match plan {
+        Some(p) => Ok(p),
+        None => Err(TranslationError::Receipt),
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires words.valid(),
     ensures r.is_ok() ==> delivered(final(ordered)@,genesis@,tactic@,r.unwrap()),
@@ -281,20 +402,11 @@ pub(crate) fn translate_module<D: Diagnostics>(src: &str, words: &Vocabulary, di
     genesis: &[u8], tactic: &[u8], #[cfg(verus_keep_ghost)] ordered: &mut Ghost<Seq<Compiled>>)
     -> Result<SourceFiles,TranslationError>
 {
-    let functions = match compile_source(src,words,diag,#[cfg(verus_keep_ghost)] ordered) {
-        Ok(table) => table,
-        Err(e) => return Err(TranslationError::Parse(e)),
-    };
-    let fs = functions.as_slice();
-    let plan = outputs(true,false,false,fs.len()).unwrap();
-    let p = proof_templates();
-    let t = rust_templates();
+    let mut functions = Vec::new();
     let mut host = MemorySink { files: Vec::with_capacity(5) };
-    plan.produce(fs,&p,&t,genesis,tactic,&mut host)?;
+    translate_into(src,words,diag,SourceMode { module:true, finite:false, replay:false },
+        genesis,tactic,&mut functions,&mut host,#[cfg(verus_keep_ghost)] ordered)?;
     #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(translation(fs,ordered@,p@,t@,genesis@,tactic@,host.files)) by { reveal(translation); }
-        assert(delivered(ordered@,genesis@,tactic@,host.files)) by { reveal(delivered); }
-    }
+    proof! { reveal(delivered); }
     Ok(host.files)
 }
