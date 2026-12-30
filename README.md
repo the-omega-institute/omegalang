@@ -2630,10 +2630,11 @@ updates nesting and selects the next read. It requests a batch only when
 eight bytes fit. `block` accepts the length of the ASCII prefix. Both
 return mode, cursor, start, action, next read and depth. `begin_scan`
 selects the entry error from the source size, position and entry mode.
-Rust supplies the requested windows. The same scanner loop executes
-batch, ordinary and quoted requests. Omega's reply rule selects the
-terminal event and its diagnostic offset for both ordinary and quoted
-input. Entering a quote
+Rust supplies the requested windows. For each ordinary window, batch or
+quoted byte, `scan_commit` returns the next cursor, origin, scanner and
+decoder states, byte count, delivery action and diagnostic offset together.
+The host uses one path to apply the returned state or deliver the token.
+Entering a quote
 changes phase at the same cursor and preserves the token's opening byte.
 In `abc"water"` a batch can read zero bytes at the quote.
 The scanner delivers `abc` and starts the next token at that same quote.

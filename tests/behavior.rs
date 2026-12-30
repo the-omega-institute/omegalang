@@ -13755,6 +13755,10 @@ fn scanner_zero_block_flush_and_open_quote_share_one_cursor() {
     assert_eq!(words[1].decoded.as_deref(), Some("水😀".as_bytes()));
     assert_eq!(words[2].decoded.as_deref(), Some(&[][..]));
     assert_eq!(front::quoted(source, 3).unwrap(), (size-3, "水😀".as_bytes().to_vec()));
+    assert_eq!(front::lex(&format!("{source}#")).err().unwrap(),
+               format!("PARSE_ERROR: invalid symbol Some('#') at byte {size}"));
+    assert_eq!(front::lex(&format!("{source}\"\\uD800")).err().unwrap(),
+               format!("PARSE_ERROR: invalid text at byte {size}"));
     let nested = format!("{}abc({source}", "(".repeat(64));
     assert_eq!(front::lex(&nested).err().unwrap(), "CAPACITY: nesting 64 at byte 67");
 }

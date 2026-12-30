@@ -653,19 +653,28 @@ pub struct Lexeme {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires event <= 7,
-    ensures r.0 == if quoted {
+    requires phase <= 3, event <= 7,
+    ensures r[0] == if phase >= 2 {
         match event { 2 => 0u64, 1 | 7 => 2, 5 => 9, 6 => 10, _ => 8 }
     } else {
         match event { 1 | 3 => 0u64, 2 => 1, 7 => 3, 0 => 7, _ => event }
     },
-    r.1 == if !quoted && event == 0 { pos } else { origin },
+    r[1] == if phase >= 2 { origin as u64 } else if event == 0 { pos as u64 } else { row[2] },
+    r[2] == row[1], r[3] == if phase >= 2 { origin as u64 } else { row[2] },
+    r[4] == if phase >= 2 { mode } else { row[0] },
+    r[5] == if phase >= 2 { phase } else { row[4] },
+    r[6] == if phase >= 2 { row[2] } else { 8 },
+    r[7] == if phase >= 2 { row[3] } else { 0 },
+    r[8] == if phase >= 2 { row[4] } else { 0 },
+    r[9] == if phase >= 2 { row[5] } else { 0 },
+    r[10] == if phase >= 2 { depth } else { row[5] },
 ))]
-fn scan_reply(quoted: bool, event: u64, origin: usize, pos: usize) -> (u64, usize) {
-    let [action, at] = generated_scanner::omega_scan_reply([
-        quoted as u64, event, origin as u64, pos as u64,
-    ]).1;
-    (action, at as usize)
+fn scan_commit(mode: u64, phase: u64, origin: usize, pos: usize, depth: u64, event: u64,
+    row: [u64;6]) -> [u64;11]
+{
+    generated_scanner::omega_scan_commit([
+        mode,phase,origin as u64,pos as u64,depth,event,row[0],row[1],row[2],row[3],row[4],row[5],
+    ]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -791,58 +800,49 @@ fn scan_one(src: &[u8], from: usize, used: usize, depth: u64, entry: u64)
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((size - pos, verus_proof_expr!(scan_rank(mode, phase))));
         let (request, packet) = scan_input(src,pos,phase);
-        if request == 2 {
-            let c = packet[0];
-            let ([event, end, decoder, pending, prefix, count], buf) =
-                quote_step(state, high, unit, c, bytes.len(), phase, pos, size);
-            let (action, at) = scan_reply(true, event, start, pos);
-            match action {
-                2 => return Ok(Some(Lexeme {
-                    start: at, end: end as usize, depth, decoded: Some(bytes),
-                })),
-                0 => {
-                    let mut i = 0;
-                    loop {
-                        #[cfg(verus_keep_ghost)]
-                        verus_builtin::invariant([i <= count as usize, count <= 4,
-                            verus_proof_expr!(bytes.len() + count - i <= 128)]);
-                        #[cfg(verus_keep_ghost)]
-                        verus_builtin::decreases((count as usize - i,));
-                        if i == count as usize { break; }
-                        bytes.push(buf[i]);
-                        i += 1;
-                    }
-                    pos = end as usize;
-                    state = decoder;
-                    high = pending;
-                    unit = prefix;
-                }
-                _ => return Err(scan_failure(action, at, 0)),
-            }
-            continue;
-        }
-        let mut scalar = 0;
-        let [after, end, origin, event, next, level] = if request == 1 {
-            scanner_block(size, pos, start, mode, packet, depth)
+        let (row, event, scalar, buf) = if request == 2 {
+            let (row, buf) = quote_step(state, high, unit, packet[0], bytes.len(), phase, pos, size);
+            (row, row[0], 0, buf)
+        } else if request == 1 {
+            let row = scanner_block(size, pos, start, mode, packet, depth);
+            (row, row[3], 0, [0u8;4])
         } else {
             let [a,b,c,d,_,_,_,_] = packet;
             let window = [a,b,c,d];
-            let (code, width) = source_scalar(window);
-            scalar = code;
-            scanner_step(size, [
+            let (scalar, width) = source_scalar(window);
+            let row = scanner_step(size, [
                 mode, window[0] as u64, window[1] as u64, window[2] as u64,
-                code as u64, width, pos as u64, start as u64, used as u64,
-            ], depth)
+                scalar as u64, width, pos as u64, start as u64, used as u64,
+            ], depth);
+            (row, row[3], scalar, [0u8;4])
         };
-        let (action, at) = scan_reply(false, event, origin as usize, pos);
-        start = origin as usize;
+        let [action, at, end, origin, after, next, decoder, pending, prefix, count, level] =
+            scan_commit(mode,phase,start,pos,depth,event,row);
+        let at = at as usize;
         match action {
             0 => {
-                mode = after;
+                let mut i = 0;
+                loop {
+                    #[cfg(verus_keep_ghost)]
+                    verus_builtin::invariant([i <= count as usize, count <= 4,
+                        verus_proof_expr!(bytes.len() + count - i <= 128),
+                        verus_proof_expr!(next <= 1 ==> count == 0 && bytes.len() == 0)]);
+                    #[cfg(verus_keep_ghost)]
+                    verus_builtin::decreases((count as usize - i,));
+                    if i == count as usize { break; }
+                    bytes.push(buf[i]);
+                    i += 1;
+                }
                 pos = end as usize;
+                start = origin as usize;
+                mode = after;
                 phase = next;
+                state = decoder;
+                high = pending;
+                unit = prefix;
             }
             1 => return Ok(Some(Lexeme { start: at, end: end as usize, depth: level, decoded: None })),
+            2 => return Ok(Some(Lexeme { start: at, end: end as usize, depth: level, decoded: Some(bytes) })),
             3 => return Ok(None),
             _ => return Err(scan_failure(action, at, scalar)),
         }
