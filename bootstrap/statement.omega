@@ -140,20 +140,29 @@ fn literal(stage:U64,span:U64,count:U64,source:U64) -> Reg[4]
         select(action==3,stage+1,0),select(action==1,1,select(action==4,3,0))];
 }
 
-// A comparison reply must succeed before reading the arms. The result
-// pair is also the only pair for arithmetic. A nonzero reply rejects
-// before any other request. Return action, cursor, slots, width and error.
-fn expression_pair(test:U64,pos:U64,width:U64,reply:U64) -> Reg[6]
-    witness(test=1,pos=1,width=8,reply=0)
-    requires test<=1 && pos<=2 && 1<=width && width<=4096
-    ensures result==select(reply==0,
-        select(pos==0,select(test==1,[1,1,0,1,64,0],[2,2,0,1,width,0]),
-        select(pos==1,[2,2,2,3,width,0],[0,2,0,0,0,0])),
-        [3,pos,0,0,0,reply])
+// Request a comparison pair or a result pair using the actual arity.
+// Zero finishes. Three rejects an impossible arity or stage.
+fn expression_action(count:U64,pos:U64) -> U64
+    witness(count=4,pos=1) requires 2<=count && count<=4 && pos<=2
+    ensures result==select(count==3,3,select(pos==0,select(count==4,1,2),
+        select(pos==1,select(count==4,2,3),0)))
 {
-    let first=select(test==1,[1,1,0,1,64,0],[2,2,0,1,width,0]);
-    let tail=select(pos==1,[2,2,2,3,width,0],[0,2,0,0,0,0]);
-    return select(reply==0,select(pos==0,first,tail),[3,pos,0,0,0,reply]);
+    return select(count==3,3,select(pos==0,select(count==4,1,2),
+        select(pos==1,select(count==4,2,3),0)));
+}
+
+fn expression_pair(count:U64,pos:U64,width:U64) -> Reg[4]
+    witness(count=4,pos=1,width=8)
+    requires 2<=count && count<=4 && pos<=2 && 1<=width && width<=4096
+    ensures result[0]==expression_action(count,pos)
+        && result[1]==select(result[0]==2,select(pos==0,0,2),0)
+        && result[2]==select(result[0]==1,1,select(result[0]==2,select(pos==0,1,3),0))
+        && result[3]==select(result[0]==1,64,select(result[0]==2,width,0))
+{
+    let action=expression_action(count,pos);
+    return [action,select(action==2,select(pos==0,0,2),0),
+        select(action==1,1,select(action==2,select(pos==0,1,3),0)),
+        select(action==1,64,select(action==2,width,0))];
 }
 
 // A field begins at the opening parenthesis (0), after a comma (1)
@@ -182,4 +191,19 @@ fn source_address(count:U64,slot:U64,one:U64) -> Reg[2]
     let enabled=select(one==1,select(slot==0,0,1),1);
     let present=select(count<=at,0,enabled);
     return [present,select(present==1,at,0)];
+}
+
+// A reply advances only the matching, outstanding pair request.
+// Return storage destination, next cursor, and the original error.
+fn expression_receipt(count:U64,pos:U64,action:U64,failed:U64,error:U64) -> Reg[3]
+    witness(count=4,pos=0,action=1,failed=0,error=0)
+    requires 2<=count && count<=4 && pos<=2 && action<=3 && failed<=1 && error<=3
+    ensures result==select(action==expression_action(count,pos),
+        select(1<=action,select(action<=2,select(failed==1,[0,pos,error],
+            [action,action,0]),[3,pos,0]),[3,pos,0]),[3,pos,0])
+{
+    let request=expression_action(count,pos);
+    let accepted=select(failed==1,[0,pos,error],[action,action,0]);
+    let reply=select(1<=action,select(action<=2,accepted,[3,pos,0]),[3,pos,0]);
+    return select(action==request,reply,[3,pos,0]);
 }

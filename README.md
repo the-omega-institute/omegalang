@@ -2507,6 +2507,11 @@ the planned order.
 
 [Verus](src/syntax.rs) independently checks the selected operands, the two SSA nodes per word and the final checks. [The expression reader](src/syntax.rs) walks words from low to high, interns the nodes, passes the previous high output and records bounds. The proof assumes the parser supplies the correct width, position and previous output. Single words and register lanes keep their independent arithmetic.
 
+The [expression pair rules](bootstrap/statement.omega) use the actual operand
+count to request the comparison before the result arms. Each typed answer
+must match the outstanding stage. Verus checks the bound operands, storage
+destination and that the first failure stops the walk with its original error.
+
 [Rust templates](bootstrap/rust.omega) supply scalar statements and operand references for Rust and Verus. [Emission rules](bootstrap/emit.omega) supply MM0 bit terms and declarations, theorem suffixes and MM1 arithmetic calls. The expression `byte(i, "AB")` yields 65 at index zero, 66 at one and zero beyond the last byte. Text uses JSON quoting, contains up to 128 UTF-8 bytes after decoding and excludes embedded zero. The parser lowers this operation into a chain of bounded selects. In the compiler's own layouts, each `@` consumes one field. The writer copies the field without interpreting it again.
 
 The generated [decimal_pair](bootstrap/text.omega) supplies two bytes,

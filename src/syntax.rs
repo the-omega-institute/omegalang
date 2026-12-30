@@ -5687,16 +5687,28 @@ fn expression_request(kind: u64, aligned: bool) -> [u64;2] {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires pos <= 2, 1 <= width <= 4096,
-    ensures ext_equal(r, if reply != 0 { [3u64,pos,0,0,0,reply] }
-        else if pos == 0 && select { [1u64,1,0,1,64,0] }
-        else if pos < 2 {
-            let first = if pos == 0 { 0u64 } else { 2 };
-            [2u64,2,first,if pos == 0 { 1 } else { 3 },width as u64,0]
-        } else { [0u64,2,0,0,0,0] }),
+    requires 2 <= count <= 4, pos <= 2, 1 <= width <= 4096,
+    ensures ext_equal(r, if count == 3 || (count == 2 && pos == 1) { [3u64,0,0,0] }
+        else if pos == 0 && count == 4 { [1u64,0,1,64] }
+        else if pos < 2 { [2u64,if pos == 0 { 0 } else { 2 },
+            if pos == 0 { 1 } else { 3 },width as u64] }
+        else { [0u64,0,0,0] }),
 ))]
-fn expression_pair(select: bool, pos: u64, width: u16, reply: u64) -> [u64;6] {
-    generated_statement::omega_expression_pair([select as u64,pos,width as u64,reply]).1
+fn expression_pair(count: usize, pos: u64, width: u16) -> [u64;4] {
+    generated_statement::omega_expression_pair([count as u64,pos,width as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 2 <= count <= 4, pos <= 2, action <= 3, error <= 3,
+    ensures ext_equal(r, if (count == 4 && pos == 0 && action == 1)
+            || (action == 2 && (count == 2 && pos == 0 || count == 4 && pos == 1))
+        { if failed { [0u64,pos,error] } else { [action,action,0] } }
+        else { [3u64,pos,0] }),
+))]
+fn expression_receipt(count: usize, pos: u64, action: u64, failed: bool, error: u64) -> [u64;3] {
+    generated_statement::omega_expression_receipt([
+        count as u64,pos,action,failed as u64,error,
+    ]).1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -5716,20 +5728,20 @@ fn expression_pair(select: bool, pos: u64, width: u16, reply: u64) -> [u64;6] {
     },
 ))]
 fn request_pairs<'a>(args: &'a [Value], width: u16) -> Result<(Option<Pair<'a>>,Pair<'a>),u64> {
+    #[cfg(verus_keep_ghost)]
     let cmp = args.len() == 4;
     let mut pos = 0u64;
-    let mut reply = 0u64;
     let mut test: Option<Pair<'a>> = None;
     let mut out: Option<Pair<'a>> = None;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            pos <= 2, reply <= 4,
+            pos <= 2,
             args.len() == 2 || args.len() == 4,
             cmp == (args.len() == 4),
             width >= 1, width <= 4096,
             verus_proof_expr!(pos == 1 ==> cmp),
-            verus_proof_expr!(pos == 0 ==> reply == 0 && test.is_none() && out.is_none()),
+            verus_proof_expr!(pos == 0 ==> test.is_none() && out.is_none()),
             verus_proof_expr!(pos < 2 ==> out.is_none()),
             verus_proof_expr!(match &test {
                 Some(p) => cmp && p.typed_operands(&args[0],&args[1],64),
@@ -5742,27 +5754,22 @@ fn request_pairs<'a>(args: &'a [Value], width: u16) -> Result<(Option<Pair<'a>>,
                 },
                 None => true,
             }),
-            verus_proof_expr!(pos == 1 ==> {
-                let first = pair_error(&args[0],&args[1],64);
-                if reply == 0 { test.is_some() && first.is_none() }
-                else { test.is_none() && first == Some((reply-1) as u64) }
-            }),
+            verus_proof_expr!(pos == 1 ==> test.is_some() && pair_error(&args[0],&args[1],64).is_none()),
             verus_proof_expr!(pos == 2 ==> {
                 let i = if cmp { 2int } else { 0 };
                 let last = pair_error(&args[i],&args[i+1],width);
                 &&& test.is_some() == cmp
                 &&& (cmp ==> pair_error(&args[0],&args[1],64).is_none())
-                &&& if reply == 0 { out.is_some() && last.is_none() }
-                    else { out.is_none() && last == Some((reply-1) as u64) }
+                &&& out.is_some() && last.is_none()
             }),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(2 - pos);
-        let [action,next,left,right,bits,error] = expression_pair(cmp,pos,width,reply);
+        let [action,left,right,bits] = expression_pair(args.len(),pos,width);
         match action {
             0 => return Ok((test,out.unwrap())),
-            3 => return Err(error - 1),
-            _ => {}
+            1 | 2 => {},
+            _ => unreachable!(),
         }
         let bound = pair(&args[left as usize],&args[right as usize],bits as u16);
         #[cfg(verus_keep_ghost)]
@@ -5775,11 +5782,13 @@ fn request_pairs<'a>(args: &'a [Value], width: u16) -> Result<(Option<Pair<'a>>,
                 }
             }
         }
-        match bound {
-            Ok(p) => {
-                if action == 1 { test = Some(p); } else { out = Some(p); }
-            }
-            Err(e) => reply = e + 1,
+        let (failed,error) = match &bound { Ok(_) => (false,0), Err(e) => (true,*e) };
+        let [commit,next,error] = expression_receipt(args.len(),pos,action,failed,error);
+        match commit {
+            0 => return Err(error),
+            1 => test = Some(bound.unwrap()),
+            2 => out = Some(bound.unwrap()),
+            _ => unreachable!(),
         }
         pos = next;
     }
@@ -14374,6 +14383,28 @@ impl<'a> Cursor<'a> {
 mod statement_tests {
     use super::*;
     use crate::front::{Messages, lex};
+
+    #[test]
+    fn pair_receipts_preserve_errors_and_reject_stale_stages() {
+        for count in 2..=4 {
+            for pos in 0..=2 {
+                let expected_action = match (count,pos) {
+                    (4,0) => Some(1),
+                    (2,0) | (4,1) => Some(2),
+                    _ => None,
+                };
+                for action in 0..=3 {
+                    for error in 0..=3 {
+                        let matches = Some(action) == expected_action;
+                        let success = if matches { [action,action,0] } else { [3,pos,0] };
+                        let failure = if matches { [0,pos,error] } else { [3,pos,0] };
+                        assert_eq!(expression_receipt(count,pos,action,false,error),success);
+                        assert_eq!(expression_receipt(count,pos,action,true,error),failure);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn source_requests_resolve_the_actual_token_or_nothing() {
