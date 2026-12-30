@@ -251,3 +251,20 @@ fn header_done(full:U64,at:U64,first:U64,second:U64,body:U64) -> U64
     return select(at==select(full==1,3,2),
         select(first==1,select(second==1,select(body==select(full==1,12,0),1,0),0),0),0);
 }
+
+// A signature field reads its name/shape, resolves its type, then binds
+// a parameter or reads the output witness marker. Binding replies 0/4
+// preserve the old delimiter and duplicate diagnostics, respectively.
+fn signature_row(prior:U64,phase:U64,reply:U64) -> Reg[2]
+    witness(prior=1,phase=2,reply=0)
+    requires prior<=3 && phase<=3 && reply<=4
+    ensures result[0]==select(phase==0,1,select(phase==1,2,
+        select(phase==2,select(prior<=1,3,4),
+            select(reply==0,6,select(reply==4,7,5)))))
+        && result[1]==select(result[0]<=3,phase+1,phase)
+{
+    let action=select(phase==0,1,select(phase==1,2,
+        select(phase==2,select(prior<=1,3,4),
+            select(reply==0,6,select(reply==4,7,5)))));
+    return [action,select(action<=3,phase+1,phase)];
+}

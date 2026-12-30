@@ -15831,6 +15831,23 @@ fn signature_field_errors_precede_later_delimiter_errors() {
 }
 
 #[test]
+fn signature_rows_request_each_operation_and_keep_the_original_reply() {
+    for prior in 0..=3 {
+        for reply in 0..=4 {
+            for (phase, expected) in [
+                (0, [1, 1]),
+                (1, [2, 2]),
+                (2, [if prior < 2 { 3 } else { 4 }, if prior < 2 { 3 } else { 2 }]),
+                (3, [match reply { 0 => 6, 4 => 7, _ => 5 }, 3]),
+            ] {
+                assert_eq!(column::generated_validation::omega_signature_row([prior,phase,reply]),
+                    (true, expected));
+            }
+        }
+    }
+}
+
+#[test]
 fn signature_windows_distinguish_a_type_from_the_following_witness() {
     let src = "type Pair=Reg[2,8]; fn f(a:Pair,b:U64)->(bool,Pair) witness(a=[3,5],b=7)";
     for (input, expected) in [

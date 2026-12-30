@@ -1845,50 +1845,102 @@ impl<'a> Cursor<'a> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    type SourceTokens<'a> = spec_fn(Seq<Token<'a>>) -> bool;
+}
+
 // Keep the scanner, declaration stream and final ordered table in a single
 // checked path. The host receives only diagnostics on rejected declarations.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires words.valid(),
     ensures r.is_ok() ==> 0 < r.unwrap().len() <= 4096 && r.unwrap()@ == final(ordered)@,
 ))]
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 pub(crate) fn compile_source<D: Diagnostics>(src: &str, words: &Vocabulary, diag: D,
     #[cfg(verus_keep_ghost)] ordered: &mut Ghost<Seq<Compiled>>)
     -> Result<Vec<Compiled>,String>
 {
-    if source_stage(0,0,0,0,0,0) != 1 {
-        return Err(D::stream_error(StreamError::Receipt));
-    }
-    let scanned = lex(src,words);
-    let (reply,count) = match &scanned { Ok(ts) => (1,ts.len()), Err(_) => (2,0) };
-    let tokens = match (source_stage(1,reply,count,0,count,0),scanned) {
-        (2,Ok(ts)) => ts,
-        (4,Err(e)) => return Err(D::scan_error(e)),
-        _ => return Err(D::stream_error(StreamError::Receipt)),
-    };
-    let mut at = Cursor { tokens:&tokens, position:0 };
     #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|i:int| 0 <= i < at.tokens.len() implies
-            #[trigger] at.tokens[i].operand <= 20 by {
-            scanner_marks(tokens@,src.spec_bytes(),src.spec_bytes().len() as int,words,i);
-        }
-        assert forall|i:int| 0 <= i < at.tokens.len() implies
-            #[trigger] at.tokens[i].body <= 33 && at.tokens[i].raw.spec_bytes().len() > 0 by {
-            scanner_marks(tokens@,src.spec_bytes(),src.spec_bytes().len() as int,words,i);
+    let valid: Ghost<SourceTokens> = verus_exec_expr!(Ghost(|ts:Seq<Token<'_>>|
+        in_order(ts,src.spec_bytes(),src.spec_bytes().len() as int,words)));
+    let mut action = source_stage(0,0,0,0,0,0);
+    let mut scanned: Option<Vec<Token<'_>>> = None;
+    let mut compiled: Option<Vec<Compiled>> = None;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            action <= 3,
+            verus_proof_expr!(words.valid()),
+            verus_proof_expr!(action == 1 ==> scanned.is_none() && compiled.is_none()),
+            verus_proof_expr!(action == 2 ==> compiled.is_none() && match &scanned {
+                Some(ts) => ts.len() <= 4096 && valid@(ts@),
+                None => false,
+            }),
+            verus_proof_expr!(action == 3 ==> scanned.is_none() && match &compiled {
+                Some(fs) => 0 < fs.len() <= 4096,
+                None => false,
+            }),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(3-action);
+        match action {
+            1 => {
+                if scanned.is_some() || compiled.is_some() {
+                    return Err(D::stream_error(StreamError::Receipt));
+                }
+                match lex(src,words) {
+                    Ok(tokens) => {
+                        action = source_stage(1,1,tokens.len(),0,tokens.len(),0);
+                        scanned = Some(tokens);
+                    },
+                    Err(e) => {
+                        return Err(if source_stage(1,2,0,0,0,0) == 4 {
+                            D::scan_error(e)
+                        } else { D::stream_error(StreamError::Receipt) });
+                    },
+                }
+            },
+            2 => {
+                let Some(tokens) = scanned.take() else {
+                    return Err(D::stream_error(StreamError::Receipt));
+                };
+                if compiled.is_some() { return Err(D::stream_error(StreamError::Receipt)); }
+                let mut at = Cursor { tokens:&tokens, position:0 };
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(valid@(tokens@));
+                    assert forall|i:int| 0 <= i < at.tokens.len() implies
+                        #[trigger] at.tokens[i].operand <= 20 by {
+                        scanner_marks(tokens@,src.spec_bytes(),src.spec_bytes().len() as int,words,i);
+                    }
+                    assert forall|i:int| 0 <= i < at.tokens.len() implies
+                        #[trigger] at.tokens[i].body <= 33 && at.tokens[i].raw.spec_bytes().len() > 0 by {
+                        scanner_marks(tokens@,src.spec_bytes(),src.spec_bytes().len() as int,words,i);
+                    }
+                }
+                let mut host = exports();
+                let declared = at.declarations(&mut host,words,diag);
+                let reply = if declared.is_ok() { 1 } else { 2 };
+                action = source_stage(2,reply,tokens.len(),at.position,at.tokens.len(),host.paths.len());
+                match declared {
+                    Ok(()) => compiled = Some(host.finish()),
+                    Err(e) => return Err(if action == 4 { D::stream_error(e) }
+                        else { D::stream_error(StreamError::Receipt) }),
+                }
+            },
+            3 => {
+                let Some(functions) = compiled else {
+                    return Err(D::stream_error(StreamError::Receipt));
+                };
+                if scanned.is_some() { return Err(D::stream_error(StreamError::Receipt)); }
+                #[cfg(verus_keep_ghost)]
+                { *ordered = verus_exec_expr!(Ghost(functions@)); }
+                return Ok(functions);
+            },
+            _ => return Err(D::stream_error(StreamError::Receipt)),
         }
     }
-    let mut host = exports();
-    let declared = at.declarations(&mut host,words,diag);
-    let reply = if declared.is_ok() { 1 } else { 2 };
-    let stage = source_stage(2,reply,tokens.len(),at.position,at.tokens.len(),host.paths.len());
-    match (stage,declared) {
-        (3,Ok(())) => {},
-        (4,Err(e)) => return Err(D::stream_error(e)),
-        _ => return Err(D::stream_error(StreamError::Receipt)),
-    }
-    #[cfg(verus_keep_ghost)]
-    { *ordered = verus_exec_expr!(Ghost(host.funcs.values@)); }
-    Ok(host.finish())
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -14174,6 +14226,7 @@ impl Symbols<Type> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Field<'a> { Parameter(&'a str), Output { at: usize, open: usize, pair: bool } }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -14492,6 +14545,200 @@ impl<'a> Cursor<'a> {
         proof! { type_suffix(*old(self), *old(self), *self); }
         Ok((ty,seen))
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires prior <= 3, phase <= 3, reply <= 4,
+    ensures r[0] == if phase == 0 { 1int } else if phase == 1 { 2 }
+        else if phase == 2 { if prior <= 1 { 3int } else { 4 } }
+        else if reply == 0 { 6 } else if reply == 4 { 7 } else { 5 },
+        r[1] == if r[0] <= 3 { phase + 1 } else { phase as int },
+))]
+fn signature_row(prior: u64, phase: u64, reply: u64) -> [u64;2] {
+    generated_validation::omega_signature_row([prior,phase,reply]).1
+}
+
+enum SignatureRow {
+    Parameter { next: u64, seen: bool },
+    Output { ty: Type, pair: bool, given: bool, seen: bool },
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    type SignatureTypeRead<'a> = spec_fn(Cursor<'a>,Cursor<'a>,Type,bool) -> bool;
+
+    spec fn parameter_row<'a>(before: Cursor<'a>, end: Cursor<'a>, binding: Option<(&[u8],u64)>,
+        types: Symbols<Type>, prior: u64, used: bool, seen: bool, next: u64,
+        old_names: Seq<&'a str>, new_names: Seq<&'a str>, old_params: Seq<Type>, new_params: Seq<Type>) -> bool
+    {
+        &&& 1 <= next <= 3 && prior <= 1 && end.position > before.position
+        &&& new_names.len() == old_names.len()+1 && new_params.len() == old_params.len()+1
+        &&& new_names.drop_last() == old_names && new_params.drop_last() == old_params
+        &&& exists|a:Cursor<'a>,b:Cursor<'a>| {
+            &&& #[trigger] reads(a,b,binding,types,used,new_params.last(),seen)
+            &&& field_start(before.tokens@,binding,prior,new_names.last())
+            &&& suffix_of(before,a)
+            &&& a.position == before.position + (if prior == 0 {3int} else {2})
+            &&& follows(b,end,next)
+        }
+    }
+
+    spec fn output_row<'a>(before: Cursor<'a>, end: Cursor<'a>, binding: Option<(&[u8],u64)>,
+        types: Symbols<Type>, prior: u64, used: bool, seen: bool, ty: Type, pair: bool, given: bool) -> bool
+    {
+        &&& prior == (if pair {3int} else {2})
+        &&& input_type(ty)
+        &&& exists|b:Cursor<'a>| {
+            &&& #[trigger] reads(before,b,binding,types,used,ty,seen)
+            &&& witness_entry(b.tokens@,pair) == Ok(given)
+            &&& suffix_of(b,end)
+            &&& end.position == b.position + pair as int + 2 * given as int
+        }
+    }
+}
+
+impl<'a> Cursor<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires marked_types(*old(self)), types.checked_types(), prior <= 3,
+            old(table).valid(), old(names).len() == old(params).len() == old(table).values.len() <= old(self).position,
+            old(table).formal_rows(old(names)@,old(params)@,false),
+        ensures r.is_ok() ==> marked_types(*final(self)) && suffix_of(*old(self),*final(self)),
+            r.is_ok() ==> final(table).valid() && final(table).formal_rows(final(names)@,final(params)@,false),
+            r.is_ok() ==> final(names).len() == final(params).len() == final(table).values.len() <= final(self).position,
+            match r {
+                Ok(SignatureRow::Parameter { next,seen }) => parameter_row(*old(self),*final(self),binding,*types,
+                    prior,used,seen,next,old(names)@,final(names)@,old(params)@,final(params)@),
+                Ok(SignatureRow::Output { ty,pair,given,seen }) => output_row(*old(self),*final(self),binding,*types,
+                    prior,used,seen,ty,pair,given) && final(names)@ == old(names)@ && final(params)@ == old(params)@,
+                Err(_) => true,
+            },
+    ))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    fn read_signature_row(&mut self, types: &Symbols<Type>, table: &mut Symbols<Value>,
+        binding: Option<(&[u8],u64)>, used: bool, prior: u64,
+        names: &mut Vec<&'a str>, params: &mut Vec<Type>,
+    ) -> Result<SignatureRow,SignatureError<'a>> {
+        let mut phase = 0;
+        let mut reply = 0;
+        let mut field = None;
+        let mut typed: Option<(Type,bool)> = None;
+        #[cfg(verus_keep_ghost)]
+        let mut start: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+        #[cfg(verus_keep_ghost)]
+        let mut tail: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+        #[cfg(verus_keep_ghost)]
+        let read: Ghost<SignatureTypeRead<'a>> = verus_exec_expr!(Ghost(|a:Cursor<'a>,b:Cursor<'a>,t:Type,s:bool|
+            reads(a,b,binding,*types,used,t,s)));
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                phase <= 3, reply <= 4, prior <= 3,
+                verus_proof_expr!(marked_types(*old(self)) && marked_types(*self) && types.checked_types()
+                    && suffix_of(*old(self),*self)),
+                verus_proof_expr!((phase <= 2 || 1 <= reply <= 3) ==>
+                    table.valid() && table.formal_rows(names@,params@,false)
+                    && names.len() == params.len() == table.values.len() <= self.position),
+                verus_proof_expr!(phase <= 2 ==> names@ == old(names)@ && params@ == old(params)@),
+                verus_proof_expr!(phase == 0 ==> *self == *old(self)),
+                verus_proof_expr!(phase >= 1 ==> match field {
+                    Some(Field::Parameter(name)) => prior <= 1
+                        && field_start(old(self).tokens@,binding,prior,name)
+                        && suffix_of(*old(self),start@)
+                        && start@.position == old(self).position + (if prior == 0 {3int} else {2}),
+                    Some(Field::Output { at,open,pair }) => prior >= 2 && at == prior-2
+                        && open == at+1 && pair == (prior == 3) && start@ == *old(self),
+                    _ => false,
+                }),
+                verus_proof_expr!(phase == 1 ==> *self == start@),
+                verus_proof_expr!(phase >= 2 ==> typed.is_some()
+                    && input_type(typed.unwrap().0)
+                    && read@(start@,tail@,typed.unwrap().0,typed.unwrap().1)
+                    && suffix_of(start@,tail@) && tail@.position > start@.position),
+                verus_proof_expr!(phase == 2 ==> *self == tail@),
+                verus_proof_expr!(phase == 3 ==> prior <= 1 && match field {
+                    Some(Field::Parameter(name)) => {
+                        &&& 1 <= reply <= 3 ==> follows(tail@,*self,reply)
+                            && names@ == old(names)@.push(name)
+                            && params@ == old(params)@.push(typed.unwrap().0)
+                    },
+                    _ => false,
+                }),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(3-phase);
+            let [action,next] = signature_row(prior,phase,reply);
+            if action <= 3 && next <= phase { return Err(SignatureError::Receipt); }
+            match action {
+                1 => {
+                    field = Some(self.field(prior,binding)?);
+                    #[cfg(verus_keep_ghost)]
+                    { start = verus_exec_expr!(Ghost(*self)); }
+                },
+                2 => {
+                    typed = Some(self.resolved_type(types,binding,used)?);
+                    #[cfg(verus_keep_ghost)]
+                    {
+                        proof! { type_suffix(*old(self),start@,*self); }
+                        tail = verus_exec_expr!(Ghost(*self));
+                    }
+                },
+                3 => {
+                    let Some(Field::Parameter(name)) = field else { return Err(SignatureError::Receipt); };
+                    let Some((ty,_)) = typed else { return Err(SignatureError::Receipt); };
+                    let fresh = table.formal(names,params,name,ty);
+                    reply = self.after_parameter(fresh);
+                    #[cfg(verus_keep_ghost)]
+                    proof! { type_suffix(*old(self),tail@,*self); }
+                },
+                4 => {
+                    let Some(Field::Output { at,open,pair }) = field else { return Err(SignatureError::Receipt); };
+                    let Some((ty,seen)) = typed else { return Err(SignatureError::Receipt); };
+                    let given = match self.after_result(at,open) {
+                        Ok(given) => given,
+                        Err((mark,i)) => return Err(SignatureError::Mark(mark,source_spelling(self.tokens,i))),
+                    };
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        type_suffix(*old(self),tail@,*self);
+                        assert(prior == (if pair {3int} else {2}));
+                        assert(marked_types(*self) && suffix_of(*old(self),*self));
+                        assert(table.valid() && table.formal_rows(names@,params@,false));
+                        assert(input_type(ty) && names@ == old(names)@ && params@ == old(params)@);
+                        assert(exists|b:Cursor<'a>| {
+                            &&& #[trigger] reads(*old(self),b,binding,*types,used,ty,seen)
+                            &&& witness_entry(b.tokens@,pair) == Ok(given)
+                            &&& suffix_of(b,*self) && self.position == b.position + pair as int + 2 * given as int
+                        }) by { assert(read@(start@,tail@,ty,seen)); }
+                        assert(output_row(*old(self),*self,binding,*types,prior,used,seen,ty,pair,given));
+                    }
+                    return Ok(SignatureRow::Output { ty,pair,given,seen });
+                },
+                5 => {
+                    let Some((_,seen)) = typed else { return Err(SignatureError::Receipt); };
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(self.position > old(self).position);
+                        assert(ext_equal(names@.drop_last(),old(names)@));
+                        assert(ext_equal(params@.drop_last(),old(params)@));
+                        assert(exists|a:Cursor<'a>,b:Cursor<'a>| {
+                            &&& #[trigger] reads(a,b,binding,*types,used,params@.last(),seen)
+                            &&& field_start(old(self).tokens@,binding,prior,names@.last())
+                            &&& suffix_of(*old(self),a)
+                            &&& a.position == old(self).position + (if prior == 0 {3int} else {2})
+                            &&& follows(b,*self,reply)
+                        }) by { assert(read@(start@,tail@,params@.last(),seen)); }
+                        assert(parameter_row(*old(self),*self,binding,*types,prior,used,seen,reply,
+                            old(names)@,names@,old(params)@,params@));
+                    }
+                    return Ok(SignatureRow::Parameter { next:reply, seen });
+                },
+                6 => return Err(SignatureError::Continuation),
+                7 => return Err(SignatureError::Duplicate),
+                _ => return Err(SignatureError::Receipt),
+            }
+            phase = next;
+        }
+    }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), types.checked_types(),
@@ -14531,47 +14778,40 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases(self.tokens.len());
             #[cfg(verus_keep_ghost)]
             let before = *self;
-            let field = self.field(prior,binding)?;
-            #[cfg(verus_keep_ghost)]
-            let start = *self;
-            let (ty,seen) = self.resolved_type(types,binding,used)?;
-            #[cfg(verus_keep_ghost)]
-            let tail = *self;
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                type_suffix(*old(self),before,start);
-                type_suffix(*old(self),start,tail);
-            }
-            match field {
-                Field::Parameter(name) => {
-                    let fresh = table.formal(&mut names,&mut params,name,ty);
-                    let action = self.after_parameter(fresh);
-                    if action == 4 { return Err(SignatureError::Duplicate); }
-                    if action == 0 { return Err(SignatureError::Continuation); }
+            let row = self.read_signature_row(types,table,binding,used,prior,&mut names,&mut params)?;
+            match row {
+                SignatureRow::Parameter { next,seen } => {
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        type_suffix(*old(self),tail,*self);
-                        assert(signature_prefix(*old(self),*self,binding,types,initial,seen,names@,params@,action)) by {
+                        let name = names@.last();
+                        let ty = params@.last();
+                        let (start,tail) = choose|a:Cursor<'a>,b:Cursor<'a>| {
+                            &&& #[trigger] reads(a,b,binding,*types,used,ty,seen)
+                            &&& field_start(before.tokens@,binding,prior,name)
+                            &&& suffix_of(before,a)
+                            &&& a.position == before.position + (if prior == 0 {3int} else {2})
+                            &&& follows(b,*self,next)
+                        };
+                        type_suffix(*old(self),before,*self);
+                        assert(signature_prefix(*old(self),*self,binding,types,initial,seen,names@,params@,next)) by {
                             extend_signature(*old(self),before,start,tail,*self,binding,*types,
-                                initial,used,seen,names@.drop_last(),params@.drop_last(),name,ty,prior,action);
+                                initial,used,seen,names@.drop_last(),params@.drop_last(),name,ty,prior,next);
                             assert(ext_equal(names@,names@.drop_last().push(name)));
                             assert(ext_equal(params@,params@.drop_last().push(ty)));
                         }
                     }
                     used = seen;
-                    prior = action;
+                    prior = next;
                 }
-                Field::Output { at,open,pair } => {
-                    let given = match self.after_result(at,open) {
-                        Ok(given) => given,
-                        Err((mark,i)) => return Err(SignatureError::Mark(mark,
-                            source_spelling(self.tokens,i))),
-                    };
-                    #[cfg(verus_keep_ghost)]
-                    proof! { type_suffix(*old(self),tail,*self); }
+                SignatureRow::Output { ty,pair,given,seen } => {
                     let sig = Signature { names, params, output: ty, pair, given, used: seen };
                     #[cfg(verus_keep_ghost)]
                     proof! {
+                        let tail = choose|b:Cursor<'a>| {
+                            &&& #[trigger] reads(before,b,binding,*types,used,ty,seen)
+                            &&& witness_entry(b.tokens@,pair) == Ok(given)
+                            &&& suffix_of(b,*self) && self.position == b.position + pair as int + 2 * given as int
+                        };
                         finish_signature(sig,*old(self),before,tail,*self,binding,*types,initial,used);
                         assert(table.valid());
                         assert(1 <= sig.names.len() == sig.params.len() == table.values.len() <= 4096);
