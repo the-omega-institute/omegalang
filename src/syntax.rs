@@ -450,7 +450,7 @@ pub fn identifier(kind: u64, mark: u64, shadow: bool) -> u64 {
 }
 
 // A cursor offset starts at zero. A generated request starts at one, with
-// zero reserved for no request. Rust borrows only the index Omega admits.
+// zero reserved for no request. Rust borrows the selected element.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures {
         let at = slot as int - (if one_based { 1int } else { 0int });
@@ -458,7 +458,7 @@ pub fn identifier(kind: u64, mark: u64, shadow: bool) -> u64 {
         &&& r.is_some() ==> *r.unwrap() == ts[at]
     },
 ))]
-fn source_token<'s,'a>(ts: &'s [Token<'a>], slot: usize, one_based: bool) -> Option<&'s Token<'a>> {
+pub(crate) fn source_item<T>(ts: &[T], slot: usize, one_based: bool) -> Option<&T> {
     let [present,at] = generated_statement::omega_source_address([
         ts.len() as u64, slot as u64, one_based as u64,
     ]).1;
@@ -469,7 +469,7 @@ fn source_token<'s,'a>(ts: &'s [Token<'a>], slot: usize, one_based: bool) -> Opt
     ensures r == if pos < ts.len() { ts[pos as int].raw } else { "" },
 ))]
 fn source_spelling<'a>(ts: &[Token<'a>], pos: usize) -> &'a str {
-    match source_token(ts,pos,false) { Some(t) => t.raw, None => "" }
+    match source_item(ts,pos,false) { Some(t) => t.raw, None => "" }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -484,7 +484,7 @@ fn source_spelling<'a>(ts: &[Token<'a>], pos: usize) -> &'a str {
 fn binding_at<'a>(ts: &[Token<'a>], i: usize, binding: Option<(&[u8],u64)>)
     -> (u64, &'a str)
 {
-    let (raw, input) = match source_token(ts,i,false) {
+    let (raw, input) = match source_item(ts,i,false) {
         Some(t) => (t.raw, [1, t.kind, t.operand, bound_spelling(t.raw,binding) as u64]),
         None => ("", [0, 0, 0, 0]),
     };
@@ -525,7 +525,7 @@ fn token_mark(token: Option<&Token<'_>>, table: u64) -> u64 {
         else if table == 2 { ts[pos as int].operand } else { ts[pos as int].header },
 ))]
 fn read_mark(ts: &[Token<'_>], pos: usize, table: u64) -> u64 {
-    token_mark(source_token(ts,pos,false),table)
+    token_mark(source_item(ts,pos,false),table)
 }
 
 /// The generated cursor requests a mark only for a fitting, checked span.
@@ -1101,8 +1101,10 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(ts.len() - i);
-            let (word, kind, mark) = if i == ts.len() { ("", 0, 0) }
-                else { (ts[i].raw, ts[i].kind, ts[i].operand) };
+            let (word, kind, mark) = match source_item(ts,i,false) {
+                Some(t) => (t.raw,t.kind,t.operand),
+                None => ("",0,0),
+            };
             state = declaration(state, word.as_bytes(), exports);
             let (read, edit, begin, limit) =
                 declaration_read(state, word.as_bytes(), key.as_bytes(), scope.first, exports);
@@ -2185,7 +2187,7 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(ts.len() - i);
-        let (look, byte) = match source_token(ts,i,false) {
+        let (look, byte) = match source_item(ts,i,false) {
             Some(t) => (t.body, t.raw.as_bytes()[0] as u64),
             None => (0, 0),
         };
@@ -4712,7 +4714,7 @@ impl<'a> Cursor<'a> {
                 self.position = absolute as usize;
                 return Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] });
             }
-            let token = source_token(ts,j,false);
+            let token = source_item(ts,j,false);
             let raw = match token { Some(t) => t.raw, None => "" };
             let mut number = None;
             #[cfg(verus_keep_ghost)]
@@ -7177,7 +7179,7 @@ pub(crate) fn primary_request(stage: u64, a: u64, kind: u64, binding: bool, next
         r.is_some() ==> *r.unwrap() == ts[slot-1],
 ))]
 fn requested_operand<'a>(ts: &'a [Token<'a>], slot: usize) -> Option<&'a Token<'a>> {
-    source_token(ts,slot,true)
+    source_item(ts,slot,true)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7534,7 +7536,7 @@ impl<'a> Cursor<'a> {
         -> Result<Primary<'a>, PrefixError<'a>>
     {
         let ts = self.tokens;
-        let Some(head) = source_token(ts,0,false) else {
+        let Some(head) = source_item(ts,0,false) else {
             return Err(PrefixError::Operand);
         };
         let (kind,size) = primary_plan(ts,binding,pair,lane,folding);
@@ -8137,7 +8139,7 @@ impl<'a> Cursor<'a> {
                 if at != 0 { self.take(at as usize, Slot::Span).unwrap(); }
                 return action;
             }
-            mark = token_mark(source_token(ts,at as usize,true),table);
+            mark = token_mark(source_item(ts,at as usize,true),table);
             stage = at;
         }
     }
@@ -8310,10 +8312,9 @@ impl<'a> Cursor<'a> {
             match action {
                 1 | 3 => reply = read_mark(ts,span as usize,2),
                 2 => {
-                    reply = if (span as usize) < ts.len() {
-                        name_order(ts[span as usize].raw.as_bytes(),names[pos].as_bytes())
-                    } else {
-                        1
+                    reply = match source_item(ts,span as usize,false) {
+                        Some(t) => name_order(t.raw.as_bytes(),names[pos].as_bytes()),
+                        None => 1,
                     };
                 }
                 _ => {
@@ -9445,15 +9446,18 @@ pub(crate) enum ContractError<'a> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= 6, widths <= 2, nodes <= 2,
-    ensures r.0 == (if done == 2 && widths == 0 { 8 }
-        else if done == 2 && widths == 2 { 3 }
-        else if done == 2 || done == 3 { if nodes == 0 { 9 } else if nodes == 1 { 5 } else { 4 } }
+    requires done <= 6,
+    ensures r.0 == (if done == 2 && widths.is_none() { 8 }
+        else if done == 2 && widths.is_some() && widths.unwrap() > 0 { 3 }
+        else if done == 2 || done == 3 { if nodes.is_none() { 9 } else if nodes.unwrap() == 0 { 5 } else { 4 } }
         else { done + 1 }),
         r.1 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
 ))]
-pub(crate) fn function_step(done: u64, widths: u64, nodes: u64) -> (u64, Option<ReadPlan>) {
-    let (_, [step, request]) = generated_procedure::omega_entrance([done, widths, nodes]);
+pub(crate) fn function_step(done: u64, widths: Option<usize>, nodes: Option<usize>) -> (u64, Option<ReadPlan>) {
+    let (_, [step, request]) = generated_procedure::omega_entrance([
+        done,widths.is_some() as u64,widths.unwrap_or(0) as u64,
+        nodes.is_some() as u64,nodes.unwrap_or(0) as u64,
+    ]);
     let pre = if request == 0 { None } else {
         match branch(false, request) {
             Phase::Clause(plan) => Some(plan),
@@ -9507,14 +9511,14 @@ struct FunctionRead<'a,'s,H> {
         r.1 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
 ))]
 fn function_request<H>(done: u64, read: Option<&FunctionRead<'_,'_,H>>) -> (u64, Option<ReadPlan>) {
-    let mut widths = 0;
-    let mut plan = function_step(done, 0, 0);
+    let mut widths = None;
+    let mut plan = function_step(done, None, None);
     if plan.0 == 8 {
-        widths = if read.unwrap().implicit.is_empty() { 1 } else { 2 };
-        plan = function_step(done, widths, 0);
+        widths = Some(read.unwrap().implicit.len());
+        plan = function_step(done, widths, None);
     }
     if plan.0 == 9 {
-        let nodes = if read.unwrap().reader.store.ordered.is_empty() { 1 } else { 2 };
+        let nodes = Some(read.unwrap().reader.store.ordered.len());
         plan = function_step(done, widths, nodes);
     }
     plan
@@ -13470,7 +13474,7 @@ pub fn read_decimal(s: &[u8]) -> Option<u64> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((s.len() - i,));
-        let byte = if i < s.len() { s[i] } else { 0 };
+        let byte = decl_byte(s,i) as u8;
         let (action, next, value) = decimal_event(i, s.len(), acc, byte);
         if action == 2 { return Some(value); }
         #[cfg(verus_keep_ghost)]
@@ -14145,7 +14149,7 @@ impl<'a> Cursor<'a> {
         -> Result<(TypeUse<'a>, bool), TypeError>
     {
         let ts = self.tokens;
-        let Some(head) = source_token(ts,0,false) else {
+        let Some(head) = source_item(ts,0,false) else {
             return Err(TypeError::Eof);
         };
         let word = head.raw;
@@ -14308,7 +14312,7 @@ impl<'a> Cursor<'a> {
                     let given = match self.after_result(at,open) {
                         Ok(given) => given,
                         Err((mark,i)) => return Err(SignatureError::Mark(mark,
-                            if i < self.tokens.len() { self.tokens[i].raw } else { "" })),
+                            source_spelling(self.tokens,i))),
                     };
                     #[cfg(verus_keep_ghost)]
                     proof! { type_suffix(*old(self),tail,*self); }
@@ -14348,7 +14352,7 @@ impl<'a> Cursor<'a> {
             &mut symbols.values,&mut witness,&mut implicit) {
             Ok(n) => n,
             Err((i,e)) => {
-                let name = if i < sig.names.len() { sig.names[i] } else { "" };
+                let name = source_item(&sig.names,i,false).copied().unwrap_or("");
                 return Err(SignatureError::Witness(name,e));
             }
         };
@@ -14409,6 +14413,13 @@ mod statement_tests {
     #[test]
     fn source_requests_resolve_the_actual_token_or_nothing() {
         let tokens = lex("let sample=17;").unwrap();
+        let bytes = [0,1,127,128,255];
+        for count in 0..=bytes.len() {
+            let source = &bytes[..count];
+            for slot in (0..=bytes.len()+1).chain([usize::MAX]) {
+                assert_eq!(decl_byte(source,slot),source.get(slot).copied().unwrap_or(0) as u64);
+            }
+        }
         for count in 0..=tokens.len() {
             let ts = &tokens[..count];
             for slot in (0..=tokens.len()+1).chain([usize::MAX]) {
@@ -14418,7 +14429,7 @@ mod statement_tests {
                     } else {
                         ts.get(slot)
                     };
-                    let actual = source_token(ts,slot,one_based);
+                    let actual = source_item(ts,slot,one_based);
                     assert_eq!(actual.map(|t| t.raw),expected.map(|t| t.raw));
                     assert_eq!(token_mark(actual,1),expected.map_or(0,|t| t.body));
                     assert_eq!(token_mark(actual,2),expected.map_or(0,|t| t.operand));

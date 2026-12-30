@@ -16091,14 +16091,14 @@ fn definition_entry_reuses_the_wide_precondition_for_the_guard() {
 #[test]
 fn function_reader_skips_only_empty_tables_and_stops_on_fault() {
     for (widths, nodes, requests) in [
-        (1, 1, &[1, 2, 8, 9, 5, 6, 7][..]),
-        (2, 1, &[1, 2, 8, 3, 9, 5, 6, 7]),
-        (1, 2, &[1, 2, 8, 9, 4, 5, 6, 7]),
-        (2, 2, &[1, 2, 8, 3, 9, 4, 5, 6, 7]),
+        (0, 0, &[1, 2, 8, 9, 5, 6, 7][..]),
+        (1, 0, &[1, 2, 8, 3, 9, 5, 6, 7]),
+        (0, usize::MAX, &[1, 2, 8, 9, 4, 5, 6, 7]),
+        (usize::MAX, 1, &[1, 2, 8, 3, 9, 4, 5, 6, 7]),
     ] {
         let mut done = 0;
-        let mut width_reply = 0;
-        let mut node_reply = 0;
+        let mut width_reply = None;
+        let mut node_reply = None;
         for &expected in requests {
             let (next, clause) = column::function_step(done, width_reply, node_reply);
             assert_eq!(next, expected);
@@ -16106,8 +16106,8 @@ fn function_reader_skips_only_empty_tables_and_stops_on_fault() {
                 calls: false, mode: 0, detached: false, views: false,
             }));
             match expected {
-                8 => width_reply = widths,
-                9 => node_reply = nodes,
+                8 => width_reply = Some(widths),
+                9 => node_reply = Some(nodes),
                 7 => assert_eq!(done, 6),
                 _ => {
                     let before = 41;
@@ -16118,8 +16118,8 @@ fn function_reader_skips_only_empty_tables_and_stops_on_fault() {
                     let wrong = if after == before { before + 1 } else { before };
                     assert_eq!(column::function_receipt(done,next,before,wrong,false), (2,done));
                     done = next;
-                    width_reply = 0;
-                    node_reply = 0;
+                    width_reply = None;
+                    node_reply = None;
                 }
             }
         }

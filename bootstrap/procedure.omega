@@ -160,20 +160,20 @@ fn loop_reply(at:U64,event:U64,reply:U64) -> Reg[2]
     return [error,select(error==0,at+1,at)];
 }
 
-// Read a function in order. Replies are unread (0), empty (1), or
-// populated (2). Requests 8 and 9 ask for the width and predicate tables.
+// Read a function in order. Each reply carries its presence and actual
+// table length. Requests 8 and 9 ask for the width and predicate tables.
 // Only explicit preconditions
 // request clause 40 from the current input stream.
-fn entrance(done:U64,widths:U64,nodes:U64) -> Reg[2]
-    witness(done=2,widths=1,nodes=0)
-    requires done<=6 && widths<=2 && nodes<=2
+fn entrance(done:U64,wread:U64,widths:U64,nread:U64,nodes:U64) -> Reg[2]
+    witness(done=2,wread=1,widths=0,nread=0,nodes=0)
+    requires done<=6 && wread<=1 && nread<=1
     ensures result[0]==select(done==2,
-        select(widths==0,8,select(widths==2,3,select(nodes==0,9,select(nodes==1,5,4)))),
-        select(done==3,select(nodes==0,9,select(nodes==1,5,4)),done+1))
+        select(wread==0,8,select(widths==0,select(nread==0,9,select(nodes==0,5,4)),3)),
+        select(done==3,select(nread==0,9,select(nodes==0,5,4)),done+1))
         && result[1]==select(result[0]==2,40,0)
 {
-    let check=select(nodes==0,9,select(nodes==1,5,4));
-    let narrow=select(widths==0,8,select(widths==2,3,check));
+    let check=select(nread==0,9,select(nodes==0,5,4));
+    let narrow=select(wread==0,8,select(widths==0,check,3));
     let step=select(done==2,narrow,select(done==3,check,done+1));
     return [step,select(step==2,40,0)];
 }
