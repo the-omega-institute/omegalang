@@ -176,25 +176,6 @@ fn zero_link(kind:U64,value:U64,end:U64) -> U64
     return select(kind==2,select(end<=value,0,2),select(kind==1,select(value==0,1,0),0));
 }
 
-// Only an enabled lookup of a prior temporary may read a definition.
-// Index zero is a real definition.
-fn definition(enabled:U64,src:U64,idx:U64,n:U64) -> U64
-    witness(enabled=1,src=2,idx=0,n=1)
-    requires enabled<=1 && src<=2
-    ensures result==select(enabled==1,select(src==2,select(n<=idx,0,1),0),0)
-{
-    return select(enabled==1,select(src==2,select(n<=idx,0,1),0),0);
-}
-
-// Only a zero ceiling can name an earlier borrow definition.
-fn borrow_reference(a:Reg[2],ceiling:Reg[2],size:U64) -> Reg[2]
-    witness(a=[2,0],ceiling=[1,0],size=1) requires a[0]<=2 && ceiling[0]<=2
-    ensures result==[definition(select(ceiling[0]==1,select(ceiling[1]==0,1,0),0),a[0],a[1],size),a[1]]
-{
-    let zero=select(ceiling[0]==1,select(ceiling[1]==0,1,0),0);
-    return [definition(zero,a[0],a[1],size),a[1]];
-}
-
 // Only a missing representative permits one more lookup at this index.
 // The common SSA cursor provides the next index after acceptance.
 fn verdict(ok:U64,needs:U64,retried:U64) -> U64
@@ -226,29 +207,6 @@ fn check_step(phase:U64,ready:U64) -> Reg[3]
         select(phase<=1,phase,0),select(phase<=2,phase+1,3)];
 }
 
-// Only an exact subtraction from a prior definition can cancel a summand.
-fn sum_index(op:U64,src:U64,idx:U64,n:U64) -> U64
-    witness(op=3,src=2,idx=0,n=1)
-    requires op<=6 && src<=2
-    ensures result==definition(select(op==3,1,0),src,idx,n)
-{
-    return definition(select(op==3,1,0),src,idx,n);
-}
-
-// Commit only a checked sum match. Return the retained node count and
-// both output operand slots, and whether to rewind. A miss keeps the suffix.
-fn equation_commit(body:U64,size:U64,side:U64,hit:U64) -> Reg[4]
-    witness(body=2,size=4,side=2,hit=1)
-    requires body<=size && size<=4096 && side<=2 && hit<=1
-    ensures result==[select(select(side==0,0,hit)==1,body,size),
-        select(side==2,hit,0),select(side==1,1-hit,1),
-        select(body==size,0,select(side==0,0,hit))]
-{
-    let commit=select(side==0,0,hit);
-    return [select(commit==1,body,size),select(side==2,hit,0),
-        select(side==1,1-hit,1),select(body==size,0,commit)];
-}
-
 // Convert a primary lookahead request to a host action, token slot and
 // reply field. The third token serves either a separator or a projection;
 // the fourth token supplies only a fold marker. Missing reads write zero.
@@ -261,29 +219,37 @@ fn primary_input(stage:U64,request:U64) -> Reg[3]
         select(request==3,select(stage==2,2,3),request),select(stage<=2,stage,select(request==4,4,3))];
 }
 
-// Merge both replies before storing anything. A missing zero row is
-// omitted (1), an existing row replaced (2), or a new row appended (3).
-fn sum_publish(found:U64,left:Reg[2],right:Reg[2]) -> Reg[3]
-    witness(found=0,left=[2,3],right=[2,0])
-    requires found<=1 && left[0]<=2 && right[0]<=2
-    ensures result==[
-        select(left[0]==0,0,select(right[0]==0,0,select(found==1,2,
-            select(left[1]==0,select(right[1]==0,1,3),3)))),
-        left[1],right[1]]
+// Request a validation pass without advancing its cursor.
+// Zero skips a vacant pass. Seven ends the schedule.
+fn validation_read(pos:U64,post:U64,failed:U64,split:U64,size:U64,count:U64,checks:U64) -> Reg[6]
+    witness(pos=4,post=1,failed=1,split=1,size=3,count=1,checks=1)
+    requires pos<=6 && split<=size
+    ensures result[5]==select(pos==0,select(post==0,0,1),select(pos==1,select(failed==0,0,2),
+        select(pos==2,select(split==0,0,3),select(pos==3,select(count==0,0,4),
+        select(pos==4,select(split==size,0,5),select(pos==5,select(checks==0,0,6),7))))))
+        && result[0]==select(result[5]==2,1,select(result[5]==5,3,result[5]))
+        && result[1]==select(result[5]==2,1,select(result[5]==5,1,0))
+        && result[2]==select(result[5]==5,split,0)
+        && result[3]==select(result[5]==5,size,split)
+        && result[4]==select(result[5]==5,count,0)
 {
-    let missing=select(left[1]==0,select(right[1]==0,1,3),3);
-    let action=select(left[0]==0,0,select(right[0]==0,0,select(found==1,2,missing)));
-    return [action,left[1],right[1]];
+    let phase=select(pos==0,select(post==0,0,1),select(pos==1,select(failed==0,0,2),
+        select(pos==2,select(split==0,0,3),select(pos==3,select(count==0,0,4),
+        select(pos==4,select(split==size,0,5),select(pos==5,select(checks==0,0,6),7))))));
+    return [select(phase==2,1,select(phase==5,3,phase)),
+        select(phase==2,1,select(phase==5,1,0)),select(phase==5,split,0),
+        select(phase==5,size,split),select(phase==5,count,0),phase];
 }
 
-// No row is needed at the end, and a rejected row leaves the cursor in place.
-fn sum_equal_step(i:U64,len:U64,left:U64,right:U64) -> Reg[2]
-    witness(i=0,len=2,left=1,right=1)
-    requires i<=len
-    ensures result[0]==select(i==len,0,select(left==right,1,2)) &&
-        result[1]==select(result[0]==1,select(i<=18446744073709551614,i,0)+1,i)
+// A successful reply advances one pass. Retain the first failed cursor
+// and its payload. Empty and guard-refinement passes cannot report errors.
+fn validation_reply(pos:U64,phase:U64,failed:U64,index:U64,detail:U64) -> Reg[4]
+    witness(pos=4,phase=5,failed=1,index=17,detail=2)
+    requires pos<=5 && phase<=6 && failed<=1
+    ensures result==[select(failed==0,0,select(phase==0,4,select(phase<=2,1,
+        select(phase==4,4,select(phase==6,3,2))))),
+        select(failed==0,pos+1,pos),index,detail]
 {
-    let action=select(i==len,0,select(left==right,1,2));
-    let next=select(i<=18446744073709551614,i,0)+1;
-    return [action,select(action==1,next,i)];
+    let error=select(phase==0,4,select(phase<=2,1,select(phase==4,4,select(phase==6,3,2))));
+    return [select(failed==0,0,error),select(failed==0,pos+1,pos),index,detail];
 }

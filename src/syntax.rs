@@ -11025,7 +11025,7 @@ fn sum_order(enabled: bool, sum: bool, body: usize, size: usize, checks: usize, 
 fn equation_commit(body: usize, size: usize, side: u64, matched: bool, pair: (Atom,Atom))
     -> (usize,(Atom,Atom),bool)
 {
-    let (_, [keep, x, y, rewind]) = generated_validation::omega_equation_commit([
+    let (_, [keep, x, y, rewind]) = generated_rewrite::omega_equation_commit([
         body as u64, size as u64, side, matched as u64,
     ]);
     let slots = [pair.0,pair.1];

@@ -1179,7 +1179,7 @@ fn validation_keeps_the_sample_domain_when_only_success_is_narrow() {
 
 #[test]
 fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
-    use column::Atom::*;
+    use column::{Atom::*, ValidationError, validation_reply};
     for mask in 0usize..64 {
         let bit = |i: usize| (mask >> i) & 1;
         let (split,size,guards) = (bit(2),bit(2)+bit(4),bit(3));
@@ -1192,9 +1192,22 @@ fn validation_schedule_keeps_guards_between_predicates_and_success_checks() {
             assert_eq!(pass.op,op);
             assert_eq!(pass.source,usize::from(phase == 2 || phase == 5));
             assert_eq!(pass.span,if phase == 5 { (split,size,guards) } else { (0,split,0) });
-            assert_eq!(pass.diagnostic,match phase { 1 | 2 => 1, 3 | 5 => 2, 6 => 3, _ => 0 });
-            assert_eq!(pass.next,(i+1).min(6));
-            at = pass.next;
+            if phase == 7 { break; }
+            let error = match phase {
+                1 | 2 => Some(ValidationError::Post),
+                3 | 5 => Some(ValidationError::Node(13,2)),
+                6 => Some(ValidationError::Check(13)),
+                _ => None,
+            };
+            if let Some(error) = error {
+                assert_eq!(validation_reply(at,phase,Some((13,2))),Err(error));
+                assert_eq!(column::generated_validation::omega_validation_reply([
+                    at as u64,phase,1,13,2,
+                ]).1[1],at as u64);
+            }
+            let next = validation_reply(at,phase,None).unwrap();
+            assert_eq!(next,i+1);
+            at = next;
         }
     }
     let mut f = front::Function {
@@ -11822,7 +11835,7 @@ fn visiting_the_last_operand_does_not_increment_a_finished_cursor() {
         assert_eq!(column::operand_step(n,n,walk),None);
     }
     let last = u64::MAX;
-    let compare = |at, left, right| column::generated_validation::omega_sum_equal_step([at,last,left,right]).1;
+    let compare = |at, left, right| column::generated_rewrite::omega_sum_equal_step([at,last,left,right]).1;
     assert_eq!(compare(last-1,last,last),[1,last]);
     assert_eq!(compare(last-1,last,last-1),[2,last-1]);
     assert_eq!(compare(last,0,last),[0,last]);
