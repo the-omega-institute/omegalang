@@ -81,9 +81,9 @@ pub fn proof_slot(i: usize, count: usize, reply: PairReply) -> PairStep {
             1 => 2,
             2 => if loops { 3 } else { 4 },
             3 => 4,
-            4 => if active { 5 } else { 8 },
+            4 => 5,
             5 => 6,
-            6 => if active && !loops && nodes == 0 && cells == 1 { 7 } else { 8 },
+            6 => if !loops && nodes == 0 && cells == 1 { 7 } else { 8 },
             _ => 8,
         },
         r.0 == 1 ==> r.1 == 0,
@@ -100,12 +100,12 @@ pub fn proof_slot(i: usize, count: usize, reply: PairReply) -> PairStep {
             _ => 2,
         },
 ))]
-fn row_phase(state: u64, loops: bool, active: bool,
+fn row_phase(state: u64, loops: bool,
              cells: usize, nodes: usize, prefix: usize, guard: u64, width: usize)
     -> (u64, usize, usize, u64)
 {
     let (_, [next, first, end, action]) = generated_emit::omega_row([
-        state, loops as u64, active as u64, cells as u64,
+        state, loops as u64, cells as u64,
         nodes as u64, prefix as u64, guard, width as u64,
     ]);
     (next, first as usize, end as usize, action)
@@ -141,6 +141,29 @@ pub enum RowError {
     Node(TraceError),
     Bound(BoundError),
     Loop(CountdownError),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 1 <= phase <= 7,
+    ensures r == match result {
+        Ok(true) => Ok(Some(phase)),
+        Ok(false) => if phase == 4 { Ok(None) } else { Err(RowError::Shape) },
+        Err(e) => Err(e),
+    },
+))]
+fn row_reply(phase: u64, result: Result<bool, RowError>) -> Result<Option<u64>, RowError> {
+    let status = match &result {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(_) => 2,
+    };
+    let [action, next] = generated_emit::omega_row_reply([phase, status]).1;
+    match action {
+        1 => Ok(Some(next)),
+        2 => Ok(None),
+        3 => Err(result.unwrap_err()),
+        _ => Err(RowError::Shape),
+    }
 }
 
 #[cfg(verus_keep_ghost)]
@@ -394,7 +417,6 @@ impl TraceProgram<'_> {
     {
         let n = self.nodes.len();
         let mut state = 0;
-        let mut active = true;
         let guard = match self.countdown { Some(c) => c.guard, None => 0 };
         #[cfg(verus_keep_ghost)]
         proof! { assert(self.history(witness,0,temps@,cells@,true)) by { reveal(TraceProgram::history); } }
@@ -403,26 +425,25 @@ impl TraceProgram<'_> {
             verus_builtin::invariant([
                 verus_proof_expr!(self.ready()),
                 n == self.nodes.len(), self.prefix <= n, state <= 7,
-                verus_proof_expr!(self.history(witness,state,temps@,cells@,active)),
+                verus_proof_expr!(self.history(witness,state,temps@,cells@,true)),
                 witness.len() == self.witness.len(),
                 verus_proof_expr!(self.countdown.is_some() ==> guard == self.countdown.unwrap().guard),
                 state != 3 || self.countdown.is_some(),
                 verus_proof_expr!(temps.len() == if state == 0 { 0int }
                     else if state <= 4 { self.prefix as int } else { n as int }),
-                verus_proof_expr!(!active ==> state == 4 && cells.len() > 0 &&
-                    exists|k:int| 0 <= k < self.guards.len() &&
-                    recorded_comparison(4, #[trigger] self.guards@[k], witness,
-                        temps@, cells@.last(), false)),
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((8 - state,));
-            let (next, first, end, action) = row_phase(state, self.countdown.is_some(), active,
+            let (phase, first, end, action) = row_phase(state, self.countdown.is_some(),
                 cells.len(), n, self.prefix, guard, witness.len());
             #[cfg(verus_keep_ghost)]
             let prev: Ghost<(Seq<u64>,Seq<Cell>)> = verus_exec_expr!(Ghost((temps@,cells@)));
-            match action {
-                0 => return Err(RowError::Shape),
-                1 => self.visit(first, end, witness, temps, cells)?,
+            let result = match action {
+                0 => Err(RowError::Shape),
+                1 => match self.visit(first, end, witness, temps, cells) {
+                    Ok(()) => Ok(true),
+                    Err(e) => Err(e),
+                },
                 2 => {
                     let sources = [
                         Bounds::Plain(self.premises),
@@ -431,28 +452,40 @@ impl TraceProgram<'_> {
                         Bounds::Plain(self.post),
                     ];
                     let bounds = sources[first];
-                    match record_bounds(next, bounds, witness, temps, cells) {
-                        Ok(pass) => active = pass,
-                        Err(e) => return Err(RowError::Bound(e)),
+                    match record_bounds(phase, bounds, witness, temps, cells) {
+                        Ok(pass) => Ok(pass),
+                        Err(e) => Err(RowError::Bound(e)),
                     }
                 }
                 3 => {
                     let c = self.countdown.unwrap();
-                    if let Err(e) = record_countdown(c, witness[0], cells) {
-                        return Err(RowError::Loop(e));
+                    match record_countdown(c, witness[0], cells) {
+                        Ok(()) => Ok(true),
+                        Err(e) => Err(RowError::Loop(e)),
                     }
                 }
                 _ => {
                     #[cfg(verus_keep_ghost)]
-                    proof! { assert(self.complete_row(witness,temps@,cells@,active)); }
-                    return Ok(active);
+                    proof! { assert(self.complete_row(witness,temps@,cells@,true)); }
+                    return Ok(true);
+                }
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if let Ok(pass) = result {
+                    self.advance(witness,state,phase,prev@.0,prev@.1,temps@,cells@,pass);
+                    if !pass {
+                        assert(phase == 4);
+                        assert(self.complete_row(witness,temps@,cells@,false));
+                        let k = cells.len() - prev@.1.len() - 1;
+                        assert(recorded_comparison(4,self.guards@[k],witness,temps@,cells@.last(),false));
+                    }
                 }
             }
-            #[cfg(verus_keep_ghost)]
-            verus_exec_expr!(proof {
-                self.advance(witness,state,next,prev@.0,prev@.1,temps@,cells@,active);
-            });
-            state = next;
+            match row_reply(phase, result)? {
+                Some(next) => state = next,
+                None => return Ok(false),
+            }
         }
     }
 }
