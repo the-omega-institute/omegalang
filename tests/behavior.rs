@@ -16344,6 +16344,37 @@ fn signature_reaches_the_last_word_and_rejects_a_displaced_witness() {
 }
 
 #[test]
+fn witness_word_publishes_only_after_the_requested_read_succeeds() {
+    use column::{Atom::Param, Cursor, InputError, Type};
+    let ty = Type { reg: false, bits: 65, slots: 2 };
+    for (source, result, position, count) in [
+        ("[9,bad]", Err(InputError::Literal), 4, 1),
+        ("[9,", Err(InputError::Eof), 3, 1),
+        ("[9 0]", Err(InputError::Mark(8)), 2, 1),
+        ("[18446744073709551616,1]", Err(InputError::Literal), 2, 0),
+        ("[9,0]", Ok(3), 5, 2),
+    ] {
+        let tokens = front::lex(source).unwrap();
+        let mut cursor = Cursor { tokens: &tokens, position: 0 };
+        let mut lanes = Vec::new();
+        let mut words = vec![17];
+        let mut limits = vec![(0,8)];
+        assert_eq!(cursor.bind_words(ty,1,true,None,&mut lanes,&mut words,&mut limits), result);
+        assert_eq!(cursor.position, position);
+        assert_eq!(lanes, [Param(1),Param(2)][..count], "{source}");
+        assert_eq!(words, [17,9,0][..count + 1], "{source}");
+        assert_eq!(limits, [(0,8),(2,1)][..if count == 2 { 2 } else { 1 }], "{source}");
+    }
+    let mut cursor = Cursor { tokens: &[], position: 0 };
+    let (mut lanes,mut words,mut limits) = (Vec::new(),Vec::new(),Vec::new());
+    assert_eq!(cursor.bind_words(ty,1,false,None,&mut lanes,&mut words,&mut limits), Ok(3));
+    assert_eq!(cursor.position, 0);
+    assert_eq!(lanes, [Param(1),Param(2)]);
+    assert!(words.is_empty());
+    assert_eq!(limits, [(2,1)]);
+}
+
+#[test]
 fn layout_mixed_inputs_keep_bounds_and_witness_positions() {
     use column::Atom::{Const, Param};
     let src = "fn mixed(x:Nat[65],r:Reg[2,8],z:Nat[128],b:Nat[1])->Nat[65]

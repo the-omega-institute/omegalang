@@ -1296,6 +1296,10 @@ Omitting the witness consumes no tokens and preserves the solver's layout.
 The [scanner rule](bootstrap/scanner.omega) decides when to read a witness
 number. A malformed number consumes its token, and a missing number
 consumes nothing.
+After the read, `input_commit` returns the slot, witness value, narrow
+width and next position together. If reading `[9,bad]` as a `Nat[65]`
+fails at `bad`, the first word remains and none of the second word's
+entries are added. Verus checks the complete prefix on both outcomes.
 For each word, the [Omega layout rules](bootstrap/layout.omega) give the
 maximum value and the action for a missing or present bound. Input limits,
 local width checks and unsized literals share that maximum. Rust looks up
