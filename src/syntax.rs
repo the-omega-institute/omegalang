@@ -8,6 +8,8 @@ use super::ir::*;
 pub(crate) mod generated_decl;
 #[path = "generated_statement.rs"]
 pub(crate) mod generated_statement;
+#[path = "generated_procedure.rs"]
+mod generated_procedure;
 #[path = "generated_layout.rs"]
 mod generated_layout;
 #[path = "lexer.rs"]
@@ -3086,19 +3088,18 @@ fn body_mark(ts: &[Token<'_>], i: usize) -> u64 {
             else if op == mark { 2u64 } else { 1u64 };
         &&& r[0] == event
         &&& r[1] == if use_post { 1int } else { 0 }
-        &&& r[2] == if event >= 2 { at + 1 } else { at as int }
     },
 ))]
 fn procedure_instruction(range: (usize,usize,usize), op: u64,
-    body: (&[Token<'_>],usize), post: (&[Token<'_>],usize)) -> [u64; 3]
+    body: (&[Token<'_>],usize), post: (&[Token<'_>],usize)) -> [u64; 2]
 {
     let (at,end,split) = range;
     let input = [at as u64,end as u64,split as u64,op,0,0];
-    let action = generated_tokens::omega_procedure_step(input).1;
+    let action = generated_procedure::omega_procedure_step(input).1;
     if action[0] != 1 { return action; }
     let (ts,i) = if action[1] == 1 { post } else { body };
     let mark = body_mark(ts,i);
-    generated_tokens::omega_procedure_step([input[0],input[1],input[2],op,1,mark]).1
+    generated_procedure::omega_procedure_step([input[0],input[1],input[2],op,1,mark]).1
 }
 
 impl<'a> Cursor<'a> {
@@ -3631,6 +3632,27 @@ pub(crate) struct Procedure {
     pub(crate) at: usize,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires at <= 32, before[0] <= 4096, before[1] <= 4096,
+    ensures {
+        let stream = if split <= at { 1int } else { 0 };
+        let other = 1 - stream;
+        let observed = if op < 40 { after[stream] == before[stream] + 1 }
+            else if (stream == 0 && op == 46) || (stream == 1 && op == 44) {
+                after[stream] == before[stream]
+            } else { before[stream] < after[stream] };
+        r == if after[other] == before[other] && observed { Some((at+1) as usize) } else { None }
+    },
+))]
+pub(crate) fn procedure_receipt(at: usize, split: usize, op: u64, before: [usize;2], after: [usize;2])
+    -> Option<usize>
+{
+    let [accept,next] = generated_procedure::omega_procedure_commit([
+        at as u64,split as u64,op,before[0] as u64,before[1] as u64,after[0] as u64,after[1] as u64,
+    ]).1;
+    if accept == 1 { Some(next as usize) } else { None }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
     Matched,
@@ -3729,7 +3751,7 @@ verus! {
         look != 14 && !pair ==> r.code@.take(7) == seq![7u64,4,43,46,22,40,44],
 ))]
 pub(crate) fn procedure(look: u64, pair: bool, inputs: usize, reg: bool, same: bool) -> Procedure {
-    let (_, code) = generated_body::omega_procedure(
+    let (_, code) = generated_procedure::omega_procedure(
         [look, pair as u64, inputs as u64, reg as u64, same as u64]);
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -3761,7 +3783,7 @@ impl Procedure {
             final(body).position + final(body).tokens.len() <= 4096,
             final(post).position + final(post).tokens.len() <= 4096,
             r == Ok(None) <==> old(self).at == old(self).code[0],
-            final(self).at == old(self).at + if r.is_ok() && r.unwrap().is_some() { 1int } else { 0 },
+            final(self).at == old(self).at + if r == Ok(Some(Phase::Matched)) { 1int } else { 0 },
             old(self).at == old(self).code[0] ==>
                 *final(body) == *old(body) && *final(post) == *old(post),
             old(self).at < old(self).code[0] ==> {
@@ -3783,20 +3805,44 @@ impl Procedure {
         -> Result<Option<Phase>, (u64, &'a str)>
     {
         let op = self.code[self.at];
-        let [event, saved, next] = procedure_instruction(
+        let [event, saved] = procedure_instruction(
             (self.at,self.code[0] as usize,self.code[1] as usize),op,
             (body.tokens,0),(post.tokens,0));
-        self.at = next as usize;
-        let c = if saved == 1 { post } else { body };
+        let before = [body.position,post.position];
+        let c = if saved == 1 { &mut *post } else { &mut *body };
         match event {
             0 => Ok(None),
             1 => Err((op, if c.tokens.is_empty() { "" } else { c.tokens[0].raw })),
             2 => {
                 c.take(1, Slot::Span).unwrap();
+                self.at = procedure_receipt(self.at,self.code[1] as usize,op,
+                    before,[body.position,post.position]).unwrap();
                 Ok(Some(Phase::Matched))
             }
             request => Ok(Some(branch(saved == 1, request))),
         }
+    }
+
+    // A semantic read leaves the instruction pending until its caller
+    // supplies the two source positions observed before and after that read.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), old(self).at < old(self).code[0],
+            old(self).code[old(self).at as int] >= 40,
+            before[0] <= 4096, before[1] <= 4096,
+            if old(self).at < old(self).code[1] {
+                post.position == before[1] &&
+                    (if old(self).code[old(self).at as int] == 46 { body.position == before[0] }
+                     else { before[0] < body.position })
+            } else {
+                body.position == before[0] &&
+                    (if old(self).code[old(self).at as int] == 44 { post.position == before[1] }
+                     else { before[1] < post.position })
+            },
+        ensures final(self).valid(), final(self).code == old(self).code, final(self).at == old(self).at + 1,
+    ))]
+    pub(crate) fn accept(&mut self, before: [usize;2], body: Cursor<'_>, post: Cursor<'_>) {
+        self.at = procedure_receipt(self.at,self.code[1] as usize,self.code[self.at],
+            before,[body.position,post.position]).unwrap();
     }
 }
 
@@ -4288,7 +4334,7 @@ struct BlockEffect {
 ))]
 fn block_effect(read: bool, detached: bool) -> BlockEffect {
     let [finish,slot,other,shape,checked,retained] =
-        generated_body::omega_block_effect([read as u64,detached as u64]).1;
+        generated_procedure::omega_block_effect([read as u64,detached as u64]).1;
     BlockEffect { finish, detached: finish == 2, slot: slot as usize, other: other as usize,
         shape: shape == 1, checked: checked as usize, retained: retained as usize }
 }
@@ -4381,8 +4427,8 @@ impl Procedure {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(32 - plan.at);
-            #[cfg(verus_keep_ghost)]
             let start = *body;
+            let before = [body.position,post.position];
             #[cfg(verus_keep_ghost)]
             proof! { plan.body_action(); }
             let phase = match plan.next(body,post) {
@@ -4397,7 +4443,7 @@ impl Procedure {
                 type_suffix(*old(body),start,*body);
             }
             match phase {
-                Phase::Matched => {}
+                Phase::Matched => continue,
                 Phase::Clause(request) => {
                     let rows = match reader.predicate(body,used,request) {
                         Ok(g) => g,
@@ -4454,12 +4500,14 @@ impl Procedure {
                         Ok(v) => v,
                         Err(e) => return Err(Return(e)),
                     };
+                    plan.accept(before,*body,*post);
                     return Ok(Prepared::Bind(plan,guard,end,v,results[effect.other].take(),counts[effect.retained]));
                 }
                 _ => return Err(Return(ReturnError::Suffix)),
             }
             #[cfg(verus_keep_ghost)]
             proof! { suffix_step(*old(body),start,*body); }
+            plan.accept(before,*body,*post);
         }
     }
 }
@@ -4500,7 +4548,7 @@ verus! {
         r[26] == if post.len() > 2 && post[2].body == 17 { 1u64 } else { 0u64 },
 ))]
 fn countdown(post: &[Token<'_>]) -> [u64; 27] {
-    let codes = generated_body::omega_countdown([body_mark(post, 2)]).1;
+    let codes = generated_procedure::omega_countdown([body_mark(post, 2)]).1;
     #[cfg(verus_keep_ghost)]
     proof! { assert(ext_equal(codes@.take(26), loop_codes(post@)@)); }
     codes
@@ -4512,8 +4560,20 @@ fn countdown(post: &[Token<'_>]) -> [u64; 27] {
         r.2 < 4, code > 40 ==> r.2 == code - 41,
 ))]
 fn loop_slot(i: usize, code: u64) -> (usize, usize, usize) {
-    let [split, offset, field] = generated_body::omega_loop_slot([i as u64, code]).1;
+    let [split, offset, field] = generated_procedure::omega_loop_slot([i as u64, code]).1;
     (split as usize, offset as usize, field as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires at <= 26, reply <= 2,
+    ensures r.0 == if event <= 2 { if event == 2 { 0u64 } else { 1 } }
+        else if event == 40 { if reply == 2 { 0u64 } else { 1 } }
+        else if reply == 0 { 2u64 } else if reply == 1 { 3u64 } else { 0 },
+        r.1 == if r.0 == 0 { at+1 } else { at as int },
+))]
+fn loop_receipt(at: usize, event: u64, reply: u64) -> (u64,usize) {
+    let [error,next] = generated_procedure::omega_loop_reply([at as u64,event,reply]).1;
+    (error,next as usize)
 }
 
 impl<'a> Cursor<'a> {
@@ -4566,49 +4626,79 @@ impl<'a> Cursor<'a> {
             verus_builtin::decreases((26 - i,));
             let code = if i < codes.len() { codes[i] } else { 0 };
             let (split, offset, field) = loop_slot(i, code);
-            let [event, saved, next] = procedure_instruction(
+            let [event, saved] = procedure_instruction(
                 (i,codes.len(),split),code,(body,i),(post,offset));
             let (ts, j) = if saved == 1 { (post, offset) } else { (body, i) };
-            match event {
-                0 => {
-                    let [commit,absolute] = generated_validation::omega_countdown_commit([
-                        self.position as u64,post.len() as u64,
-                    ]).1;
-                    if commit == 0 { return Err(LoopError::Suffix); }
-                    self.tokens = &body[split..];
-                    self.position = absolute as usize;
-                    return Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] });
-                }
-                1 => {
+            if event == 0 {
+                let [commit,absolute] = generated_procedure::omega_countdown_commit([
+                    self.position as u64,post.len() as u64,
+                ]).1;
+                if commit == 0 { return Err(LoopError::Suffix); }
+                self.tokens = &body[split..];
+                self.position = absolute as usize;
+                return Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] });
+            }
+            let token = if j < ts.len() { Some(&ts[j]) } else { None };
+            let raw = match token { Some(t) => t.raw, None => "" };
+            let mut number = None;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(i < 26);
+                assert(code == loop_codes(post@)[i as int]);
+                assert(ts@ == if i < 22 { body@ } else { post@ });
+                assert(j == if i < 22 { i as int } else { i - 22 });
+                assert(token.is_some() == (j < ts.len()));
+                if token.is_some() { assert(raw == ts[j as int].raw); }
+            }
+            let reply = match event {
+                1 | 2 => {
                     #[cfg(verus_keep_ghost)]
-                    proof! { assert(!loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some()); }
-                    return Err(LoopError::Expected(code, if j < ts.len() { ts[j].raw } else { "" }));
-                }
-                2 => {}
-                40 => {
-                    let raw = if j < ts.len() { ts[j].raw } else { "" };
-                    if !same_name(name.as_bytes(), if j < ts.len() { Some(raw.as_bytes()) } else { None }) {
-                        #[cfg(verus_keep_ghost)]
-                        proof! { assert(!loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some()); }
-                        return Err(LoopError::Expected(code, raw));
+                    proof! {
+                        assert(code < 40 && code > 0);
+                        assert(event == 2 ==> j < ts.len() && ts[j as int].body == code);
+                        assert(loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some() == (event == 2));
                     }
+                    0
+                }
+                40 => {
+                    let hit = same_name(name.as_bytes(), if token.is_some() { Some(raw.as_bytes()) } else { None });
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(code == 40);
+                        assert(loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some() == hit);
+                    }
+                    if hit { 2 } else { 1 }
                 }
                 _ => {
-                    if j >= ts.len() {
+                    if token.is_some() {
+                        number = number_argument(raw.as_bytes(), binding);
                         #[cfg(verus_keep_ghost)]
-                        proof! { assert(!loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some()); }
-                        return Err(LoopError::Eof);
+                        proof! { assert(loop_at(body@,post@,i as int,name.spec_bytes(),binding) == number); }
+                        if number.is_some() { 2 } else { 1 }
+                    } else {
+                        #[cfg(verus_keep_ghost)]
+                        proof! { assert(loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_none()); }
+                        0
                     }
-                    let Some(n) = number_argument(ts[j].raw.as_bytes(), binding)
-                        else { return Err(LoopError::Literal); };
-                    values[field] = n;
                 }
+            };
+            let (error,next) = loop_receipt(i,event,reply);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert((error==0) == loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some());
             }
+            match error {
+                0 => {}
+                1 => return Err(LoopError::Expected(code,raw)),
+                2 => return Err(LoopError::Eof),
+                _ => return Err(LoopError::Literal),
+            }
+            if let Some(n) = number { values[field] = n; }
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(loop_at(body@, post@, i as int, name.spec_bytes(), binding).is_some());
             }
-            i = next as usize;
+            i = next;
         }
     }
 }
@@ -4635,7 +4725,7 @@ verus! {
 ))]
 pub(crate) fn contract_commit(phase: u64, done: u64, count: usize, expected: usize,
                              actual: usize, nodes: usize, pair: bool) -> [u64;5] {
-    generated_statement::omega_contract_commit([
+    generated_procedure::omega_contract_commit([
         phase,done,count as u64,expected as u64,actual as u64,nodes as u64,pair as u64,
     ]).1
 }
@@ -9286,7 +9376,7 @@ pub(crate) enum ContractError<'a> {
         r.1 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
 ))]
 pub(crate) fn function_step(done: u64, widths: u64, nodes: u64) -> (u64, Option<ReadPlan>) {
-    let (_, [step, request]) = generated_statement::omega_entrance([done, widths, nodes]);
+    let (_, [step, request]) = generated_procedure::omega_entrance([done, widths, nodes]);
     let pre = if request == 0 { None } else {
         match branch(false, request) {
             Phase::Clause(plan) => Some(plan),
@@ -9297,7 +9387,7 @@ pub(crate) fn function_step(done: u64, widths: u64, nodes: u64) -> (u64, Option<
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= 6, 1 <= action <= 6,
+    requires done <= 6, 1 <= action <= 6, before <= 4096,
     ensures r.0 == if failed { 0int }
         else if (if action == 3 || action == 4 { before == after } else { before < after })
         { 1int } else { 2int },
@@ -9306,7 +9396,7 @@ pub(crate) fn function_step(done: u64, widths: u64, nodes: u64) -> (u64, Option<
 pub(crate) fn function_receipt(done: u64, action: u64, before: usize, after: usize, failed: bool)
     -> (u64,u64)
 {
-    let [event,phase] = generated_statement::omega_function_reply([
+    let [event,phase] = generated_procedure::omega_function_reply([
         done, action, before as u64, after as u64, failed as u64,
     ]).1;
     (event,phase)
@@ -9893,7 +9983,10 @@ impl Procedure {
         ensures r.is_ok() ==> final(self).valid() && final(self).at >= final(self).code[1]
             && *final(body) == *old(body) && well_marked(*final(post))
             && suffix_of(*old(post),*final(post))
-            && r.unwrap().is_contract_marker(),
+            && r.unwrap().is_contract_marker()
+            && final(self).at < final(self).code[0]
+            && 40 <= final(self).code[final(self).at as int] <= 44
+            && (r.unwrap() == Phase::Finish) == (final(self).code[final(self).at as int] == 44),
     ))]
     fn request<'a>(&mut self, body: &mut Cursor<'a>, post: &mut Cursor<'a>)
         -> Result<Phase,ContractError<'a>>
@@ -9910,6 +10003,8 @@ impl Procedure {
             verus_builtin::decreases(32 - self.at);
             #[cfg(verus_keep_ghost)]
             let before = *post;
+            #[cfg(verus_keep_ghost)]
+            let prior = self.at;
             let phase = match self.next(body,post) {
                 Ok(Some(phase)) => phase,
                 Ok(None) => return Err(ContractError::Return(ReturnError::Suffix)),
@@ -9919,6 +10014,11 @@ impl Procedure {
             proof! {
                 assert(suffix_of(before,*post));
                 suffix_step(*old(post),before,*post);
+                if phase != Phase::Matched {
+                    assert(self.at == prior);
+                    assert(phase == operation(true,self.code[prior as int]));
+                    assert(40 <= self.code[prior as int] <= 44);
+                }
             }
             if !matches!(phase,Phase::Matched) { return Ok(phase); }
         }
@@ -9980,7 +10080,7 @@ verus! {
 fn contract_effect(bound: bool, pair: bool, done: u64, phase: Option<Phase>) -> ContractEffect {
     let mode = match phase { None => 5, Some(Phase::Clause(q)) => q.mode, _ => 0 };
     let [action,guard,compare,exchange] =
-        generated_statement::omega_contract_effect([bound as u64,pair as u64,done,mode]).1;
+        generated_procedure::omega_contract_effect([bound as u64,pair as u64,done,mode]).1;
     ContractEffect { action, guard: guard == 1, compare: compare == 1, exchange: exchange == 1 }
 }
 
@@ -10055,6 +10155,7 @@ impl Procedure {
         let mut otherwise = Vec::new();
         let mut observed = size;
         let mut phase: Option<Phase> = None;
+        let mut receipt = [0usize;2];
         let mut output = (0,0);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -10094,8 +10195,11 @@ impl Procedure {
                     },
                 }),
                 verus_proof_expr!(match phase {
-                    None | Some(Phase::Finish) => true,
-                    Some(Phase::Clause(q)) => match q.mode {
+                    None => true,
+                    Some(Phase::Finish) => receipt == [body.position,post.position]
+                        && self.at < self.code[0] && self.code[self.at as int] == 44,
+                    Some(Phase::Clause(q)) => receipt == [body.position,post.position]
+                        && self.at < self.code[0] && 40 <= self.code[self.at as int] < 44 && match q.mode {
                         1 => q.detached && !q.calls && !q.views,
                         2 => !q.detached && q.calls && q.views,
                         3 => !q.detached && !q.calls && q.views,
@@ -10124,6 +10228,8 @@ impl Procedure {
                     if commit != 3 {
                         return Err(Return(Suffix));
                     }
+                    self.accept(receipt,*body,*post);
+                    phase = None;
                     output = (result,fallback);
                     continue;
                 }
@@ -10151,6 +10257,7 @@ impl Procedure {
                     #[cfg(verus_keep_ghost)]
                     let prior = *post;
                     phase = Some(self.request(body,post)?);
+                    receipt = [body.position,post.position];
                     #[cfg(verus_keep_ghost)]
                     proof! { type_suffix(prior,prior,*post); }
                     continue;
@@ -10204,6 +10311,7 @@ impl Procedure {
                 _ => unreachable!(),
             }
             if observe == 1 { observed = nodes; }
+            self.accept(receipt,*body,*post);
             done = next;
         }
         #[cfg(verus_keep_ghost)]
@@ -10230,7 +10338,7 @@ fn read_plan(row: [u64;6]) -> ReadPlan {
     ensures r == operation(post,action),
 ))]
 fn branch(post: bool, action: u64) -> Phase {
-    let row = generated_validation::omega_branch([post as u64, action]).1;
+    let row = generated_procedure::omega_branch([post as u64, action]).1;
     match row[2] {
         2 => Phase::Block(row[5],read_plan(row)),
         4 => Phase::Countdown,
