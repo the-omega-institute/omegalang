@@ -814,7 +814,10 @@ needs an identifier, while `module compiler::rewrite` needs a semicolon.
 For an alias, Omega requests the type on a private cursor and resumes
 at its terminator. Only a matching semicolon commits the whole declaration.
 The next group reads the actual export table length. All its instances
-use the same starting range. Rust supplies spelling, identifier and width
+use the same starting range. [Omega](bootstrap/statement.omega) requests
+each instance's compiled body, charges its actual token span and node
+count, then requests export. The export receipt selects the next instance
+or advances the source cursor. Rust supplies spelling, identifier and width
 facts, stores bindings and runs the cursor loop. Verus checks the exact
 path span, the original interval visible to every instance, the repeated
 binder and the ordered list of distinct numeric widths against their
@@ -1722,7 +1725,7 @@ For example, reversing the two arguments of `xor_site_trace1` gives
 `1_tracexor_site`. Both files can agree on that spelling and still fail
 when the MM1 compiler reads the name.
 
-For each conversion, [proof_read](bootstrap/program.omega) reads the three
+For each conversion, [proof_read](bootstrap/proof_bits.omega) reads the three
 numbers, sign and initial carry from `row_output`.
 `proof_part` uses that same row and the reported length to advance and reserves
 three bytes for the MM1 closing delimiter. Rust joins each low and high word.
@@ -2653,7 +2656,7 @@ Rust passes the signature widths, countdown values, predicate length and node co
 
 `file_fields` and `list_fields` select templates, repetitions and argument order. Rust supplies the lengths of the preconditions, guards, results and fallback values. `list_fields` selects the slices and the active length. At each cursor `list_fetch` requests a comparison, a lane or no read. Rust indexes the selected slice once and passes those same operands to the writer. A function with no guards can still have five results, as in `xor_site`. The failure contract and early return read the same fallback vector. `list_step` reads both operand kinds and values, skips tautologies in native conditions and returns the next cursor. It separates only retained items and omits an empty condition. At the end it keeps the original cursor, even at `u64::MAX`. For example, `0 <= x && x <= 7` keeps both terms in the specification and emits just `x <= 7` in the executable check.
 
-`function_fields` uses one list path for contracts and executable checks. `list_fields` chooses whether to write a list alone, wrap it with the predicate prefix or attach a fallback to a failed guard. Rust takes each length and its operands from the same slice of the current definition. Verus checks the resulting bytes and the omission of empty conditions against that definition. For example, `transfer([1,2], [1,3], [5,6])` returns `(false, [1,2])` because the second balance is short. Replacing `6` with `101` exceeds the input limit of 100, so the assertion rejects the request before the guard runs.
+`function_fields` uses one list path for contracts and executable checks. `list_fields` chooses whether to write a list alone, wrap it with the predicate prefix or attach a fallback to a failed guard. [`list_sources`](bootstrap/program.omega) supplies both frames with their byte sources. Rust takes each length and its operands from the same slice of the current definition. Verus checks the resulting bytes and the omission of empty conditions against that definition. For example, `transfer([1,2], [1,3], [5,6])` returns `(false, [1,2])` because the second balance is short. Replacing `6` with `101` exceeds the input limit of 100, so the assertion rejects the request before the guard runs.
 
 `list_step` returns the retained item's field keys together with its next cursor. A comparison gets two operands, a result equality gets its lane number and operand, and an array entry gets one operand. The same step supplies the separator offset, so the first retained item skips the separator even after omitted comparisons. `list_fields` supplies the punctuation and the wrapping action. For example, in ` && r.1[10] == t2` the first eight bytes end at the opening bracket. Rust writes `10`, copies the next five punctuation bytes `] == `, then writes `t2`. On the first item the first range starts at byte 4. For array elements the second range is empty and only one operand is written. Verus checks the complete sequence of bytes, including brackets, each retained entry and every gap in the input. The writer computes a predicate prefix once when the plan requests it and includes it in the verified wrapper.
 

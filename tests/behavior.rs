@@ -3591,8 +3591,7 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
     proof::validate(f).unwrap();
     let b = finite::encode(f).unwrap();
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat).unwrap();
-    let programs = front::parse(include_str!("../bootstrap/program.omega")).unwrap();
-    let read = programs.iter().find(|f| f.name == "proof_read").unwrap();
+    let read = fs.iter().find(|f| f.name == "proof_read").unwrap();
     proof::validate(read).unwrap();
     let reader = finite::encode(read).unwrap();
     omegamm0_core::verify_finite(&reader.ocirc, &reader.witness, &reader.lrat).unwrap();
@@ -3618,6 +3617,8 @@ fn rebuilding_row_output_binds_both_lines_to_unbiased_operands() {
             assert!(active);
             assert_eq!(reader.observe(&row).unwrap(), (true, decoded.clone()));
             assert_eq!(decoded, &[x, 0, y, 0, mag as u64, (mag >> 64) as u64, u64::from(exact < 0), 0]);
+            assert_eq!(column::generated_proof_bits::omega_proof_read(row.clone().try_into().unwrap()),
+                (true, decoded.clone().try_into().unwrap()));
             for (pos, total, expected, fields) in [
                 (0, u64::MAX, [3, 1, 0, 0, 0, 0, 0], &[][..]),
                 (1, u64::MAX, [4, 2, 0, 0, 0, 0, 0], &[][..]),
@@ -12012,6 +12013,24 @@ fn declaration_groups_share_the_original_scope_and_require_a_width_use() {
     let shadow = src.replace("let t=", "let W=");
     assert_eq!(front::parse(&shadow).unwrap_err(),
                "TYPE_ERROR: cannot shadow width parameter W (copy W=16)");
+}
+
+#[test]
+fn instance_requests_require_the_compiled_and_charged_instance() {
+    for phase in 0..=2 {
+        for loaded in 0..=1 {
+            for ready in 0..=1 {
+                let expected = match (phase,loaded,ready) {
+                    (0,0,0) => [1,1],
+                    (1,1,0) => [2,2],
+                    (2,1,1) => [3,2],
+                    _ => [0,phase],
+                };
+                assert_eq!(column::generated_statement::omega_group_stage([phase,loaded,ready]),
+                    (true,expected));
+            }
+        }
+    }
 }
 
 #[test]

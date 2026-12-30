@@ -834,7 +834,7 @@ fn row_output(c: Cell) -> ProofOutput {
     ]);
     let words = generated_proof_bits::omega_row_output(input).1;
     let [x,hx,y,hy,z,hz,negative,carry] =
-        generated_program::omega_proof_read(words).1;
+        generated_proof_bits::omega_proof_read(words).1;
     let value = generated_proof_bits::omega_proof_value([z,hz,negative]).1;
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -5260,6 +5260,23 @@ pub enum ListAction {
     Plain,
     Wrap(usize),
     Append(u64),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match action {
+        ListAction::Plain => [0usize,0,2,0],
+        ListAction::Wrap(_) => [1usize,2,3,0],
+        ListAction::Append(_) => [0usize,0,2,3],
+    },
+))]
+fn list_sources(action: ListAction) -> [usize;4] {
+    let mode = match action {
+        ListAction::Plain => 0,
+        ListAction::Wrap(_) => 1,
+        ListAction::Append(_) => 2,
+    };
+    let [a,b,c,d] = generated_program::omega_list_sources([mode]).1;
+    [a as usize,b as usize,c as usize,d as usize]
 }
 
 // A list has one set of punctuation, even when there are many lanes.
@@ -11402,24 +11419,37 @@ impl Compiled {
         let Some((text, action)) = self.list_text(field, native, pre) else { return Ok(()) };
         #[cfg(verus_keep_ghost)]
         proof! { assert(self.list_ok(field, native, pre@, Some(text))); }
-        match action {
+        let [a,b,c,d] = list_sources(action);
+        let empty: &[u8] = &[];
+        let input = [empty,prefix,text.as_slice()];
+        let extra = match action {
             ListAction::Wrap(k) => {
                 let mut wrapped = Vec::new();
-                write_text_frame(&mut wrapped, t, k, prefix, &text)?;
-                write_text_frame(out, t, row, &wrapped, &[])?;
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(one_value(t@, row as int, wrapped@, old(out)@, out@)); }
+                write_text_frame(&mut wrapped, t, k, input[a], input[b])?;
+                wrapped
             }
             ListAction::Append(id) => {
                 let (other, _) = self.list_text(id, false, pre).unwrap();
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(self.list_ok(17, false, pre@, Some(other))); }
-                write_text_frame(out, t, row, &text, &other)?;
+                other
             }
-            ListAction::Plain => {
-                write_text_frame(out, t, row, &text, &[])?;
-                #[cfg(verus_keep_ghost)]
-                proof! { assert(one_value(t@, row as int, text@, old(out)@, out@)); }
+            ListAction::Plain => Vec::new(),
+        };
+        let sources = [input[0],input[1],input[2],extra.as_slice()];
+        write_text_frame(out, t, row, sources[c], sources[d])?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            match action {
+                ListAction::Wrap(_) => {
+                    assert(one_value(t@,row as int,extra@,old(out)@,out@));
+                }
+                ListAction::Plain => {
+                    assert(one_value(t@,row as int,text@,old(out)@,out@));
+                }
+                _ => {
+                    assert(self.list_ok(17,false,pre@,Some(extra)));
+                }
             }
         }
         Ok(())
