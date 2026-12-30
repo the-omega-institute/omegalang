@@ -248,3 +248,15 @@ fn equation_commit(body:U64,size:U64,side:U64,hit:U64) -> Reg[4]
     return [select(commit==1,body,size),select(side==2,hit,0),
         select(side==1,1-hit,1),select(body==size,0,commit)];
 }
+
+// Convert a primary lookahead request to a host action, token slot and
+// reply field. The third token serves either a separator or a projection;
+// the fourth token supplies only a fold marker. Missing reads write zero.
+fn primary_input(stage:U64,request:U64) -> Reg[3]
+    witness(stage=3,request=4) requires stage<=3 && request<=4
+    ensures result==[select(request==0,0,select(stage==0,1,select(stage==2,3,2))),
+        select(request==3,select(stage==2,2,3),request),select(stage<=2,stage,select(request==4,4,3))]
+{
+    return [select(request==0,0,select(stage==0,1,select(stage==2,3,2))),
+        select(request==3,select(stage==2,2,3),request),select(stage<=2,stage,select(request==4,4,3))];
+}

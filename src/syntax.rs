@@ -6944,7 +6944,7 @@ fn requested_operand<'a>(ts: &'a [Token<'a>], slot: usize) -> Option<&'a Token<'
         r.2 == if stage <= 2 { stage } else if request == 4 { 4 } else { 3 },
 ))]
 fn primary_input(stage: u64, request: usize) -> (u64,usize,usize) {
-    let [action,token,field] = lexer::generated_scanner::omega_primary_input([stage,request as u64]).1;
+    let [action,token,field] = generated_validation::omega_primary_input([stage,request as u64]).1;
     (action,token as usize,field as usize)
 }
 

@@ -201,30 +201,25 @@ fn scan_input(phase:U64,size:U64,pos:U64) -> Reg[2]
     return [select(phase<=1,phase,2),select(rest<=width,rest,width)];
 }
 
-// Convert a primary lookahead request to a host action, token slot and
-// reply field. The third token serves either a separator or a projection;
-// the fourth token supplies only a fold marker. Missing reads write zero.
-fn primary_input(stage:U64,request:U64) -> Reg[3]
-    witness(stage=3,request=4) requires stage<=3 && request<=4
-    ensures result==[select(request==0,0,select(stage==0,1,select(stage==2,3,2))),
-        select(request==3,select(stage==2,2,3),request),select(stage<=2,stage,select(request==4,4,3))]
+// Commit a single window, batch or quoted-byte reply. Return the action,
+// diagnostic position, complete next scan state, copy count and token depth.
+// A bad symbol names the current byte. Text errors name the opening quote.
+// Action tables are indexed by the producer's event. A byte encodes
+// 48 + action, so ':' represents action 10.
+fn scan_commit(mode:U64,phase:U64,origin:U64,pos:U64,depth:U64,event:U64,row:Reg[6]) -> Reg[11]
+    witness(mode=0,phase=2,origin=14,pos=21,depth=1,event=2,row=[2,22,0,0,0,1])
+    requires phase<=3 && event<=7
+    ensures result[0]==select(phase<=1,byte(event,"70104563"),byte(event,"820889:2"))-48
+        && result[1]==select(phase<=1,select(event==0,pos,row[2]),origin)
+        && result[2]==row[1] && result[3]==select(phase<=1,row[2],origin)
+        && result[4]==select(phase<=1,row[0],mode) && result[5]==select(phase<=1,row[4],phase)
+        && result[6]==select(phase<=1,8,row[2]) && result[7]==select(phase<=1,0,row[3])
+        && result[8]==select(phase<=1,0,row[4]) && result[9]==select(phase<=1,0,row[5])
+        && result[10]==select(phase<=1,row[5],depth)
 {
-    return [select(request==0,0,select(stage==0,1,select(stage==2,3,2))),
-        select(request==3,select(stage==2,2,3),request),select(stage<=2,stage,select(request==4,4,3))];
-}
-
-// Translate a scanner or decoder reply to one delivery action. The
-// symbol failure names the current byte. Every other reply uses the
-// opening byte, including failures inside a quoted string.
-fn scan_reply(text:U64,event:U64,origin:U64,pos:U64) -> Reg[2]
-    witness(text=1,event=5,origin=14,pos=21)
-    requires text<=1 && event<=7
-    ensures result==[select(text==1,
-        select(event==2,0,select(event==1,2,select(event==7,2,select(event==5,9,select(event==6,10,8))))),
-        select(event==1,0,select(event==3,0,select(event==2,1,select(event==7,3,select(event==0,7,event)))))),
-        select(text==0,select(event==0,pos,origin),origin)]
-{
-    let quoted=select(event==2,0,select(event==1,2,select(event==7,2,select(event==5,9,select(event==6,10,8)))));
-    let plain=select(event==1,0,select(event==3,0,select(event==2,1,select(event==7,3,select(event==0,7,event)))));
-    return [select(text==1,quoted,plain),select(text==0,select(event==0,pos,origin),origin)];
+    let action=select(phase<=1,byte(event,"70104563"),byte(event,"820889:2"))-48;
+    return [action,select(phase<=1,select(event==0,pos,row[2]),origin),
+        row[1],select(phase<=1,row[2],origin),select(phase<=1,row[0],mode),select(phase<=1,row[4],phase),
+        select(phase<=1,8,row[2]),select(phase<=1,0,row[3]),select(phase<=1,0,row[4]),
+        select(phase<=1,0,row[5]),select(phase<=1,row[5],depth)];
 }
