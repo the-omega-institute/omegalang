@@ -100,27 +100,37 @@ fn proof_step(loaded:U64,recorded:U64) -> U64
 // Bind a phase, its operand range or table, and its action together.
 // 1 predicates, 2 premises, 3 countdown, 4 guards,
 // 5 body, 6 locals, 7 identity. 8 hands the whole row to the writer.
-fn row(state:U64,loops:U64,active:U64,cells:U64,nodes:U64,prefix:U64,guarded:U64,width:U64) -> Reg[4]
-    witness(state=4,loops=0,active=1,cells=2,nodes=4,prefix=1,guarded=0,width=1)
-    requires state<=7 && loops<=1 && active<=1 && prefix<=nodes
+fn row(state:U64,loops:U64,cells:U64,nodes:U64,prefix:U64,guarded:U64,width:U64) -> Reg[4]
+    witness(state=4,loops=0,cells=2,nodes=4,prefix=1,guarded=0,width=1)
+    requires state<=7 && loops<=1 && prefix<=nodes
     ensures result==[select(state==0,1,
-        select(state==2,select(loops==1,3,4),select(state==4,select(active==1,5,8),
-        select(state==6,select(cells==1,select(nodes<=0,select(loops<=0,
-        select(active==1,7,8),8),8),8),state+1)))),
+        select(state==2,select(loops==1,3,4),select(state==6,
+        select(cells==1,select(nodes<=0,select(loops<=0,7,8),8),8),state+1))),
         select(result[0]==5,prefix,select(result[0]==4,1,select(result[0]==6,2,select(result[0]==7,3,0)))),
         select(result[0]==1,prefix,select(result[0]==5,nodes,0)),
         select(result[0]==8,4,select(result[0]==3,select(guarded==0,0,select(width==0,0,3)),
             select(result[0]==1,1,select(result[0]==5,1,2))))]
 {
-    let identity=select(cells==1,select(nodes<=0,select(loops<=0,select(active==1,7,8),8),8),8);
+    let identity=select(cells==1,select(nodes<=0,select(loops<=0,7,8),8),8);
     let tail=select(state==6,identity,state+1);
-    let branch=select(state==4,select(active==1,5,8),tail);
-    let phase=select(state==0,1,select(state==2,select(loops==1,3,4),branch));
+    let phase=select(state==0,1,select(state==2,select(loops==1,3,4),tail));
     let first=select(phase==5,prefix,select(phase==4,1,select(phase==6,2,select(phase==7,3,0))));
     let end=select(phase==1,prefix,select(phase==5,nodes,0));
     let step=select(guarded==0,0,select(width==0,0,3));
     let visit=select(phase==1,1,select(phase==5,1,2));
     return [phase,first,end,select(phase==8,4,select(phase==3,step,visit))];
+}
+
+// Only a successful read commits the phase cursor. A guard miss finishes
+// the fallback row with its recorded deficit. A failed read keeps its error.
+fn row_reply(phase:U64,reply:U64) -> Reg[2]
+    witness(phase=4,reply=1) requires 1<=phase && phase<=7 && reply<=2
+    ensures result[0]==select(reply==0,1,select(reply==2,3,select(phase==4,2,4))) &&
+        result[1]==select(result[0]==1,phase,0)
+{
+    let stopped=select(phase==4,2,4);
+    let action=select(reply==0,1,select(reply==2,3,stopped));
+    return [action,select(action==1,phase,0)];
 }
 
 // Phases 2, 4 and 6 test left <= right by subtracting left from right.

@@ -1637,6 +1637,10 @@ For node stages it gives the SSA range. For comparisons it selects one
 of the four tables in order of premises, guards, local checks and output
 comparisons. The countdown action checks for a first input and a positive
 guard when it is reached, after the premises have passed.
+The shared witness and replay recorder sends the actual outcome of each
+read to `row_reply`. A successful read commits its phase. A failed guard
+ends the fallback row at its recorded deficit. A read error returns the
+original diagnostic before any later phase runs.
 [Verus](src/backend.rs) reconstructs the required sequence from
 the function and the actual input, independently of the generated index.
 Each stage must start with the previous words and conversions. Only an

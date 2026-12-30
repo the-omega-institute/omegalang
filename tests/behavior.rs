@@ -5758,7 +5758,7 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
         checks: [((Temp(0), Temp(0)), column::Origin::Width)].into(),
         ..Function::default()
     };
-    let rows = [f.witness.clone(), vec![5, 4, 7]];
+    let rows = [f.witness.clone(), vec![1, 0, 0], vec![5, 4, 1], vec![5, 4, 7]];
     // Without a fallback the guard cannot justify the subtraction.
     assert_eq!(single_replay("", &f, &rows, 256).unwrap_err(),
         "PROOF_GAP: OBL_SUB_EXACT node 0");
@@ -5770,24 +5770,30 @@ fn proof_rows_stop_at_the_first_failing_guard_and_restart_on_the_next_row() {
         "(arithmetic 'replay256_witness 's 10 5 5)",
         "(arithmetic 'replay256_trace1 's 5 2 3)",
         "(arithmetic 'replay256_sound 's 1 2 {0 - 1})",
-        "(arithmetic 'replay257_witness 's 10 5 5)",
-        "(arithmetic 'replay257_trace1 's 5 2 3)",
-        "(arithmetic 'replay257_trace2 's 4 2 2)",
-        "(arithmetic 'replay257_trace3 's 7 2 5)",
-        "(arithmetic 'replay257_trace4 's 4 2 2)",
-        "(arithmetic 'replay257_sound 's 2 2 0)",
+        "(arithmetic 'replay257_witness 's 10 1 9)",
+        "(arithmetic 'replay257_sound 's 1 2 {0 - 1})",
+        "(arithmetic 'replay258_witness 's 10 5 5)",
+        "(arithmetic 'replay258_trace1 's 5 2 3)",
+        "(arithmetic 'replay258_trace2 's 4 2 2)",
+        "(arithmetic 'replay258_sound 's 1 2 {0 - 1})",
+        "(arithmetic 'replay259_witness 's 10 5 5)",
+        "(arithmetic 'replay259_trace1 's 5 2 3)",
+        "(arithmetic 'replay259_trace2 's 4 2 2)",
+        "(arithmetic 'replay259_trace3 's 7 2 5)",
+        "(arithmetic 'replay259_trace4 's 4 2 2)",
+        "(arithmetic 'replay259_sound 's 2 2 0)",
     ]);
     assert_eq!(target.lines().count(), instructions.len());
     let (witness, _) = proof::emit("", std::slice::from_ref(&f)).unwrap();
     assert_eq!(witness, target.lines().take(3)
         .map(|s| format!("{}\n", s.replace("replay256", "spend"))).collect::<String>());
 
-    assert_eq!(single_replay("", &f, &[vec![11, 0, 0]], 258).unwrap_err(),
-        "INVALID_INPUT: replay258 witness violates requires (11 > 10)");
-    assert_eq!(single_replay("", &f, &[vec![11]], 258).unwrap_err(),
-        "INVALID_INPUT: wrong arity for replay258");
+    assert_eq!(single_replay("", &f, &[vec![11, 0, 0]], 260).unwrap_err(),
+        "INVALID_INPUT: replay260 witness violates requires (11 > 10)");
+    assert_eq!(single_replay("", &f, &[vec![11]], 260).unwrap_err(),
+        "INVALID_INPUT: wrong arity for replay260");
     f.witness.clear();
-    assert_eq!(single_replay("", &f, &[vec![11]], 258).unwrap_err(),
+    assert_eq!(single_replay("", &f, &[vec![11]], 260).unwrap_err(),
         "PROOF_GAP: missing complete witness");
 }
 
