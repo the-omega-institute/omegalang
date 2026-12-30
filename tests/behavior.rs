@@ -15449,7 +15449,9 @@ fn type_read_rejects_the_first_error_without_eating_a_following_type() {
         ("Reg[0,bad]", Literal),
         ("Reg[bad,65]", Literal),
         ("Reg[0,8]", Extent),
+        ("Reg[65]", Extent),
         ("Reg[2,65]", Extent),
+        ("Nat[0]", Extent),
         ("Nat[4097]", Extent),
     ] {
         let source = format!("{text}, Reg[2]");

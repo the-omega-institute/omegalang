@@ -47,6 +47,8 @@ register checks the closing bracket before requesting its arguments.
 Then it reads the lane count and asks for the width if the count is a
 valid number. For example, `Reg[Bad,8]` reports the literal error without
 reading the width. A built-in type does not request alias identity.
+The storage rule returns the dimensions and the cursor advance together.
+An invalid extent returns a rejection with zero advance.
 
 [The declaration rule](bootstrap/decl.omega) selects the width table slot.
 The parser uses that slot both to detect a duplicate and to record an accepted
