@@ -4716,14 +4716,6 @@ verus! {
         else { None }
     }
 
-    pub(super) open spec fn writer_slot(writer: Option<Writer>, slot: usize) -> bool {
-        match writer {
-            Some(Writer::Proof(files)) => slot == files.target,
-            Some(Writer::Rust(file,_)) => slot == file,
-            None => false,
-        }
-    }
-
     pub(super) open spec fn writer_accepts(writer: Option<Writer>, receipt: WriterReceipt) -> bool {
         match writer {
             Some(Writer::Proof(files)) =>
@@ -4736,22 +4728,20 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.0 == planned_writer(module,pos),
-        r.1 == if writer_slot(r.0,ack) { pos + 1 } else { pos as int },
+    ensures r == planned_writer(module,pos),
 ))]
-fn writer_step(module: bool, pos: usize, ack: usize) -> (Option<Writer>,usize) {
+fn writer_step(module: bool, pos: usize) -> Option<Writer> {
     use Writer::*;
-    let [action, slot, script, certificate, next] =
-        generated_emit::omega_writer_step([module as u64,pos as u64,ack as u64]).1;
+    let [action, slot, script, certificate] =
+        generated_emit::omega_writer_step([module as u64,pos as u64]).1;
     let slot = slot as usize;
-    let writer = match action {
+    match action {
         1 => Some(Proof(ProofFiles { target:slot, script:script as usize, certificate:certificate as usize })),
         2 => Some(Rust(slot,RustFile::Program)),
         3 => Some(Rust(slot,RustFile::Module)),
         4 => Some(Rust(slot,RustFile::Driver)),
         _ => None,
-    };
-    (writer,next as usize)
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4771,28 +4761,36 @@ impl OutputPlan {
         ensures r == planned_writer(self.module,at),
     ))]
     pub(crate) fn writer_at(&self, at: usize) -> Option<Writer> {
-        writer_step(self.module,at,0).0
+        writer_step(self.module,at)
     }
 
+    #[cfg(test)]
+    pub(crate) fn accept_writer(&self, at: &mut usize, receipt: WriterReceipt) -> bool {
+        let Some(writer) = self.writer_at(*at) else { return false; };
+        writer.accept(at,receipt)
+    }
+}
+
+impl Writer {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == writer_accepts(planned_writer(self.module,*old(at)),receipt),
+        ensures r == (*old(at) < 4 && writer_accepts(Some(self),receipt)),
             *final(at) == if r { *old(at) + 1 } else { *old(at) as int },
     ))]
-    pub(crate) fn accept_writer(&self, at: &mut usize, receipt: WriterReceipt) -> bool {
-        let (kind,target,script) = match self.writer_at(*at) {
-            Some(Writer::Proof(files)) => (1,files.target,files.script),
-            Some(Writer::Rust(slot,_)) => (2,slot,0),
-            None => (0,0,0),
+    pub(crate) fn accept(self, at: &mut usize, receipt: WriterReceipt) -> bool {
+        let (kind,target,script) = match self {
+            Writer::Proof(files) => (1,files.target,files.script),
+            Writer::Rust(slot,_) => (2,slot,0),
         };
-        let (_, [accepted]) = generated_body::omega_writer_reply([
-            kind,target as u64,script as u64,receipt.first as u64,receipt.second as u64,receipt.count as u64,
+        let (_, [accepted,next]) = generated_body::omega_writer_reply([
+            kind,target as u64,script as u64,*at as u64,
+            receipt.first as u64,receipt.second as u64,receipt.count as u64,
         ]);
-        if accepted == 0 { return false; }
-        let (_,next) = writer_step(self.module,*at,receipt.first);
-        *at = next;
-        true
+        *at = next as usize;
+        accepted == 1
     }
+}
 
+impl OutputPlan {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires *old(at) <= 4, self.check_count <= 4,
         ensures *final(at) <= 4,
@@ -4825,7 +4823,7 @@ pub fn outputs(module: bool, finite: bool, replay: bool, functions: usize) -> Op
         checks,e,f,g,h]) =
         generated_emit::omega_outputs([module as u64, finite as u64, replay as u64, functions as u64]);
     if ok == 0 { return None; }
-    let (Some(Writer::Proof(proof)),_) = writer_step(module,0,0) else { unreachable!() };
+    let Some(Writer::Proof(proof)) = writer_step(module,0) else { unreachable!() };
     Some(OutputPlan {
         slots: [rows == 1, circuits == 1, lib == 1, driver == 1, mm0 == 1,
             mm1 == 1, mmb == 1, program == 1, native == 1, report == 1],

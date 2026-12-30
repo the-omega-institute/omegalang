@@ -207,3 +207,24 @@ fn expression_receipt(count:U64,pos:U64,action:U64,failed:U64,error:U64) -> Reg[
     let reply=select(1<=action,select(action<=2,accepted,[3,pos,0]),[3,pos,0]);
     return select(action==request,reply,[3,pos,0]);
 }
+
+// One source compilation requests scanning (1), then declarations (2).
+// A completed source (3) carries exactly the admitted scanner count.
+// A host failure (4) retains its diagnostic. Zero rejects a stale or
+// impossible receipt without publishing the ordered table.
+fn source_stage(phase:U64,reply:U64,tokens:U64,pos:U64,left:U64,rows:U64) -> U64
+    witness(phase=2,reply=1,tokens=120,pos=120,left=0,rows=2)
+    requires phase<=2 && reply<=2
+    ensures result==select(phase==0,select(reply==0,select(tokens==0,
+        select(pos==0,select(left==0,select(rows==0,1,0),0),0),0),0),
+        select(reply==2,4,select(reply==1,select(tokens<=4096,select(phase==1,
+            select(pos==0,select(left==tokens,select(rows==0,2,0),0),0),
+            select(tokens==pos,select(left==0,select(rows==0,0,select(rows<=tokens,3,0)),0),0)),0),0)))
+{
+    let start=select(reply==0,select(tokens==0,
+        select(pos==0,select(left==0,select(rows==0,1,0),0),0),0),0);
+    let scan=select(pos==0,select(left==tokens,select(rows==0,2,0),0),0);
+    let end=select(tokens==pos,select(left==0,select(rows==0,0,select(rows<=tokens,3,0)),0),0);
+    let success=select(tokens<=4096,select(phase==1,scan,end),0);
+    return select(phase==0,start,select(reply==2,4,select(reply==1,success,0)));
+}

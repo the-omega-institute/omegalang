@@ -2,16 +2,19 @@ module compiler::body;
 
 // A proof delivery acknowledges both files; a Rust delivery acknowledges
 // exactly one. Reject missing, extra or differently named outputs.
-fn writer_reply(kind:U64,target:U64,script:U64,actual:Reg[3]) -> U64
-    witness(kind=1,target=4,script=5,actual=[4,5,2])
+fn writer_reply(kind:U64,target:U64,script:U64,pos:U64,actual:Reg[3]) -> Reg[2]
+    witness(kind=1,target=4,script=5,pos=0,actual=[4,5,2])
     requires kind<=2
-    ensures result==select(kind==0,0,select(actual[0]==target,
+    ensures result[0]==select(4<=pos,0,select(kind==0,0,select(actual[0]==target,
         select(kind==1,select(actual[1]==script,select(actual[2]==2,1,0),0),
-            select(actual[1]==0,select(actual[2]==1,1,0),0)),0))
+            select(actual[1]==0,select(actual[2]==1,1,0),0)),0)))
+        && result[1]==select(result[0]==1,select(pos<=3,pos,3)+1,pos)
 {
     let pair=select(actual[1]==script,select(actual[2]==2,1,0),0);
     let one=select(actual[1]==0,select(actual[2]==1,1,0),0);
-    return select(kind==0,0,select(actual[0]==target,select(kind==1,pair,one),0));
+    let named=select(kind==0,0,select(actual[0]==target,select(kind==1,pair,one),0));
+    let accepted=select(4<=pos,0,named);
+    return [accepted,select(accepted==1,select(pos<=3,pos,3)+1,pos)];
 }
 
 // Read a cached lane (2) or bind a projection (3). Check when needed (4),
@@ -219,16 +222,6 @@ fn group_reply(before:U64,after:U64,exports:U64,stored:U64,next:U64) -> Reg[3]
 {
     let action=select(after<=before,0,select(exports+1==stored,select(next==0,2,1),0));
     return [action,select(action==2,after,before),select(action==1,next,0)];
-}
-
-// Deliver only the complete ordered source, after its actual parser
-// has exhausted the scanned token table and published at least one row.
-fn source_reply(tokens:U64,pos:U64,left:U64,rows:U64) -> U64
-    witness(tokens=120,pos=120,left=0,rows=2)
-    requires 0<=tokens
-    ensures result==select(tokens==pos,select(left==0,select(rows==0,0,1),0),0)
-{
-    return select(tokens==pos,select(left==0,select(rows==0,0,1),0),0);
 }
 
 // A renderer may commit only the exact requested action and item.
