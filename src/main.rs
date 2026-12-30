@@ -373,7 +373,7 @@ impl SourceHost for FileSink<'_> {
     }
 }
 
-// verus-boundary e3286fe7bc072e52c0c8e4117f563990f6fa168d7c1f8a030c3d9c7dd62b37fe Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 0be9d33de1b5777d5b56b40cac7dcb2b3115a3c8ab237f3a7ee13ad0e73ff6a0 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join(&OUTPUTS[FINITE_DIR]).try_exists().map_err(io)?
         || o.out.join(&OUTPUTS[REPLAY_DIR]).try_exists().map_err(io)?
@@ -388,17 +388,8 @@ fn build(o: Options) -> Result<Value> {
     {
         return Err("GENESIS_MISMATCH: expected pinned L0".into());
     }
-    let mut source = Vec::new();
-    fs::File::open(o.source)
-        .map_err(io)?
-        .take(front::SOURCE_BYTES as u64 + 1)
-        .read_to_end(&mut source)
-        .map_err(io)?;
-    if column::cursor(source.len(), 0, 0) == 0 {
-        return Err(format!("CAPACITY: source byte {}", front::SOURCE_BYTES));
-    }
-    let text = std::str::from_utf8(&source)
-        .map_err(|e| format!("PARSE_ERROR: UTF-8 at byte {}", e.valid_up_to()))?;
+    let source = front::read_source(fs::File::open(o.source).map_err(io)?).map_err(io)?;
+    let text = front::source_text(&source)?;
     let mut funcs = front::parse(text)?;
     let plan = column::outputs(o.module, o.finite, o.replay.is_some(), funcs.len())
         .ok_or("USAGE: replay requires --finite and one function")?;

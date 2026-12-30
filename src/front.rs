@@ -3,12 +3,28 @@ use crate::{
     Result,
     column::{self, DeclError, SignatureError, TypeError, Vocabulary},
 };
-use std::sync::LazyLock;
+use std::{io::{self, Read}, sync::LazyLock};
 
 pub const SOURCE_BYTES: usize = u16::MAX as usize;
 pub const TOKENS: usize = 4096;
 pub const SSA_NODES: usize = 4096;
 pub const DEPTH: usize = 64;
+
+// verus-boundary d8eaadd55cd6e377a0a0a47e238503a771aa3a3fc0dde7de4ca272925c8aa2bf Read at most one byte beyond the source budget so either consumer can diagnose overflow.
+pub(crate) fn read_source(reader: impl Read) -> io::Result<Vec<u8>> {
+    let mut source = Vec::new();
+    reader.take(SOURCE_BYTES as u64 + 1).read_to_end(&mut source)?;
+    Ok(source)
+}
+
+// verus-boundary 4de6cd8d015d5269927cd296affa7859932ebf64669d3c88ecca0349ec3c37e7 Use the generated source capacity decision before borrowing valid UTF-8.
+pub(crate) fn source_text(source: &[u8]) -> Result<&str> {
+    if column::cursor(source.len(), 0, 0) == 0 {
+        return Err(scan_error(column::ScanError::Source));
+    }
+    std::str::from_utf8(source)
+        .map_err(|e| format!("PARSE_ERROR: UTF-8 at byte {}", e.valid_up_to()))
+}
 
 pub use crate::column::{Atom, Countdown, Node, Op, Type, Value};
 pub type Bound = (Atom, Atom);

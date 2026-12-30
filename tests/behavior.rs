@@ -2970,6 +2970,24 @@ fn shared_source_walk_stops_at_the_first_failed_or_incomplete_delivery() {
 }
 
 #[test]
+fn source_entry_checks_capacity_before_utf8() {
+    use std::io::Cursor;
+    let limit = front::SOURCE_BYTES;
+    let mut original = vec![b'a';limit+5];
+    original[0] = 255;
+    let mut reader = Cursor::new(&original);
+    let source = front::read_source(&mut reader).unwrap();
+    assert_eq!(source.len(),limit+1);
+    assert_eq!(reader.position(),(limit+1) as u64);
+    assert_eq!(front::source_text(&source).unwrap_err(),"CAPACITY: source byte 65535");
+    assert_eq!(front::source_text(&source[..limit]).unwrap_err(),"PARSE_ERROR: UTF-8 at byte 0");
+    assert_eq!(front::source_text(b"a\xe2\x82").unwrap_err(),"PARSE_ERROR: UTF-8 at byte 1");
+    assert_eq!(front::source_text(b"").unwrap(),"");
+    let valid = vec![b'a';limit];
+    assert_eq!(front::source_text(&valid).unwrap().len(),limit);
+}
+
+#[test]
 fn source_delivery_requires_the_terminal_cursor_and_all_receipts() {
     for module in [false, true] {
         let sequence = if module { [4,5,2,3,7] } else { [4,5,7,0,0] };
