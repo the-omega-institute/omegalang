@@ -1079,6 +1079,23 @@ fn validation_checks_both_contracts_even_when_the_witness_cannot_distinguish_the
 }
 
 #[test]
+fn proof_writer_requires_the_end_of_the_actual_plan_before_returning_the_pair() {
+    use column::{PairError, UnitError, proof_plan, proof_templates, write_proofs_plan};
+    let fs = front::parse(ADD).unwrap();
+    let templates = proof_templates();
+    for units in [&fs[..0], &fs[..1], &fs[..]] {
+        let pair = column::write_proofs(&templates,b"",b"",units).unwrap();
+        for tail in 4..8 {
+            let plan = proof_plan().with_action(tail,1);
+            assert!(matches!(write_proofs_plan(plan,&templates,b"",b"",units),
+                Err(UnitError::Pair(PairError::Plan))));
+        }
+        let end = write_proofs_plan(proof_plan(),&templates,b"",b"",units).unwrap();
+        assert_eq!(end,pair);
+    }
+}
+
+#[test]
 fn proof_writer_refuses_underflow_even_if_the_witness_can_subtract() {
     use column::{UnitError, ValidationError};
     let fs = front::parse(

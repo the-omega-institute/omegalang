@@ -214,10 +214,11 @@ fn row_error(label: &str, error: RowError) -> String {
     }
 }
 
-// verus-boundary 11589e4a0ed53e73ac77bc3ca7519c92cac2e67e50b3e79621e134ae6dbcdf21 Keep the original byte limit and first failing theorem in the CLI diagnostic.
+// verus-boundary cadb8aef9ebc0f6ee2a281b07ca12430080cb47db09b84917667151e3e3803a2 Keep the original byte limit and first failing theorem in the CLI diagnostic.
 pub(crate) fn pair_error(error: PairError) -> String {
     match error {
         PairError::Slot => "PROOF_GAP: invalid trace slot".into(),
+        PairError::Plan => "PROOF_GAP: invalid proof delivery plan".into(),
         PairError::Term(TermError::Digit) => "PROOF_GAP: digit mismatch".into(),
         PairError::Term(TermError::Terminal) => "PROOF_GAP: terminal mismatch".into(),
         PairError::Layout(_, _, true) => "PROOF_GAP: non-byte in compiler layout".into(),
