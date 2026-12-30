@@ -912,6 +912,7 @@ pub fn proof_templates() -> ProofTemplates {
 #[derive(Debug)]
 pub enum PairError {
     Slot,
+    Plan,
     Term(TermError),
     Layout(usize, usize, bool),
     Capacity(u64, Vec<u8>),
@@ -1618,11 +1619,31 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
     #[cfg(verus_keep_ghost)] replies: &mut Ghost<Seq<UnitReply>>,
 ) -> Result<(Vec<u8>,Vec<u8>),UnitError>
 {
+    write_proofs_plan(proof_plan(),t,genesis,tactic,fs,#[cfg(verus_keep_ghost)] replies)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires old(replies)@.len() == 0,
+        plan.layout(seq![10u64,0,4,11,0,0,0,0],true),
+    ensures match r {
+        Ok(pair) => units_written(fs,final(replies)@) && final(replies)@.len() == fs.len()
+            && valid_functions(fs)
+            && complete_proofs(t@,fs,genesis@,tactic@,pair.0@,pair.1@),
+        Err(UnitError::Pair(_)) => units_written(fs,final(replies)@)
+            && (final(replies)@.len() == 0 || final(replies)@.len() == fs.len()),
+        Err(UnitError::Invalid(j,_)) | Err(UnitError::Row(j,_)) | Err(UnitError::Block(j,_)) =>
+            stopped(fs,final(replies)@,j,r.unwrap_err()),
+    },
+))]
+pub(crate) fn write_proofs_plan(plan: VisitPlan<8>, t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
+    fs: &[Compiled],
+    #[cfg(verus_keep_ghost)] replies: &mut Ghost<Seq<UnitReply>>,
+) -> Result<(Vec<u8>,Vec<u8>),UnitError>
+{
     let mut open: Option<ProofBlock> = None;
     let mut name = Vec::new();
     let mut cells = Vec::new();
     let mut temps = Vec::new();
-    let plan = proof_plan();
     let mut rows = plan.visits(fs.len());
     #[cfg(verus_keep_ghost)]
     proof! { reveal(definitions); }
@@ -1691,6 +1712,12 @@ pub(crate) fn write_proofs(t: &ProofTemplates, genesis: &[u8], tactic: &[u8],
                         }
                     }
                     if !rows.accept(request,Some((11,0)),true) { unreachable!(); }
+                    let end = rows.request();
+                    if end.event.is_some() || !rows.accept(end,None,true) {
+                        return Err(UnitError::Pair(PairError::Plan));
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(rows.pos == plan.actions.len() && rows.item == 0); }
                     Ok(pair)
                 }
                 Err(e) => Err(UnitError::Pair(e)),
@@ -4967,6 +4994,12 @@ verus! {
 }
 
 impl<const N: usize> VisitPlan<N> {
+    #[cfg(test)]
+    pub(crate) fn with_action(mut self, index: usize, action: u64) -> Self {
+        self.actions[index] = action;
+        self
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires N <= 16,
         ensures r.valid(), self.starts(&r, count),

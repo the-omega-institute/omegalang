@@ -2630,7 +2630,7 @@ slot. The isolated writer, full compiler and publisher use that table. Verus
 checks every byte of each complete name. Rust binds the bytes to filesystem
 operations and invokes the registered proof and native tools.
 
-For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Verus connects the definition name and both files to a complete execution on that definition's witness.
+For MM0 and MM1, `file_plan` opens the pair, visits each definition once and closes the pair, even for an empty file. The proof writer then requires and acknowledges the terminal visit from the same generated plan before returning the pair. [proof_step](bootstrap/emit.omega) selects validation, recording and writing in that order. Verus connects the definition name and both files to a complete execution on that definition's witness.
 
 [`ReplayBatch::part`](src/backend.rs) consumes the current batch state and returns a pair of files with the first absolute row number. If another part is needed, the returned state keeps the same program, input slice and starting number together with the next offset and the deferred row. Verus checks that the row belongs to that input and that the next part writes its exact conversions first. These proofs start at the supplied SSA and templates. Independent checkers verify the resulting proofs.
 
