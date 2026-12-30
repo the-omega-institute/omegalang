@@ -2832,6 +2832,10 @@ exact key and a miss gives the position between smaller and larger keys.
 Insertion preserves earlier bindings. A duplicate or a full table
 (4,096 names) leaves it unchanged.
 A missing binding never matches, even if the comparison buffer is empty.
+The [source-address rule](bootstrap/statement.omega) resolves cursor offsets
+and one-based token requests before Rust borrows the requested token.
+Verus checks the exact index, including empty input, one-based zero and
+out-of-range requests. Names, lookahead marks and diagnostics use that result.
 The generated [binding rule](bootstrap/terminal.omega) distinguishes an
 absent token, a name that shadows the active width, an invalid identifier,
 and an accepted name. The function header, formal parameters, local
