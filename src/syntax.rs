@@ -4908,27 +4908,53 @@ impl<'v> Visible<'v> {
         else if self.binding(name.spec_bytes()).is_none() { 5 }
         else if mark == 9 { 4 } else { 0 }),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     fn resolve(&self, name: &str, mark: u64, axis: bool, lane: bool) -> (u64,Option<&'v Value>,usize) {
         let mut request = [mark,axis as u64,lane as u64,0,0];
-        let mut plan = generated_decl::omega_reference(request).1;
-        if plan[0] == 8 {
-            let key = match self.local { Some((k, _)) => Some(k.as_bytes()), None => None };
-            request[3] = (same_name(name.as_bytes(), key) as u64) + 1;
-            plan = generated_decl::omega_reference(request).1;
+        let mut outer: Option<&'v Value> = None;
+        #[cfg(verus_keep_ghost)]
+        let expected: Ghost<Option<Value>> =
+            verus_exec_expr!(Ghost(self.outer.binding(name.spec_bytes())));
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(self.outer.valid() && mark <= 20),
+                verus_proof_expr!(request[0] == mark && request[1] == axis as u64 && request[2] == lane as u64),
+                verus_proof_expr!(request[3] <= 2 && request[4] <= 2),
+                verus_proof_expr!(request[3] != 0 ==> (request[3] == 2) ==
+                    (self.local.is_some() && self.local.unwrap().0.spec_bytes() == name.spec_bytes())),
+                verus_proof_expr!(request[4] != 0 ==> request[3] == 1
+                    && (request[4] == 2) == outer.is_some()
+                    && match outer {
+                        Some(v) => match &expected@ {
+                            Some(e) => e == v,
+                            None => false,
+                        },
+                        None => expected@.is_none(),
+                    }),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(verus_proof_expr!((request[3] == 0) as int + (request[4] == 0) as int));
+            let [action,slot,span] = generated_decl::omega_reference(request).1;
+            match action {
+                8 => {
+                    let key = match self.local { Some((k, _)) => Some(k.as_bytes()), None => None };
+                    request[3] = (same_name(name.as_bytes(),key) as u64)+1;
+                },
+                9 => {
+                    outer = self.outer.get(name);
+                    request[4] = (outer.is_some() as u64)+1;
+                },
+                _ => {
+                    let value = match slot {
+                        1 => Some(self.local.unwrap().1),
+                        2 => outer,
+                        _ => None,
+                    };
+                    return (action,value,span as usize);
+                },
+            }
         }
-        let outer = if plan[0] == 9 {
-            let found = self.outer.get(name);
-            request[4] = (found.is_some() as u64) + 1;
-            plan = generated_decl::omega_reference(request).1;
-            found
-        } else { None };
-        let [action,slot,span] = plan;
-        let value = match slot {
-            1 => Some(self.local.unwrap().1),
-            2 => outer,
-            _ => None,
-        };
-        (action,value,span as usize)
     }
 }
 
@@ -6768,32 +6794,51 @@ impl<'a> Cursor<'a> {
     fn byte_tail<'s>(&mut self, reg: bool, bits: u16) -> Result<&'a [u8],ExprError<'s>> {
         let ts = self.tokens;
         let mut request = [reg as u64,bits as u64,21,2,21];
-        let mut plan = generated_operand::omega_text_end(request).1;
-        if plan[0] == 32 {
-            let mark = operand_mark(requested_operand(ts,plan[1] as usize));
-            request[2] = if mark == 21 { 0 } else { mark };
-            plan = generated_operand::omega_text_end(request).1;
-        }
-        let mut bytes = None;
-        if plan[0] == 33 {
-            if let Some(arg) = requested_operand(ts,plan[1] as usize) { bytes = arg.decoded.as_ref(); }
-            request[3] = bytes.is_some() as u64;
-            plan = generated_operand::omega_text_end(request).1;
-        }
-        if plan[0] == 34 {
-            let mark = operand_mark(requested_operand(ts,plan[1] as usize));
-            request[4] = if mark == 21 { 0 } else { mark };
-            plan = generated_operand::omega_text_end(request).1;
-        }
-        let [code,span,offset] = plan;
-        match code {
-            1 => {
-                self.take(span as usize, Slot::Span).unwrap();
-                Ok(bytes.unwrap().as_slice())
+        let mut bytes: Option<&'a Vec<u8>> = None;
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(*self == *old(self) && ts == self.tokens && self.position + ts.len() <= 4096),
+                verus_proof_expr!(request[0] == reg as u64 && request[1] == bits as u64 && request[3] <= 2),
+                verus_proof_expr!(request[2] != 21 ==> (request[2] == 8) == (head_mark(ts@,0) == 8)),
+                verus_proof_expr!(request[3] != 2 ==> request[2] == 8
+                    && (request[3] == 1) == bytes.is_some()
+                    && match bytes {
+                        Some(value) => ts.len() > 1 && match &ts[1].decoded {
+                            Some(decoded) => decoded@ == value@,
+                            None => false,
+                        },
+                        None => ts.len() <= 1 || ts[1].decoded.is_none(),
+                    }),
+                verus_proof_expr!(request[4] != 21 ==> request[2] == 8 && request[3] == 1
+                    && (request[4] == 5) == (head_mark(ts@,2) == 5)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(verus_proof_expr!((request[2] == 21) as int
+                + (request[3] == 2) as int + (request[4] == 21) as int));
+            let [code,span,offset] = generated_operand::omega_text_end(request).1;
+            match code {
+                32 | 34 => {
+                    let mark = operand_mark(requested_operand(ts,span as usize));
+                    let seen = if mark == 21 { 0 } else { mark };
+                    let index = if code == 32 { 2 } else { 4 };
+                    request[index] = seen;
+                },
+                33 => {
+                    bytes = match requested_operand(ts,span as usize) {
+                        Some(arg) => arg.decoded.as_ref(),
+                        None => None,
+                    };
+                    request[3] = bytes.is_some() as u64;
+                },
+                1 => {
+                    self.take(span as usize,Slot::Span).unwrap();
+                    return Ok(bytes.unwrap().as_slice());
+                },
+                0 => return Err(ExprError::Index),
+                31 => return Err(ExprError::Text),
+                n => return Err(ExprError::Mark(n,offset as usize)),
             }
-            0 => Err(ExprError::Index),
-            31 => Err(ExprError::Text),
-            n => Err(ExprError::Mark(n, offset as usize)),
         }
     }
 }
@@ -6877,6 +6922,8 @@ pub(crate) struct Scope<'s> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    type CallVisible = spec_fn(int) -> bool;
+
     impl Compiled {
         pub(crate) closed spec fn spelling(&self) -> Seq<u8> { vstd::utf8::encode_utf8(self.name@) }
         pub closed spec fn sizes(&self) -> [usize;5] {
@@ -6964,24 +7011,64 @@ impl<'a> Scope<'a> {
                 &&& forall|j:int| 0 <= j < f.params.len() ==> input_type(#[trigger] f.params@[j])
             },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     pub(crate) fn resolve_call(self, name: &str, path: &[Token<'_>])
         -> Result<(&'a Compiled,Call),CallError>
     {
         let table = &self.exports.funcs;
-        let (entry,_) = call_request(0,self.range,path.len(),0,false,0);
-        if entry != 5 { return Err(CallError::Hidden); }
-        let slot = table.slot(name).unwrap_or(0);
-        let mut plan = call_request(slot,self.range,path.len(),1,false,0);
-        if plan.0 == 3 {
-            let exact = same_path(self.exports.paths[plan.1],path);
-            plan = call_request(slot,self.range,path.len(),2,exact,0);
+        let (mut stage,mut slot,mut reply,mut fallback) = (0,0,false,0);
+        let mut target: Option<&'a Compiled> = None;
+        #[cfg(verus_keep_ghost)]
+        let visible: Ghost<CallVisible> = verus_exec_expr!(Ghost(|i:int| accessible(self.exports.paths@,
+            self.range.first,self.range.limit,i,path)));
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                stage <= 3,
+                verus_proof_expr!(self.ready() && table == &self.exports.funcs),
+                verus_proof_expr!(stage >= 1 ==> self.range.first <= self.range.limit
+                    && 0 < self.range.limit <= 4096 && (path.len() > 0 || self.range.first < self.range.limit)
+                    && (slot == 0) == !table.contains(name.spec_bytes())
+                    && (slot > 0 ==> slot <= table.values.len()
+                        && table.keys@[slot-1]@ == name.spec_bytes())
+                    && (forall|i:int| 0 <= i < table.keys.len() && #[trigger] table.keys@[i]@ == name.spec_bytes()
+                        ==> slot == i+1)),
+                verus_proof_expr!(stage == 2 ==> path.len() > 0 && 0 < slot <= self.range.limit
+                    && reply == (self.exports.paths@[slot-1].len() == path.len()
+                        && forall|k:int| 0 <= k < path.len() ==>
+                            #[trigger] self.exports.paths@[slot-1][k].raw.spec_bytes() == path[k].raw.spec_bytes())),
+                verus_proof_expr!(stage == 3 ==> target.is_some() && 0 < slot <= table.values.len()
+                    && target.unwrap() == &table.values@[slot-1]
+                    && visible@(slot-1)
+                    && reply == target.unwrap().countdown.is_some()
+                    && fallback == target.unwrap().fallback.len()),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(3-stage);
+            let (action,index) = call_request(slot,self.range,path.len(),stage,reply,fallback);
+            match action {
+                5 => {
+                    slot = table.slot(name).unwrap_or(0);
+                    stage = 1;
+                },
+                3 => {
+                    reply = same_path(self.exports.paths[index],path);
+                    stage = 2;
+                },
+                4 => {
+                    let function = &table.values[index];
+                    #[cfg(verus_keep_ghost)]
+                    proof! { assert(accessible(self.exports.paths@,self.range.first,self.range.limit,index as int,path)); }
+                    target = Some(function);
+                    reply = function.countdown.is_some();
+                    fallback = function.fallback.len();
+                    stage = 3;
+                },
+                1 => return Ok((target.unwrap(),Call { phase:action, done:0 })),
+                2 => return Err(CallError::Shape),
+                _ => return Err(CallError::Hidden),
+            }
         }
-        if plan.0 != 4 { return Err(CallError::Hidden); }
-        let target = &table.values[plan.1];
-        let (phase,_) = call_request(slot,self.range,path.len(),3,
-            target.countdown.is_some(),target.fallback.len());
-        if phase == 2 { return Err(CallError::Shape); }
-        Ok((target,Call { phase, done: 0 }))
     }
 }
 
@@ -9530,16 +9617,25 @@ struct FunctionRead<'a,'s,H> {
 ))]
 fn function_request<H>(done: u64, read: Option<&FunctionRead<'_,'_,H>>) -> (u64, Option<ReadPlan>) {
     let mut widths = None;
-    let mut plan = function_step(done, None, None);
-    if plan.0 == 8 {
-        widths = Some(read.unwrap().implicit.len());
-        plan = function_step(done, widths, None);
+    let mut nodes = None;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            done <= 6,
+            verus_proof_expr!((done == 2 || done == 3) ==> read.is_some()),
+            verus_proof_expr!(widths.is_some() ==> done == 2 && widths.unwrap() == read.unwrap().implicit.len()),
+            verus_proof_expr!(nodes.is_some() ==> (done == 3 || (done == 2 && widths == Some(0)))
+                && nodes.unwrap() == read.unwrap().reader.store.ordered.len()),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(verus_proof_expr!(widths.is_none() as int + nodes.is_none() as int));
+        let plan = function_step(done,widths,nodes);
+        match plan.0 {
+            8 => widths = Some(read.unwrap().implicit.len()),
+            9 => nodes = Some(read.unwrap().reader.store.ordered.len()),
+            _ => return plan,
+        }
     }
-    if plan.0 == 9 {
-        let nodes = Some(read.unwrap().reader.store.ordered.len());
-        plan = function_step(done, widths, nodes);
-    }
-    plan
 }
 
 // Capture the returned rows and cursor before adding any width bounds.
@@ -13551,18 +13647,40 @@ pub(crate) fn number_request(stage: u64, available: bool, hit: bool, value: u64)
         r[0] != 0 ==> r[1] == argument_value(s@,binding).unwrap(),
 ))]
 fn number_source(s: &[u8], binding: Option<(&[u8], u64)>) -> [u64;2] {
-    if number_request(0, binding.is_some(), false, 0)[0] == 3 {
-        let (name, bound) = binding.unwrap();
-        let found = number_request(1, true, same_name(s, Some(name)), bound);
-        if found[0] != 4 { return found; }
+    let mut stage = 0;
+    let mut hit = false;
+    let mut value = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            stage <= 2,
+            verus_proof_expr!(stage == 1 ==> binding.is_some() && hit == names_width(s@,binding)
+                && value == binding.unwrap().1),
+            verus_proof_expr!(stage == 2 ==> !names_width(s@,binding)
+                && hit == argument_value(s@,binding).is_some()
+                && (hit ==> value == argument_value(s@,binding).unwrap())),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(2-stage);
+        let result = number_request(stage,binding.is_some(),hit,value);
+        match result[0] {
+            3 => {
+                let (name,bound) = binding.unwrap();
+                hit = same_name(s,Some(name));
+                value = bound;
+                stage = 1;
+            },
+            4 => {
+                let number = read_decimal(s);
+                #[cfg(verus_keep_ghost)]
+                proof! { if let Some(n) = number { assert(decimal_read(s@,0,n as int)); } }
+                hit = number.is_some();
+                value = number.unwrap_or(0);
+                stage = 2;
+            },
+            _ => return result,
+        }
     }
-    let number = read_decimal(s);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if let Some(n) = number { assert(decimal_read(s@, 0, n as int)); }
-    }
-    let literal = match number { Some(n) => n, None => 0 };
-    number_request(2, binding.is_some(), number.is_some(), literal)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -13589,6 +13707,41 @@ pub(crate) enum SignatureError<'a> {
     Unknown,
     Duplicate,
     Continuation,
+    Receipt,
+}
+
+// The same phase supplies the next host operation, cursor effect and
+// successor for each of the two header readers.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 3,
+    ensures r[0] == if full {
+        if phase == 0 { 1int } else if phase == 1 { 2 } else if phase == 2 { 5 } else { 6 }
+    } else { if phase == 0 { 3int } else if phase == 1 { 4 } else { 6 } },
+        r[1] == if r[0] == 1 || r[0] == 5 { 1int }
+            else if r[0] == 4 && !given { 2 } else { 3 },
+        r[2] == if r[0] == 6 { phase as int } else { phase+1 },
+))]
+pub(crate) fn header_route(full: bool, phase: u64, given: bool) -> [u64;3] {
+    generated_validation::omega_header_route([full as u64,phase,given as u64]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires before <= 4096,
+    ensures r == if effect == 1 { before+1 == after }
+        else if effect == 2 { before == after } else { before < after },
+))]
+fn header_moved(effect: u64, before: usize, after: usize) -> bool {
+    generated_procedure::omega_move_accept([effect,before as u64,after as u64]).1[0] == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (phase == (if full { 3int } else { 2 }) && first && second
+        && body == (if full { 12int } else { 0 })),
+))]
+fn header_done(full: bool, phase: u64, first: bool, second: bool, body: u64) -> bool {
+    generated_validation::omega_header_done([
+        full as u64,phase,first as u64,second as u64,body,
+    ]).1[0] == 1
 }
 
 pub(crate) struct Opening<'a> {
@@ -13596,6 +13749,13 @@ pub(crate) struct Opening<'a> {
     pub input: Inputs<'a>,
     pub open: u64,
     pub same: bool,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    type InputComplete<'a,'r> = spec_fn(&'r Inputs<'a>,Cursor<'a>,Cursor<'a>) -> bool;
+    type SignatureComplete<'a,'r> = spec_fn(&'r Signature<'a>,Cursor<'a>) -> bool;
+    type SignatureAligned<'a,'r> = spec_fn(&'r Signature<'a>,&'r Symbols<Value>) -> bool;
 }
 
 impl<'a> Cursor<'a> {
@@ -13619,62 +13779,123 @@ impl<'a> Cursor<'a> {
             }
         },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     pub(crate) fn opening(&mut self, types: &Symbols<Type>, binding: Option<(&[u8],u64)>,
         initial: bool) -> Result<Opening<'a>,HeaderError<'a>>
     {
-        let name = match self.binder(binding) {
-            Ok(n) => n,
-            Err(e) => return Err(HeaderError::Signature(e)),
-        };
+        let mut phase = 0;
+        let mut name = "";
+        let mut named = false;
+        let mut input: Option<Inputs<'a>> = None;
+        let (mut same,mut open) = (false,0);
         #[cfg(verus_keep_ghost)]
-        let from = *self;
-        let input = match self.read_inputs(types,binding,initial) {
-            Ok(i) => i,
-            Err(e) => return Err(HeaderError::Signature(e)),
-        };
-        let s = &input.sig;
-        let first = s.params[0];
-        let out = s.output;
-        let (_, [same,mark,open]) = generated_body::omega_opening([
-            s.params.len() as u64,first.reg as u64,first.slots as u64,first.bits as u64,
-            out.reg as u64,out.slots as u64,out.bits as u64,
-        ]);
+        let mut from: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
         #[cfg(verus_keep_ghost)]
-        let to = *self;
-        if self.take(1,Slot::Body(mark)).is_err() { return Err(HeaderError::Body(mark)); }
+        let mut to: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
         #[cfg(verus_keep_ghost)]
-        proof! {
-            type_suffix(*old(self),from,to);
-            type_suffix(*old(self),to,*self);
-            assert(input.complete(from,to,binding,*types,initial));
-            assert((same == 1) == (s.params.len() == 1 && first == out));
-            assert(to.tokens.len() > 0 && to.tokens[0].body == 33);
-            assert(exists|a: Cursor<'a>, b: Cursor<'a>| {
-                &&& suffix_of(*old(self),a) && a.position == old(self).position + 1
-                &&& #[trigger] input.complete(a,b,binding,*types,initial)
-                &&& b.tokens.len() > 0 && b.tokens[0].body == 33
-                &&& suffix_of(b,*self) && self.position == b.position + 1
-            }) by {
-                assert(suffix_of(*old(self),from) && suffix_of(to,*self));
+        let complete: Ghost<InputComplete<'a,'_>> = verus_exec_expr!(Ghost(|i:&Inputs<'a>,a:Cursor<'a>,b:Cursor<'a>|
+            i.complete(a,b,binding,*types,initial)));
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                phase <= 3,
+                verus_proof_expr!(marked_types(*old(self)) && types.checked_types()
+                    && marked_types(*self) && suffix_of(*old(self),*self)),
+                verus_proof_expr!(named == (phase >= 1)),
+                verus_proof_expr!(phase == 0 ==> *self == *old(self) && input.is_none()),
+                verus_proof_expr!(phase >= 1 ==> old(self).tokens.len() > 0
+                    && well_named(old(self).tokens[0],binding) && name == old(self).tokens[0].raw
+                    && suffix_of(*old(self),from@) && from@.position == old(self).position+1),
+                verus_proof_expr!(phase == 1 ==> *self == from@ && input.is_none()),
+                verus_proof_expr!(phase >= 2 ==> match &input {
+                    Some(i) => complete@(i,from@,to@)
+                        && suffix_of(*old(self),to@) && suffix_of(to@,*self),
+                    None => false,
+                }),
+                verus_proof_expr!(phase == 2 ==> *self == to@),
+                verus_proof_expr!(phase == 3 ==> to@.tokens.len() > 0 && to@.tokens[0].body == 33
+                    && self.position == to@.position+1 && open == 12
+                    && match &input {
+                        Some(i) => same == (i.sig.params.len() == 1 && i.sig.params[0] == i.sig.output),
+                        None => false,
+                    }),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(3-phase);
+            let [action,effect,next] = header_route(true,phase,false);
+            let before = self.position;
+            #[cfg(verus_keep_ghost)]
+            let at: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+            // A fixed header has exactly three advancing operations.
+            if action != 6 && next <= phase {
+                return Err(HeaderError::Signature(SignatureError::Receipt));
             }
-        }
-        let header = Opening { name, input, open, same: same == 1 };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(header.input.complete(from,to,binding,*types,initial));
-            assert(header.open == 12 && header.name == old(self).tokens[0].raw);
-            let t = header.input.symbols;
-            let params = header.input.sig.params@;
-            assert forall|i:int| 0 <= i < t.values.len() implies
-                (#[trigger] t.values@[i]).lanes.len() > 0 && t.values@[i].bits <= 4096 by {
-                assert(input_type(params[i]));
-                assert(input_row(params,i,t.values@[i],true));
+            match action {
+                1 => {
+                    name = match self.binder(binding) {
+                        Ok(raw) => raw,
+                        Err(e) => return Err(HeaderError::Signature(e)),
+                    };
+                    named = true;
+                    #[cfg(verus_keep_ghost)]
+                    { from = verus_exec_expr!(Ghost(*self)); }
+                },
+                2 => {
+                    input = Some(match self.read_inputs(types,binding,initial) {
+                        Ok(value) => value,
+                        Err(e) => return Err(HeaderError::Signature(e)),
+                    });
+                    #[cfg(verus_keep_ghost)]
+                    { to = verus_exec_expr!(Ghost(*self)); }
+                },
+                5 => {
+                    let Some(inputs) = input.as_ref() else {
+                        return Err(HeaderError::Signature(SignatureError::Receipt));
+                    };
+                    let s = &inputs.sig;
+                    let first = s.params[0];
+                    let out = s.output;
+                    let (_, [equal,mark,body]) = generated_body::omega_opening([
+                        s.params.len() as u64,first.reg as u64,first.slots as u64,first.bits as u64,
+                        out.reg as u64,out.slots as u64,out.bits as u64,
+                    ]);
+                    if self.take(1,Slot::Body(mark)).is_err() { return Err(HeaderError::Body(mark)); }
+                    same = equal == 1;
+                    open = body;
+                },
+                6 => {
+                    if !header_done(true,phase,named,input.is_some(),open) {
+                        return Err(HeaderError::Signature(SignatureError::Receipt));
+                    }
+                    let header = Opening { name, input: input.unwrap(), open, same };
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(exists|a: Cursor<'a>, b: Cursor<'a>| {
+                            &&& suffix_of(*old(self),a) && a.position == old(self).position+1
+                            &&& #[trigger] header.input.complete(a,b,binding,*types,initial)
+                            &&& b.tokens.len() > 0 && b.tokens[0].body == 33
+                            &&& suffix_of(b,*self) && self.position == b.position+1
+                        }) by { assert(header.input.complete(from@,to@,binding,*types,initial)); }
+                        let t = header.input.symbols;
+                        let params = header.input.sig.params@;
+                        assert forall|i:int| 0 <= i < t.values.len() implies
+                            (#[trigger] t.values@[i]).lanes.len() > 0 && t.values@[i].bits <= 4096 by {
+                            assert(input_type(params[i]));
+                            assert(input_row(params,i,t.values@[i],true));
+                        }
+                        assert(t.readable());
+                    }
+                    return Ok(header);
+                },
+                _ => return Err(HeaderError::Signature(SignatureError::Receipt)),
             }
-            assert(t.readable());
-            assert(input_type(header.input.sig.output));
-            assert(suffix_of(*old(self),*self) && marked_types(*self));
+            #[cfg(verus_keep_ghost)]
+            proof! { type_suffix(*old(self),at@,*self); }
+            if !header_moved(effect,before,self.position) {
+                return Err(HeaderError::Signature(SignatureError::Receipt));
+            }
+            phase = next;
         }
-        Ok(header)
     }
 }
 
@@ -13993,35 +14214,49 @@ impl<'a> Cursor<'a> {
         let [pair,offset,second,span] = generated_statement::omega_signature_window([prior]).1;
         let (i,j) = (offset as usize,second as usize);
         if span == 0 { return Ok(Field::Output { at: i, open: j, pair: pair == 1 }); }
-        let mut open = 21;
-        let mut request = field_request(offset,open,4,21);
-        if request.0 == 8 {
-            open = read_mark(ts,request.1,2);
-            request = field_request(offset,open,4,21);
-        }
+        let (mut open,mut id,mut after) = (21,4,21);
         let mut name = "";
-        if request.0 == 6 {
-            let (id, raw) = binding_at(ts,request.1,binding);
-            name = raw;
-            request = field_request(offset,open,id,21);
-            if request.0 == 7 {
-                let after = read_mark(ts,request.1,2);
-                request = field_request(offset,open,id,after);
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                verus_proof_expr!(*self == *old(self) && ts == self.tokens && marked_types(*self)),
+                offset <= 1, prior <= 1, id <= 4,
+                verus_proof_expr!(offset == (if prior == 0 {1int} else {0})
+                    && span == (if prior == 0 {3int} else {2}) && second == offset+1 && j == second),
+                verus_proof_expr!(open != 21 ==> open == head_mark(ts@,0)),
+                verus_proof_expr!(id != 4 ==> (offset == 0 || open == 1)
+                    && if offset >= ts.len() { id == 3 && name == "" } else {
+                        let t = ts[offset as int];
+                        name == t.raw && id == if names_width(t.raw.spec_bytes(),binding) { 2u64 }
+                            else if well_named(t,binding) { 1 } else { 0 }
+                    }),
+                verus_proof_expr!(after != 21 ==> id == 1 && after == head_mark(ts@,offset+1)),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(verus_proof_expr!((open == 21) as int
+                + (id == 4) as int + (after == 21) as int));
+            let (action,slot) = field_request(offset,open,id,after);
+            match action {
+                8 => open = read_mark(ts,slot,2),
+                6 => {
+                    let (status,raw) = binding_at(ts,slot,binding);
+                    id = status;
+                    name = raw;
+                },
+                7 => after = read_mark(ts,slot,2),
+                0 => return Err(SignatureError::Mark(layout(0),source_spelling(ts,0))),
+                1 => return Err(SignatureError::Type(TypeError::Eof)),
+                2 => return Err(SignatureError::Shadow(name)),
+                3 => return Err(SignatureError::Identifier(name)),
+                4 => return Err(SignatureError::Mark(layout(1),source_spelling(ts,j))),
+                5 => {
+                    self.take(span as usize,Slot::Span).unwrap();
+                    #[cfg(verus_keep_ghost)]
+                    proof! { type_suffix(*old(self),*old(self),*self); }
+                    return Ok(Field::Parameter(name));
+                },
+                _ => unreachable!(),
             }
-        }
-        match request.0 {
-            0 => Err(SignatureError::Mark(layout(0), source_spelling(ts,0))),
-            1 => Err(SignatureError::Type(TypeError::Eof)),
-            2 => Err(SignatureError::Shadow(name)),
-            3 => Err(SignatureError::Identifier(name)),
-            4 => Err(SignatureError::Mark(layout(1), source_spelling(ts,j))),
-            5 => {
-                self.take(span as usize, Slot::Span).unwrap();
-                #[cfg(verus_keep_ghost)]
-                proof! { type_suffix(*old(self), *old(self), *self); }
-                Ok(Field::Parameter(name))
-            }
-            _ => unreachable!(),
         }
     }
 }
@@ -14355,49 +14590,121 @@ impl<'a> Cursor<'a> {
         requires marked_types(*old(self)), types.checked_types(),
         ensures r.is_ok() ==> r.unwrap().complete(*old(self),*final(self),binding,*types,initial),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     pub(crate) fn read_inputs(&mut self, types: &Symbols<Type>, binding: Option<(&[u8],u64)>, initial: bool)
         -> Result<Inputs<'a>,SignatureError<'a>>
     {
         let mut symbols = symbols();
-        let sig = self.read_signature(types,&mut symbols,binding,initial)?;
-        #[cfg(verus_keep_ghost)]
-        let split = *self;
-        #[cfg(verus_keep_ghost)]
-        let prior: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(symbols));
+        let mut signature: Option<Signature<'a>> = None;
         let mut witness = Vec::new();
         let mut implicit = Vec::new();
-        let count = match self.bind_inputs(&sig.params,&sig.names,sig.given,binding,
-            &mut symbols.values,&mut witness,&mut implicit) {
-            Ok(n) => n,
-            Err((i,e)) => {
-                let name = source_item(&sig.names,i,false).copied().unwrap_or("");
-                return Err(SignatureError::Witness(name,e));
-            }
-        };
+        let (mut count,mut phase,mut given,mut assigned) = (0,0,false,false);
         #[cfg(verus_keep_ghost)]
-        proof! {
-            type_suffix(*old(self),split,*self);
-            assert(sig.complete(*old(self),split,binding,*types,initial));
-            symbols.same_index(prior@);
-            assert forall|i:int| 0 <= i < sig.params@.len() implies input_type(#[trigger] sig.params@[i])
-                && symbols.keys@[i]@ == sig.names@[i].spec_bytes()
-                && input_row(sig.params@,i,symbols.values@[i],true) by {
-                assert(input_row(sig.params@,i,symbols.values@[i],true));
-            }
-            assert(symbols.formal_rows(sig.names@,sig.params@,true));
-            assert(input_type(sig.output));
-            assert(input_list(split,*self,sig.names@,sig.params@,sig.given,binding,witness@,implicit@));
-        }
-        let inputs = Inputs { sig, symbols, count, witness, implicit };
+        let mut split: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
         #[cfg(verus_keep_ghost)]
-        proof! {
-            let s = inputs.sig;
-            assert(s.complete(*old(self),split,binding,*types,initial));
-            assert(input_list(split,*self,s.names@,s.params@,s.given,binding,inputs.witness@,inputs.implicit@));
-            assert(!s.given ==> split.position == self.position && split.tokens@ == self.tokens@);
-            assert(inputs.complete(*old(self),*self,binding,*types,initial));
+        let origin: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+        #[cfg(verus_keep_ghost)]
+        let complete: Ghost<SignatureComplete<'a,'_>> = verus_exec_expr!(Ghost(|s:&Signature<'a>,at:Cursor<'a>|
+            s.complete(origin@,at,binding,*types,initial)));
+        #[cfg(verus_keep_ghost)]
+        let aligned: Ghost<SignatureAligned<'a,'_>> = verus_exec_expr!(Ghost(|s:&Signature<'a>,table:&Symbols<Value>| s.aligned(*table)));
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                phase <= 2,
+                verus_proof_expr!(marked_types(*old(self)) && types.checked_types()
+                    && marked_types(*self) && suffix_of(*old(self),*self)),
+                verus_proof_expr!(symbols.valid()),
+                verus_proof_expr!(assigned == (phase == 2)),
+                verus_proof_expr!(phase == 0 ==> signature.is_none() && !given
+                    && *self == *old(self) && symbols.values.len() == 0),
+                verus_proof_expr!(phase >= 1 ==> match &signature {
+                    Some(s) => s.given == given && complete@(s,split@)
+                        && input_type(s.output) && suffix_of(*old(self),split@)
+                        && suffix_of(split@,*self),
+                    None => false,
+                }),
+                verus_proof_expr!(phase == 1 ==> match &signature {
+                    Some(s) => *self == split@ && aligned@(s,&symbols),
+                    None => false,
+                }),
+                verus_proof_expr!(phase <= 1 ==> witness.len() == 0 && implicit.len() == 0),
+                verus_proof_expr!(phase == 2 ==> match &signature {
+                    Some(s) => symbols.formal_rows(s.names@,s.params@,true)
+                        && 1 <= s.names.len() == s.params.len() == symbols.values.len() <= 4096
+                        && input_list(split@,*self,s.names@,s.params@,given,binding,witness@,implicit@)
+                        && (!given ==> split@.position == self.position && split@.tokens@ == self.tokens@)
+                        && witness.len() == (if given { count as int } else { 0int })
+                        && count == parameter_base(s.params@,s.params.len() as int),
+                    None => false,
+                }),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(2-phase);
+            let [action,effect,next] = header_route(false,phase,given);
+            let before = self.position;
+            #[cfg(verus_keep_ghost)]
+            let at: Ghost<Cursor<'a>> = verus_exec_expr!(Ghost(*self));
+            if action != 6 && next <= phase { return Err(SignatureError::Receipt); }
+            match action {
+                3 => {
+                    let sig = self.read_signature(types,&mut symbols,binding,initial)?;
+                    given = sig.given;
+                    signature = Some(sig);
+                    #[cfg(verus_keep_ghost)]
+                    { split = verus_exec_expr!(Ghost(*self)); }
+                },
+                4 => {
+                    let Some(sig) = signature.as_ref() else {
+                        return Err(SignatureError::Receipt);
+                    };
+                    #[cfg(verus_keep_ghost)]
+                    let prior: Ghost<Symbols<Value>> = verus_exec_expr!(Ghost(symbols));
+                    count = match self.bind_inputs(&sig.params,&sig.names,given,binding,
+                        &mut symbols.values,&mut witness,&mut implicit) {
+                        Ok(n) => n,
+                        Err((i,e)) => {
+                            let name = source_item(&sig.names,i,false).copied().unwrap_or("");
+                            return Err(SignatureError::Witness(name,e));
+                        }
+                    };
+                    assigned = true;
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        symbols.same_index(prior@);
+                        assert forall|i:int| 0 <= i < sig.params@.len() implies input_type(#[trigger] sig.params@[i])
+                            && symbols.keys@[i]@ == sig.names@[i].spec_bytes()
+                            && input_row(sig.params@,i,symbols.values@[i],true) by {
+                                assert(input_row(sig.params@,i,symbols.values@[i],true));
+                        }
+                        assert(symbols.formal_rows(sig.names@,sig.params@,true));
+                        assert(input_list(split@,*self,sig.names@,sig.params@,given,binding,witness@,implicit@));
+                    }
+                },
+                6 => {
+                    if !header_done(false,phase,signature.is_some(),assigned,0) {
+                        return Err(SignatureError::Receipt);
+                    }
+                    let inputs = Inputs { sig: signature.unwrap(), symbols, count, witness, implicit };
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let s = inputs.sig;
+                        assert(s.complete(*old(self),split@,binding,*types,initial));
+                        assert(input_list(split@,*self,s.names@,s.params@,s.given,binding,inputs.witness@,inputs.implicit@));
+                        assert(!s.given ==> split@.position == self.position && split@.tokens@ == self.tokens@);
+                        assert(inputs.complete(*old(self),*self,binding,*types,initial));
+                    }
+                    return Ok(inputs);
+                },
+                _ => return Err(SignatureError::Receipt),
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { type_suffix(*old(self),at@,*self); }
+            if !header_moved(effect,before,self.position) {
+                return Err(SignatureError::Receipt);
+            }
+            phase = next;
         }
-        Ok(inputs)
     }
 }
 

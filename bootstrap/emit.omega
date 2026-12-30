@@ -236,3 +236,14 @@ fn finite_pass(induction:U64,phase:U64,at:U64,sizes:Reg[4]) -> Reg[4]
     let root=select(phase==4,[5,0,phase,at],read);
     return select(induction==1,[6,0,phase,at],root);
 }
+
+// Visit punctuation and numeric fields in order. A scalar ends after
+// the gap; a comparison or equality has a second numeric field.
+fn list_emit(p:U64,pair:U64) -> Reg[2]
+    witness(p=1,pair=1) requires p<=4 && pair<=1
+    ensures result==[select(p<=2,p+1,select(p==3,select(pair==1,4,0),0)),
+        select(result[0]==0,p,p+1)]
+{
+    let action=select(p<=2,p+1,select(p==3,select(pair==1,4,0),0));
+    return [action,select(action==0,p,p+1)];
+}

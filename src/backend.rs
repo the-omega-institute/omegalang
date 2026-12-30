@@ -5403,34 +5403,85 @@ impl ListPlan {
               #[cfg(verus_keep_ghost)] x: Atom, #[cfg(verus_keep_ghost)] y: Atom,
               #[cfg(verus_keep_ghost)] more: bool) {
         let [first, a, second, b, start] = fields;
-        out.extend_from_slice(&self.row[start as usize..self.split]);
+        let mut phase = 0;
         #[cfg(verus_keep_ghost)]
-        let head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@));
+        let mut head: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(Seq::empty()));
         #[cfg(verus_keep_ghost)]
-        proof! {
-            let text = list_separator(field) + list_head(field);
-            assert(ext_equal(self.row@.subrange(start as int, self.split as int), text.skip(start as int)));
-            assert(ext_equal(head@, (if more { old(out)@ + list_separator(field) } else { old(out)@ })
-                + list_head(field)));
-        }
-        write_field(out, first, a);
+        let mut left: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(Seq::empty()));
         #[cfg(verus_keep_ghost)]
-        let left: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(out@.skip(head@.len() as int)));
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(ext_equal(out@, head@ + left@)); }
-        out.extend_from_slice(&self.row[self.split..self.end]);
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(out@ == head@ + left@ + list_gap(field)); }
-        if self.paired { write_field(out, second, b); }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let pre = head@ + left@ + list_gap(field);
-            let right = out@.skip(pre.len() as int);
-            assert(out@.take(pre.len() as int) == pre);
-            assert(ext_equal(out@, pre + right));
-            finish_entry(field, i as int, x, y, more, old(out)@, out@, left@, right);
+        let mut right: Ghost<Seq<u8>> = verus_exec_expr!(Ghost(Seq::empty()));
+        loop {
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::invariant([
+                phase <= 4, verus_proof_expr!(phase == 4 ==> self.paired),
+                verus_proof_expr!(ext_equal([first,a,second,b,start],fields)),
+                first <= 3, second <= 2, verus_proof_expr!(start <= self.split),
+                self.split <= self.end, self.end <= 13,
+                verus_proof_expr!(self.fits(field) && list_fields_match(fields,field,i as int,x,y,more)),
+                verus_proof_expr!(phase >= 1 ==> head@ == (if more { old(out)@ + list_separator(field) }
+                    else { old(out)@ }) + list_head(field)),
+                verus_proof_expr!(phase >= 2 ==> spells(left@,list_keys(field,i as int,x,y).0)),
+                verus_proof_expr!(phase == 4 ==> spells(right@,list_keys(field,i as int,x,y).1)),
+                verus_proof_expr!(phase < 4 ==> right@.len() == 0),
+                verus_proof_expr!(out@ == if phase == 0 { old(out)@ } else if phase == 1 { head@ }
+                    else if phase == 2 { head@ + left@ } else { head@ + left@ + list_gap(field) + right@ }),
+            ]);
+            #[cfg(verus_keep_ghost)]
+            verus_builtin::decreases(4-phase);
+            let [action,next] = list_emit(phase,self.paired);
+            match action {
+                1 => {
+                    out.extend_from_slice(&self.row[start as usize..self.split]);
+                    #[cfg(verus_keep_ghost)]
+                    {
+                        head = verus_exec_expr!(Ghost(out@));
+                        proof! {
+                            let text = list_separator(field) + list_head(field);
+                            assert(ext_equal(self.row@.subrange(start as int,self.split as int),text.skip(start as int)));
+                            assert(ext_equal(head@,(if more { old(out)@ + list_separator(field) } else { old(out)@ })
+                                + list_head(field)));
+                        }
+                    }
+                },
+                2 => {
+                    write_field(out,first,a);
+                    #[cfg(verus_keep_ghost)]
+                    {
+                        left = verus_exec_expr!(Ghost(out@.skip(head@.len() as int)));
+                        proof! { assert(ext_equal(out@,head@ + left@)); }
+                    }
+                },
+                3 => {
+                    out.extend_from_slice(&self.row[self.split..self.end]);
+                },
+                4 => {
+                    write_field(out,second,b);
+                    #[cfg(verus_keep_ghost)]
+                    {
+                        right = verus_exec_expr!(Ghost(out@.skip((head@ + left@ + list_gap(field)).len() as int)));
+                        proof! { assert(ext_equal(out@,head@ + left@ + list_gap(field) + right@)); }
+                    }
+                },
+                _ => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        finish_entry(field,i as int,x,y,more,old(out)@,out@,left@,right@);
+                    }
+                    return;
+                },
+            }
+            phase = next;
         }
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 4,
+    ensures r[0] == if phase <= 2 { phase+1 } else if phase == 3 && paired { 4int } else { 0 },
+        r[1] == if r[0] == 0 { phase as int } else { phase+1 },
+))]
+fn list_emit(phase: u64, paired: bool) -> [u64;2] {
+    generated_emit::omega_list_emit([phase,paired as u64]).1
 }
 
 pub enum ListRow {
@@ -5990,15 +6041,44 @@ fn write_field(out: &mut Vec<u8>, kind: u64, value: u64) {
     let left = [a as u8, b as u8];
     let right = [c as u8, d as u8, e as u8];
     let (digits, at) = decimal(value as u128, false);
-    out.extend_from_slice(&left[..p as usize]);
-    out.extend_from_slice(&digits[at..]);
-    out.extend_from_slice(&right[..q as usize]);
+    let parts = [&left[..p as usize],&digits[at..],&right[..q as usize]];
     #[cfg(verus_keep_ghost)]
     proof! {
-        let s = out@.skip(old(out)@.len() as int);
-        assert(ext_equal(out@.take(old(out)@.len() as int), old(out)@));
-        assert(ext_equal(s.subrange(p as int, s.len() - q), digits@.skip(at as int)));
+        let s = parts[0]@ + parts[1]@ + parts[2]@;
+        assert(s.len() == p + (40-at) + q);
+        assert(ext_equal(s.subrange(p as int,s.len()-q),digits@.skip(at as int)));
         assert(s[p as int] == digits[at as int]);
+        assert(spells(s,(kind as int,value as int)));
+    }
+    let mut phase = 0;
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            phase <= 3, p <= 2, q <= 3, at < 40,
+            verus_proof_expr!(parts[0]@ == left@.take(p as int)
+                && parts[1]@ == digits@.skip(at as int) && parts[2]@ == right@.take(q as int)),
+            verus_proof_expr!(parts[0].len() == p && parts[1].len() == 40-at && parts[2].len() == q),
+            verus_proof_expr!(spells(parts[0]@ + parts[1]@ + parts[2]@,(kind as int,value as int))),
+            verus_proof_expr!(out@ == old(out)@
+                + (if phase >= 1 { parts[0]@ } else { Seq::empty() })
+                + (if phase >= 2 { parts[1]@ } else { Seq::empty() })
+                + (if phase >= 3 { parts[2]@ } else { Seq::empty() })),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(3-phase);
+        let [action,next] = list_emit(phase,false);
+        if action == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(phase == 3);
+                let s = out@.skip(old(out)@.len() as int);
+                assert(ext_equal(out@.take(old(out)@.len() as int),old(out)@));
+                assert(ext_equal(s,parts[0]@ + parts[1]@ + parts[2]@));
+            }
+            return;
+        }
+        out.extend_from_slice(parts[(action-1) as usize]);
+        phase = next;
     }
 }
 
