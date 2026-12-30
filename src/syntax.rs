@@ -4333,6 +4333,7 @@ impl Procedure {
                 Prepared::Bind(p,g,n,v,f,size) => {
                     let j = if paired { 1int } else { 0 };
                     &&& final(reader).store.ordered.len() == size
+                    &&& final(body).position > old(body).position
                     &&& final(reader).store.pinned() == (final(reader).store.ordered@,size,old(reader).store.base)
                     &&& self.code[1] == if paired { 11int } else { 4 }
                     &&& p.code == self.code && p.valid() && p.at == p.code[1]
@@ -4374,6 +4375,7 @@ impl Procedure {
                 verus_proof_expr!(results[0].is_some() ==> reader.steps@[if self.code[1] == 11 { 1int } else { 0 }].3 == size),
                 verus_proof_expr!(plan.body_prefix(reader.steps@,prefix,ret,&guard,end,&results[0],&results[1])),
                 verus_proof_expr!(reader.steps@.len() == 0 ==> reader.store.ordered@ == old(reader).store.ordered@),
+                verus_proof_expr!(reader.steps@.len() > 0 ==> body.position > old(body).position),
                 verus_proof_expr!(prefix == old(reader).store.ordered@.len()),
                 verus_proof_expr!(forall|i:int| 0 <= i < prefix ==> predicate_node(#[trigger] old(reader).store.ordered@[i])),
             ]);
@@ -9277,22 +9279,37 @@ pub(crate) enum ContractError<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires done <= 6, widths <= 2, nodes <= 2,
-    ensures r.0 == (if failed { 0 } else if done == 2 && widths == 0 { 8 }
+    ensures r.0 == (if done == 2 && widths == 0 { 8 }
         else if done == 2 && widths == 2 { 3 }
         else if done == 2 || done == 3 { if nodes == 0 { 9 } else if nodes == 1 { 5 } else { 4 } }
         else { done + 1 }),
-        r.1 == (if 1 <= r.0 <= 6 { r.0 } else { done }),
-        r.2 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
+        r.1 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
 ))]
-pub(crate) fn function_step(done: u64, widths: u64, nodes: u64, failed: bool) -> (u64, u64, Option<ReadPlan>) {
-    let (_, [step, phase, request]) = generated_statement::omega_entrance([done, widths, nodes, failed as u64]);
+pub(crate) fn function_step(done: u64, widths: u64, nodes: u64) -> (u64, Option<ReadPlan>) {
+    let (_, [step, request]) = generated_statement::omega_entrance([done, widths, nodes]);
     let pre = if request == 0 { None } else {
         match branch(false, request) {
             Phase::Clause(plan) => Some(plan),
             _ => None,
         }
     };
-    (step, phase, pre)
+    (step, pre)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires done <= 6, 1 <= action <= 6,
+    ensures r.0 == if failed { 0int }
+        else if (if action == 3 || action == 4 { before == after } else { before < after })
+        { 1int } else { 2int },
+        r.1 == if r.0 == 1 { action } else { done },
+))]
+pub(crate) fn function_receipt(done: u64, action: u64, before: usize, after: usize, failed: bool)
+    -> (u64,u64)
+{
+    let [event,phase] = generated_statement::omega_function_reply([
+        done, action, before as u64, after as u64, failed as u64,
+    ]).1;
+    (event,phase)
 }
 
 struct FunctionRead<'a,'s,H> {
@@ -9312,29 +9329,26 @@ struct FunctionRead<'a,'s,H> {
     body: Option<Definition>,
 }
 
-// Read only the table requested by Omega. On failure even a previously
-// populated table is out of scope and the caller returns the stored error.
+// Read only the table requested by Omega.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires done <= 6, !failed && (done == 2 || done == 3) ==> read.is_some(),
-    ensures r.0 == (if failed { 0 }
-        else if done == 2 && read.unwrap().implicit.len() > 0 { 3 }
+    requires done <= 6, (done == 2 || done == 3) ==> read.is_some(),
+    ensures r.0 == (if done == 2 && read.unwrap().implicit.len() > 0 { 3 }
         else if done == 2 || done == 3 {
             if read.unwrap().reader.store.ordered.len() > 0 { 4 } else { 5 }
         } else { done + 1 }),
-        !failed ==> done < r.0 <= 7,
-        r.1 == (if 1 <= r.0 <= 6 { r.0 } else { done }),
-        r.2 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
+        done < r.0 <= 7,
+        r.1 == (if r.0 == 2 { Some(predicate_read()) } else { None }),
 ))]
-fn function_request<H>(done: u64, read: Option<&FunctionRead<'_,'_,H>>, failed: bool) -> (u64, u64, Option<ReadPlan>) {
+fn function_request<H>(done: u64, read: Option<&FunctionRead<'_,'_,H>>) -> (u64, Option<ReadPlan>) {
     let mut widths = 0;
-    let mut plan = function_step(done, 0, 0, failed);
+    let mut plan = function_step(done, 0, 0);
     if plan.0 == 8 {
         widths = if read.unwrap().implicit.is_empty() { 1 } else { 2 };
-        plan = function_step(done, widths, 0, failed);
+        plan = function_step(done, widths, 0);
     }
     if plan.0 == 9 {
         let nodes = if read.unwrap().reader.store.ordered.is_empty() { 1 } else { 2 };
-        plan = function_step(done, widths, nodes, failed);
+        plan = function_step(done, widths, nodes);
     }
     plan
 }
@@ -9503,7 +9517,6 @@ impl<'a> Cursor<'a> {
         let mut pending = Some(store);
         let mut read: Option<FunctionRead<'a,'s,H>> = None;
         let mut done = 0;
-        let mut fault = None;
         #[cfg(verus_keep_ghost)]
         let mut head: Ghost<Option<(Opening<'a>,Cursor<'a>)>> = verus_exec_expr!(Ghost(None));
         #[cfg(verus_keep_ghost)]
@@ -9513,9 +9526,9 @@ impl<'a> Cursor<'a> {
             verus_builtin::invariant([
                 done <= 6,
                 verus_proof_expr!(well_marked(*old(self)) && marked_types(*old(self)) && types.checked_types() && words.valid() && prior.ready()),
-                verus_proof_expr!(fault.is_none() && done == 0 ==> read.is_none() && pending.is_some() && pending.unwrap().1 == store.1 <= 4096
+                verus_proof_expr!(done == 0 ==> read.is_none() && pending.is_some() && pending.unwrap().1 == store.1 <= 4096
                     && *self == *old(self) && source@.is_none()),
-                verus_proof_expr!(fault.is_none() && done > 0 ==>
+                verus_proof_expr!(done > 0 ==>
                     head@.is_some() && read.is_some() && well_marked(*self)
                     && head@.unwrap().0.header_for(*old(self),head@.unwrap().1,binding,types)
                     && match &read {
@@ -9526,10 +9539,11 @@ impl<'a> Cursor<'a> {
                     }),
             ]);
             #[cfg(verus_keep_ghost)]
-            verus_builtin::decreases(if fault.is_some() { 0 } else { 7 - done });
-            let (action, phase, precondition) = function_request(done, read.as_ref(), fault.is_some());
+            verus_builtin::decreases(7 - done);
+            let (action, precondition) = function_request(done, read.as_ref());
+            let start = self.position;
+            let mut fault = None;
             match action {
-                0 => return Err(fault.unwrap()),
                 1 => match self.opening(types,binding,false) {
                     Err(e) => fault = Some(DefinitionError::Header(e)),
                     Ok(h) => {
@@ -9647,7 +9661,12 @@ impl<'a> Cursor<'a> {
                     }
                 },
             }
-            done = phase;
+            let (event,phase) = function_receipt(done,action,start,self.position,fault.is_some());
+            match event {
+                0 => return Err(fault.unwrap()),
+                1 => done = phase,
+                _ => unreachable!(),
+            }
         }
     }
 }
@@ -9694,6 +9713,7 @@ impl Definition {
         let o = d.out;
         &&& final(reader).store.coherent() && final(reader).store.base == old(reader).store.base
         &&& suffix_of(*old(body),*final(body))
+            &&& final(body).position > old(body).position
         &&& d.keep == d.countdown.is_none()
         &&& d.countdown.is_some() == (src.len() > 0 && src[0].body == 14)
         &&& if d.countdown.is_some() {
