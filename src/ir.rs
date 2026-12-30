@@ -5,6 +5,8 @@ use vstd::prelude::*;
 pub mod generated_word;
 #[path = "generated_validation.rs"]
 pub(crate) mod generated_validation;
+#[path = "generated_rewrite.rs"]
+pub(crate) mod generated_rewrite;
 #[path = "generated_body.rs"]
 pub mod generated_body;
 #[path = "generated_operand.rs"]
@@ -164,7 +166,7 @@ pub(crate) fn operand_record<const N: usize>(header: [u64; N], args: [Atom; 4]) 
 ))]
 pub(crate) fn definition_index(a: Atom, enabled: bool, size: usize) -> Option<usize> {
     let (tag, i) = key(a);
-    let [read] = generated_validation::omega_definition([enabled as u64, tag, i, size as u64]).1;
+    let [read] = generated_rewrite::omega_definition([enabled as u64, tag, i, size as u64]).1;
     if read == 1 { Some(i as usize) } else { None }
 }
 
@@ -1325,7 +1327,7 @@ impl SumTable {
         let (i, left, right) = self.find(a)?;
         let left_reply = sum_reply(a, limit, left, l);
         let right_reply = sum_reply(a, limit, right, r);
-        let [action, next_left, next_right] = generated_validation::omega_sum_publish([
+        let [action, next_left, next_right] = generated_rewrite::omega_sum_publish([
             (i < self.rows.len()) as u64, left_reply[0], left_reply[1], right_reply[0], right_reply[1],
         ]).1;
         let row = (a, next_left, next_right);
@@ -1438,7 +1440,7 @@ impl SumTable {
                 let (_, left, right) = self.rows[i];
                 (left, right)
             } else { (0, 0) };
-            let [action, next] = generated_validation::omega_sum_equal_step([
+            let [action, next] = generated_rewrite::omega_sum_equal_step([
                 i as u64, len as u64, left, right,
             ]).1;
             match action {

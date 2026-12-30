@@ -280,10 +280,12 @@ claim denotes zero under the original node and representative semantics.
 [Rust](src/proof.rs) supplies the bounded SSA,
 initial input intervals and ordered checks, then formats the diagnostic.
 
-[Omega](bootstrap/emit.omega) requests one validation pass at a time. Each
-request selects the operation, source table, node span, next cursor and
-the error class. A vacant pass advances without reading a table. Rust runs
-the requested operation and stops on the first failed reply. The
+[Omega](bootstrap/validation.omega) requests one validation pass at a time.
+Each request selects the operation, source table and node span. A vacant
+pass returns success without reading a table. Rust reports the result,
+including the row index and diagnostic code on failure. Omega advances
+after success and keeps the cursor and payload at the first failed reply.
+The
 [local check rule](bootstrap/validation.omega) reads both original
 operands before requesting evidence. Inherited call requirements can
 use a transitive order path. Other local bounds use direct evidence.
@@ -2138,7 +2140,7 @@ Consider [pull_site](bootstrap/rewrite.omega). Before consuming a site it
 computes `select(remaining<=1,1,remaining)-1`. For counts 0, 1, 2 and 65535
 the subtraction gives 0, 0, 1 and 65534. Swapping the arms would let the
 subtraction see zero even if a later choice discards the result.
-[definition](bootstrap/validation.omega) permits a lookup only when enabled
+[definition](bootstrap/rewrite.omega) permits a lookup only when enabled
 and the operand is a temporary in the supplied prefix. Selection projections,
 equivalent words, interval checks and borrow checks share that rule through
 [the SSA interface](src/ir.rs). Only temporary 0 can read definition 0.
@@ -2466,7 +2468,7 @@ local checks. It tests intervals and identity first, requests a premise only
 for a zero carry and requests an active guard after a premise miss. An exact
 subtraction or call precondition can then ask for an ordered path. A low subtraction word can
 search for its matching zero borrow, first in the premises, then in the
-active guards. [borrow_reference](bootstrap/validation.omega) reads a definition only for a bound that sets an earlier temporary to zero. Rust supplies the selected table and the lookup result.
+active guards. [borrow_reference](bootstrap/rewrite.omega) reads a definition only for a bound that sets an earlier temporary to zero. Rust supplies the selected table and the lookup result.
 Verus connects every accepted reply to the exact operands and scope.
 
 [The shared operand plan](bootstrap/word.omega) resolves the whole live
@@ -2529,7 +2531,7 @@ normalized pair and skips an already bound equation.
 operand needs. The compiler keeps the largest count across both ends of
 all recorded checks. Given this count and the original body length,
 `regroup` selects the operands for an exact comparison. After that
-comparison, [equation_commit](bootstrap/validation.omega) returns the cutoff,
+comparison, [equation_commit](bootstrap/rewrite.omega) returns the cutoff,
 both output sources and whether to remove a temporary suffix. One host
 operation applies that cutoff to the SSA nodes and their lookup entries.
 For example, a call that checks `y+z` in `x+cap(y+z)` still needs its

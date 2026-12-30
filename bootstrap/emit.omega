@@ -200,29 +200,3 @@ fn row_space(replay:U64,used:U64,count:U64) -> Reg[3]
     let next=used+select(count<=4072,count,0);
     return [action,select(count<=1,used,select(count<=room,next,used)),room];
 }
-// Each pass owns its operation, table, node span, cursor and diagnostic.
-// Zero skips a vacant pass. Seven ends the schedule without a table read.
-fn validation_read(pos:U64,post:U64,failed:U64,split:U64,size:U64,count:U64,checks:U64) -> Reg[8]
-    witness(pos=4,post=1,failed=1,split=1,size=3,count=1,checks=1)
-    requires pos<=6 && split<=size
-    ensures result[6]==select(pos==0,select(post==0,0,1),select(pos==1,select(failed==0,0,2),
-        select(pos==2,select(split==0,0,3),select(pos==3,select(count==0,0,4),
-        select(pos==4,select(split==size,0,5),select(pos==5,select(checks==0,0,6),7))))))
-        && result[0]==select(result[6]==2,1,select(result[6]==5,3,result[6]))
-        && result[1]==select(result[6]==2,1,select(result[6]==5,1,0))
-        && result[2]==select(result[6]==5,split,0)
-        && result[3]==select(result[6]==5,size,split)
-        && result[4]==select(result[6]==5,count,0)
-        && result[5]==select(pos==6,pos,pos+1)
-        && result[7]==select(result[0]==1,1,select(result[0]==3,2,select(result[0]==6,3,0)))
-{
-    let phase=select(pos==0,select(post==0,0,1),select(pos==1,select(failed==0,0,2),
-        select(pos==2,select(split==0,0,3),select(pos==3,select(count==0,0,4),
-        select(pos==4,select(split==size,0,5),select(pos==5,select(checks==0,0,6),7))))));
-    let op=select(phase==2,1,select(phase==5,3,phase));
-    let error=select(op==1,1,select(op==3,2,select(op==6,3,0)));
-    return [op,
-        select(phase==2,1,select(phase==5,1,0)),select(phase==5,split,0),
-        select(phase==5,size,split),select(phase==5,count,0),
-        select(pos==6,pos,pos+1),phase,error];
-}

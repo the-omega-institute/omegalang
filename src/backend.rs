@@ -16,8 +16,6 @@ use super::generated_program;
 pub mod generated_rust;
 #[path = "generated_lrat.rs"]
 mod generated_lrat;
-#[path = "generated_rewrite.rs"]
-pub(crate) mod generated_rewrite;
 #[path = "generated_scout.rs"]
 pub mod generated_scout;
 
@@ -2939,15 +2937,12 @@ pub(crate) struct ValidationPass {
     pub(crate) op: u64,
     pub(crate) source: usize,
     pub(crate) span: (usize,usize,usize),
-    pub(crate) next: usize,
     pub(crate) phase: u64,
-    pub(crate) diagnostic: u64,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires pos <= 6, split <= size,
-    ensures r.next == if pos == 6 { 6int } else { pos + 1 },
-        ({
+    ensures ({
             let phase = if pos == 6 { 7u64 } else {
                 scheduled(post as int,failed as int,split as int,size as int,count as int,checks as int)[pos as int]
             };
@@ -2955,18 +2950,42 @@ pub(crate) struct ValidationPass {
             &&& r.op == if phase == 2 { 1u64 } else if phase == 5 { 3 } else { phase }
             &&& r.source == if phase == 2 || phase == 5 { 1usize } else { 0usize }
             &&& r.span == if phase == 5 { (split,size,count) } else { (0usize,split,0usize) }
-            &&& r.diagnostic == if phase == 1 || phase == 2 { 1u64 }
-                else if phase == 3 || phase == 5 { 2 } else if phase == 6 { 3 } else { 0 }
         }),
 ))]
 pub(crate) fn validation_read(pos: usize, post: usize, failed: usize, split: usize, size: usize,
     count: usize, checks: usize) -> ValidationPass
 {
-    let [op,source,a,b,c,next,phase,diagnostic] = generated_emit::omega_validation_read([
+    let [op,source,a,b,c,phase] = generated_validation::omega_validation_read([
         pos as u64,post as u64,failed as u64,split as u64,size as u64,count as u64,checks as u64,
     ]).1;
-    ValidationPass { op, source: source as usize, span: (a as usize,b as usize,c as usize),
-        next: next as usize, phase, diagnostic }
+    ValidationPass { op, source: source as usize, span: (a as usize,b as usize,c as usize), phase }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires pos < 6, phase <= 6, issue.is_some() ==> phase != 0 && phase != 4,
+    ensures r == match issue {
+        None => Ok((pos + 1) as usize),
+        Some((index,detail)) => Err(match phase {
+            1 | 2 => ValidationError::Post,
+            3 | 5 => ValidationError::Node(index,detail),
+            _ => ValidationError::Check(index),
+        }),
+    },
+))]
+pub(crate) fn validation_reply(pos: usize, phase: u64, issue: Option<(usize,u64)>)
+    -> Result<usize,ValidationError>
+{
+    let (index,detail) = issue.unwrap_or((0,0));
+    let [action,at,row,code] = generated_validation::omega_validation_reply([
+        pos as u64, phase, issue.is_some() as u64, index as u64, detail,
+    ]).1;
+    match action {
+        0 => Ok(at as usize),
+        1 => Err(ValidationError::Post),
+        2 => Err(ValidationError::Node(row as usize,code)),
+        3 => Err(ValidationError::Check(row as usize)),
+        _ => unreachable!(),
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3744,15 +3763,13 @@ impl Compiled {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(6-p);
-            let ValidationPass { op, source, span, next, phase: _phase, diagnostic } =
+            let ValidationPass { op, source, span, phase } =
                 validation_read(p,self.post.len(),self.otherwise.len(),split,nodes.len(),count,checks.len());
             if op == 7 {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(log@[5].result().is_ok()); }
                 return Ok(());
             }
-            #[cfg(verus_keep_ghost)]
-            let phase = _phase;
             #[cfg(verus_keep_ghost)]
             proof! { assert(phase <= 6); }
             let issue = match op {
@@ -3795,20 +3812,26 @@ impl Compiled {
             };
             #[cfg(verus_keep_ghost)]
             proof! {
+                let next = p + 1;
                 assert(log@.len() == next);
                 assert(log@.last().tag() == phase);
                 assert(phase == 6 && issue.is_some() ==> issue.unwrap().0 < checks.len());
                 assert forall|j:int| 0 <= j < next implies #[trigger] log@[j].tag() == plan@[j] by {}
                 assert forall|j:int| 0 <= j < p implies #[trigger] log@[j].result().is_ok() by {}
             }
-            if let Some((i,code)) = issue {
-                return Err(match diagnostic {
-                    1 => ValidationError::Post,
-                    2 => ValidationError::Node(i,code),
-                    _ => ValidationError::Check(i),
-                });
+            let reply = validation_reply(p,phase,issue);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                match reply {
+                    Ok(next) => {
+                        assert(next == p + 1 && log@.last().result().is_ok());
+                    }
+                    Err(error) => {
+                        assert(log@.last().result() == Err(error));
+                    }
+                }
             }
-            p = next;
+            p = reply?;
         }
     }
 }
@@ -3851,7 +3874,7 @@ verus! {
 pub fn remainder(prefix: &[Node], node: Node) -> Option<Atom> {
     let (op, sum, y, _, _) = node.ordered();
     let (src, idx) = key(sum);
-    if generated_validation::omega_sum_index([op, src, idx, prefix.len() as u64]).1[0] == 0 {
+    if generated_rewrite::omega_sum_index([op, src, idx, prefix.len() as u64]).1[0] == 0 {
         return None;
     }
     let i = idx as usize;
@@ -12021,7 +12044,7 @@ verus! {
 ))]
 fn borrow_reference(atom: Atom, ceiling: Atom, size: usize) -> Option<usize> {
     let (a,b) = (key(atom),key(ceiling));
-    let [read,slot] = generated_validation::omega_borrow_reference([
+    let [read,slot] = generated_rewrite::omega_borrow_reference([
         a.0,a.1,b.0,b.1,size as u64,
     ]).1;
     if read == 1 { Some(slot as usize) } else { None }

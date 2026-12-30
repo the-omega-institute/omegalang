@@ -191,3 +191,72 @@ fn borrow_match(tag:U64,limit:Reg[2],actual:Reg[6],want:Reg[6]) -> U64
     let same=fold(i in 0..6,ok:U64=1 => select(actual[i]==want[i],ok,0));
     return select(tag==5,select(limit[0]==1,select(limit[1]==0,same,0),0),0);
 }
+
+// Commit only a checked sum match. Return the retained node count and
+// both output operand slots, and whether to rewind. A miss keeps the suffix.
+fn equation_commit(body:U64,size:U64,side:U64,hit:U64) -> Reg[4]
+    witness(body=2,size=4,side=2,hit=1)
+    requires body<=size && size<=4096 && side<=2 && hit<=1
+    ensures result==[select(select(side==0,0,hit)==1,body,size),
+        select(side==2,hit,0),select(side==1,1-hit,1),
+        select(body==size,0,select(side==0,0,hit))]
+{
+    let commit=select(side==0,0,hit);
+    return [select(commit==1,body,size),select(side==2,hit,0),
+        select(side==1,1-hit,1),select(body==size,0,commit)];
+}
+
+// Merge both replies before storing anything. A missing zero row is
+// omitted (1), an existing row replaced (2), or a new row appended (3).
+fn sum_publish(found:U64,left:Reg[2],right:Reg[2]) -> Reg[3]
+    witness(found=0,left=[2,3],right=[2,0])
+    requires found<=1 && left[0]<=2 && right[0]<=2
+    ensures result==[
+        select(left[0]==0,0,select(right[0]==0,0,select(found==1,2,
+            select(left[1]==0,select(right[1]==0,1,3),3)))),
+        left[1],right[1]]
+{
+    let missing=select(left[1]==0,select(right[1]==0,1,3),3);
+    let action=select(left[0]==0,0,select(right[0]==0,0,select(found==1,2,missing)));
+    return [action,left[1],right[1]];
+}
+
+// No row is needed at the end, and a rejected row leaves the cursor in place.
+fn sum_equal_step(i:U64,len:U64,left:U64,right:U64) -> Reg[2]
+    witness(i=0,len=2,left=1,right=1)
+    requires i<=len
+    ensures result[0]==select(i==len,0,select(left==right,1,2)) &&
+        result[1]==select(result[0]==1,select(i<=18446744073709551614,i,0)+1,i)
+{
+    let action=select(i==len,0,select(left==right,1,2));
+    let next=select(i<=18446744073709551614,i,0)+1;
+    return [action,select(action==1,next,i)];
+}
+
+// Only an enabled lookup of a prior temporary may read a definition.
+// Index zero is a real definition.
+fn definition(enabled:U64,src:U64,idx:U64,n:U64) -> U64
+    witness(enabled=1,src=2,idx=0,n=1)
+    requires enabled<=1 && src<=2
+    ensures result==select(enabled==1,select(src==2,select(n<=idx,0,1),0),0)
+{
+    return select(enabled==1,select(src==2,select(n<=idx,0,1),0),0);
+}
+
+// Only a zero ceiling can name an earlier borrow definition.
+fn borrow_reference(a:Reg[2],ceiling:Reg[2],size:U64) -> Reg[2]
+    witness(a=[2,0],ceiling=[1,0],size=1) requires a[0]<=2 && ceiling[0]<=2
+    ensures result==[definition(select(ceiling[0]==1,select(ceiling[1]==0,1,0),0),a[0],a[1],size),a[1]]
+{
+    let zero=select(ceiling[0]==1,select(ceiling[1]==0,1,0),0);
+    return [definition(zero,a[0],a[1],size),a[1]];
+}
+
+// Only an exact subtraction from a prior definition can cancel a summand.
+fn sum_index(op:U64,src:U64,idx:U64,n:U64) -> U64
+    witness(op=3,src=2,idx=0,n=1)
+    requires op<=6 && src<=2
+    ensures result==definition(select(op==3,1,0),src,idx,n)
+{
+    return definition(select(op==3,1,0),src,idx,n);
+}
