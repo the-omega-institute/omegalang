@@ -8235,7 +8235,13 @@ impl<'a> Cursor<'a> {
             ty.reg ==> ty.bits <= 64,
             !ty.reg ==> 64*(ty.slots-1) < ty.bits <= 64*ty.slots,
             old(lanes).len() == 0, old(words).len() == (if given { first as int } else { 0int }),
-        ensures r.is_ok() ==> {
+        ensures final(lanes).len() <= ty.slots,
+            final(words)@.take(old(words)@.len() as int) == old(words)@,
+            final(limits)@.take(old(limits)@.len() as int) == old(limits)@,
+            bound_words(ty, first as int, given, binding, old(self).tokens@,
+                final(lanes)@, final(words)@, final(limits)@, old(limits)@.len() as int,
+                final(lanes).len() as int),
+            r.is_ok() ==> {
             let ts = old(self).tokens@;
             let list = given && (ty.reg || ty.slots > 1);
             let used = word_span(ty,given,ty.slots as int) + list as int;
@@ -8244,10 +8250,7 @@ impl<'a> Cursor<'a> {
             &&& list ==> ts[used-1].operand == 10
             &&& final(self).position == old(self).position + used
             &&& final(self).tokens@ == ts.skip(used)
-            &&& final(words)@.take(old(words)@.len() as int) == old(words)@
-            &&& final(limits)@.take(old(limits)@.len() as int) == old(limits)@
-            &&& bound_words(ty, first as int, given, binding, ts, final(lanes)@,
-                final(words)@, final(limits)@, old(limits)@.len() as int, ty.slots as int)
+            &&& final(lanes).len() == ty.slots
         },
     ))]
     pub fn bind_words(&mut self, ty: Type, first: usize, given: bool, binding: Option<(&[u8], u64)>,
@@ -8279,10 +8282,12 @@ impl<'a> Cursor<'a> {
                 InputStep::Invalid => return Err(InputError::Shape),
                 InputStep::End(end) => return Ok(end),
                 InputStep::Word { index, next, read, narrow } => {
-                    lanes.push(Atom::Param(index));
-                    if let Some(v) = self.input_number(read,binding)? { words.push(v); }
-                    if let Some(width) = narrow { limits.push((index,width)); }
-                    pos = next;
+                    let result = self.input_number(read,binding);
+                    let word = commit_input(index,next,read,narrow,result)?;
+                    lanes.push(Atom::Param(word.index));
+                    if let Some(value) = word.witness { words.push(value); }
+                    if let Some(width) = word.narrow { limits.push((word.index,width)); }
+                    pos = word.next;
                 }
             }
         }
@@ -8466,6 +8471,43 @@ pub enum InputStep {
     End(usize),
     Word { index: usize, next: usize, read: bool, narrow: Option<u8> },
     Invalid,
+}
+
+struct InputWord {
+    index: usize,
+    next: usize,
+    narrow: Option<u8>,
+    witness: Option<u64>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires narrow.is_some() ==> 1 <= narrow.unwrap() <= 63,
+    ensures r == match reply {
+        Err(e) => Err(e),
+        Ok(witness) => if witness.is_some() == read { Ok(InputWord { index, next, narrow, witness }) }
+            else { Err(InputError::Shape) },
+    },
+))]
+fn commit_input(index: usize, next: usize, read: bool, narrow: Option<u8>, reply: Result<Option<u64>,InputError>)
+    -> Result<InputWord,InputError>
+{
+    let (status,value) = match &reply {
+        Ok(None) => (0,0),
+        Ok(Some(value)) => (1,*value),
+        Err(_) => (2,0),
+    };
+    let width = narrow.unwrap_or(0);
+    let [action, index, next, bits, concrete, value] = generated_decl::omega_input_commit([
+        read as u64,status,index as u64,next as u64,width as u64,value,
+    ]).1;
+    match action {
+        1 => Ok(InputWord { index: index as usize, next: next as usize,
+            narrow: if bits == 0 { None } else { Some(bits as u8) },
+            witness: if concrete == 1 { Some(value) } else { None },
+        }),
+        2 => Err(reply.unwrap_err()),
+        _ => Err(InputError::Shape),
+    }
 }
 
 // A single cursor numbers the inputs and the optional witness. At the
