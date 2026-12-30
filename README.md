@@ -1832,13 +1832,15 @@ in [pull_site](bootstrap/rewrite.omega).
 [trace_kind](bootstrap/ssa.omega) sets the operand count, arithmetic
 direction, result mode and recording policy from the original SSA tag.
 It shares the node layout with Rust emission and circuit lowering.
-A zero count
-rejects an invalid predicate before lookup. Rust reads the first two,
-three or four operands in order for each witness or replay. A selection
-needs both arms even when only one contributes to the result.
+[trace_read](bootstrap/rewrite.omega) rejects an invalid predicate before
+lookup and requests two, three or four operands in order for each witness
+or replay. Rust performs the lookup and reports whether it found all the
+requested operands. A selection needs both arms even when only one
+contributes to the result.
 [trace_input](bootstrap/rewrite.omega) clears unused slots and passes
 `[x,2]`, `[y,0]`, `[a,0]` and the fourth word to `trace_node`. Omega returns
-the error code, temporary value and up to two conversions together.
+the error code, temporary value and two conversion slots with presence flags.
+Rust appends the indicated conversions and the temporary only on success.
 It computes both `x ± y` and `x ± (y + a)` after adding `2 × 2^64` to `x`.
 Both eager branches fit in 128 bits even for an invalid incoming bit.
 Exact arithmetic uses `a = 0` and rejects a high word other than 2.
@@ -1867,13 +1869,11 @@ nodes. Verus proves for the entire supplied SSA
 that a record is shared exactly when an earlier body limb has those
 same sources and operation. The lookup uses the existing nine-word index.
 
-The Omega rules [row_test](bootstrap/emit.omega), [row_loop](bootstrap/delivery.omega) and
-[trace_node](bootstrap/rewrite.omega) each return one nine-word row:
-action, value, count and two ordered (operation, left, right) triples.
-A failed node returns a count of zero. A failed guard still records its
-deficit. [proof_result](bootstrap/delivery.omega) returns the action,
-next value and live triples together. [Rust](src/backend.rs) stores
-the cells and uses the returned value for the requested write or advance.
+The Omega rules [row_test](bootstrap/emit.omega) and [row_loop](bootstrap/delivery.omega)
+return the action, next value, count and two ordered (operation, left, right)
+triples. A failed guard still records its deficit.
+[proof_result](bootstrap/delivery.omega) converts the count into presence
+flags for the same [Rust writer](src/backend.rs) that stores node records.
 Verus checks the recorded sequence and value against the original operands.
 
 For example, the first

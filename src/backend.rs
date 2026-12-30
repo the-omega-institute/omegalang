@@ -588,11 +588,31 @@ verus! {
         final(cells)@ == conversions(old(cells)@, row@.skip(2), row[2] as int),
 ))]
 fn append_conversions(cells: &mut Vec<Cell>, row: [u64; 9]) -> (u64, u64) {
-    let [action, value, first, a, x, y, second, b, u, v] = proof_result(row);
+    let records = proof_result(row);
+    append_records(cells, records);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if row[2] > 0 {
+            assert(decoded_conversion(records@,3) == decoded_conversion(row@.skip(2),1));
+        }
+        if row[2] == 2 {
+            assert(decoded_conversion(records@,7) == decoded_conversion(row@.skip(2),4));
+        }
+    }
+    (records[0], records[1])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires records[2] <= 1, records[6] <= records[2], records[3] <= 1, records[7] <= 1,
+    ensures final(cells)@ == if records[2] == 0 { old(cells)@ }
+        else if records[6] == 0 { old(cells)@.push(decoded_conversion(records@,3)) }
+        else { old(cells)@.push(decoded_conversion(records@,3)).push(decoded_conversion(records@,7)) },
+))]
+fn append_records(cells: &mut Vec<Cell>, records: [u64; 10]) {
+    let [_, _, first, a, x, y, second, b, u, v] = records;
     let ops = [Op::Add, Op::Sub];
     if first == 1 { cells.push(Cell { op: ops[a as usize], x, y }); }
     if second == 1 { cells.push(Cell { op: ops[b as usize], x: u, y: v }); }
-    (action, value)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -5994,24 +6014,30 @@ impl TraceStep {
     pub(crate) fn trace(&self, inputs: &[u64], temps: &mut Vec<u64>,
                         cells: &mut Vec<Cell>) -> Result<(), TraceError>
     {
-        if self.arity == 0 { return Err(TraceError::Predicate); }
-        let Some(values) = concrete_operands(self.args,self.arity,inputs,temps)
-            else { return Err(TraceError::Operand); };
+        let plan_arity = self.arity as u64;
+        let (_, [request, arity]) = generated_rewrite::omega_trace_read([self.record, plan_arity, 0]);
+        if request == 0 { return Err(TraceError::Predicate); }
+        let values = concrete_operands(self.args,arity as usize,inputs,temps);
+        let reply = 1 + values.is_some() as u64;
+        let (_, [request, _]) = generated_rewrite::omega_trace_read([self.record, plan_arity, reply]);
+        if request == 2 { return Err(TraceError::Operand); }
+        let values = values.unwrap();
         let (_, input) = generated_rewrite::omega_trace_input([
-            self.record, self.output, self.sub as u64, self.arity as u64,
+            self.record, self.output, self.sub as u64, arity,
             values[0], values[1], values[2], values[3],
         ]);
         let row = generated_rewrite::omega_trace_node(input).1;
-        let (action, value) = append_conversions(cells, row);
-        match action {
+        match row[0] {
             0 => (),
             1 => return Err(TraceError::Overflow),
             _ => return Err(TraceError::Carry),
         }
-        temps.push(value);
+        append_records(cells, row);
+        temps.push(row[1]);
         #[cfg(verus_keep_ghost)]
         proof! {
-            let [_,write,n,_,l,r,_,pick,q] = row;
+            let [_,write,first,_,l,r,second,_,pick,q] = row;
+            let n = first as int + second as int;
             assert(temps@.last() == write);
             assert(temps@ == old(temps)@.push(temps@.last()));
             assert(ext_equal(cells@.take(old(cells)@.len() as int), old(cells)@));
