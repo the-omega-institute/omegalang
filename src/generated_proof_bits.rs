@@ -118,6 +118,18 @@ pub fn omega_row_output(x: [u64; 5]) -> (bool, [u64; 24]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                r.1[0] == x[18] && r.1[1] == x[19] && r.1[2] == x[20] && r.1[3] == x[21] && r.1[4] == x[22] && r.1[5] == x[23] && r.1[6] == x[1] && r.1[7] == x[0]
+            },
+))]
+pub fn omega_proof_read(x: [u64; 24]) -> (bool, [u64; 8]) {
+    assert!(x[0] <= 1u64);
+    (true, [x[18], x[19], x[20], x[21], x[22], x[23], x[1], x[0]])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[2] <= 1u64,
     ensures r.0 == (true),
             r.0 ==> {

@@ -42,6 +42,16 @@ fn row_output(sub:U64,x:Nat[128],y:Nat[128]) -> Reg[24]
     return row_fields(select(sub<=0,x+y,x-y),x[0],y[0]);
 }
 
+// Read the numbers, sign and initial carry from row_fields.
+// Keep both halves of the magnitude, including additions that reach 2^64.
+fn proof_read(w:Reg[24]) -> Reg[8]
+    witness(w=[0,1,0,5,1,3,3,4,5,1,3,2,5,3,6,0,1,2,5,0,6,0,1,0])
+    requires w[0]<=1
+    ensures result==[w[18],w[19],w[20],w[21],w[22],w[23],w[1],w[0]]
+{
+    return [w[18],w[19],w[20],w[21],w[22],w[23],w[1],w[0]];
+}
+
 // Convert the proof row's unsigned magnitude to two's-complement words.
 // Negating a zero low word carries the increment into the high word.
 fn proof_value(m:Reg[2],negative:U64) -> Reg[2]
