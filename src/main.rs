@@ -338,7 +338,7 @@ fn publish(stage: tempfile::TempDir, out: &Path, plan: [bool; 10]) -> Result<()>
     Ok(())
 }
 
-// verus-boundary fbea29bac0f4e7aea363727e4867be5248f49d69db1b5b163069770775010c0d Read sources, dispatch tools, verify through L0 and publish files.
+// verus-boundary 2872b1857deeba3602dae4192cc9b36feabaa7a147c56a07eee178c10792f141 Read sources, dispatch tools, verify through L0 and publish files.
 fn build(o: Options) -> Result<Value> {
     if o.out.join(&OUTPUTS[FINITE_DIR]).try_exists().map_err(io)?
         || o.out.join(&OUTPUTS[REPLAY_DIR]).try_exists().map_err(io)?
@@ -388,7 +388,7 @@ fn build(o: Options) -> Result<Value> {
     let mut stage = None;
     let mut writer_at = 0;
     loop {
-        match plan.render_next(&mut writer_at, &funcs, proof::templates(), native::templates(),
+        let slot = match plan.render_at(writer_at, &funcs, proof::templates(), native::templates(),
             genesis, proof::TACTIC)
         {
             Ok(Some(SourceOutput::Proof(slots, pair))) => {
@@ -405,11 +405,13 @@ fn build(o: Options) -> Result<Value> {
                     .map_err(io)?;
                 compile_proof(temp.path(), slots, initial)?;
                 stage = Some(temp);
+                slots.target
             }
             Ok(Some(SourceOutput::Rust(slot, bytes))) => {
                 let dir = stage.as_ref().ok_or("PROOF_GAP: missing proof stage")?.path();
                 let body = String::from_utf8(bytes).expect("invalid Rust file");
                 fs::write(dir.join(&OUTPUTS[slot]), body).map_err(io)?;
+                slot
             }
             Ok(None) => break,
             Err(TranslationError::Proof(e)) => return Err(proof::unit_error(&funcs,e)),
@@ -421,6 +423,9 @@ fn build(o: Options) -> Result<Value> {
                 unreachable!();
             }
             Err(TranslationError::Parse(e)) => return Err(e),
+        };
+        if !plan.accept_writer(&mut writer_at, slot) {
+            return Err("PROOF_GAP: writer receipt does not match the current output".into());
         }
     }
     let stage = stage.ok_or("PROOF_GAP: missing proof stage")?;
