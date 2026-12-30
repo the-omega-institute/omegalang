@@ -170,10 +170,16 @@ fn signature_window(prior:U64) -> Reg[4]
     return [pair,at,at+1,select(prior<=1,at+2,0)];
 }
 
-// Request the head token only when the operand or type stream is nonempty.
-fn source_head(count:U64) -> U64
-    witness(count=1) requires 0<=count
-    ensures result==select(count<=0,0,1)
+// Resolve both a relative cursor offset and a one-based optional request.
+// Missing requests carry no index. One-based zero is always missing.
+fn source_address(count:U64,slot:U64,one:U64) -> Reg[2]
+    witness(count=2,slot=1,one=1) requires one<=1
+    ensures result[0]==select(count<=select(one==1,select(slot<=1,1,slot)-1,slot),0,
+        select(one==1,select(slot==0,0,1),1))
+        && result[1]==select(result[0]==1,select(one==1,select(slot<=1,1,slot)-1,slot),0)
 {
-    return select(count<=0,0,1);
+    let at=select(one==1,select(slot<=1,1,slot)-1,slot);
+    let enabled=select(one==1,select(slot==0,0,1),1);
+    let present=select(count<=at,0,enabled);
+    return [present,select(present==1,at,0)];
 }

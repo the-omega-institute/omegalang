@@ -449,6 +449,29 @@ pub fn identifier(kind: u64, mark: u64, shadow: bool) -> u64 {
     generated_terminal::omega_binding([1, kind, mark, shadow as u64]).1[0]
 }
 
+// A cursor offset starts at zero. A generated request starts at one, with
+// zero reserved for no request. Rust borrows only the index Omega admits.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures {
+        let at = slot as int - (if one_based { 1int } else { 0int });
+        &&& r.is_some() == (0 <= at < ts.len())
+        &&& r.is_some() ==> *r.unwrap() == ts[at]
+    },
+))]
+fn source_token<'s,'a>(ts: &'s [Token<'a>], slot: usize, one_based: bool) -> Option<&'s Token<'a>> {
+    let [present,at] = generated_statement::omega_source_address([
+        ts.len() as u64, slot as u64, one_based as u64,
+    ]).1;
+    if present == 1 { Some(&ts[at as usize]) } else { None }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if pos < ts.len() { ts[pos as int].raw } else { "" },
+))]
+fn source_spelling<'a>(ts: &[Token<'a>], pos: usize) -> &'a str {
+    match source_token(ts,pos,false) { Some(t) => t.raw, None => "" }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires i < ts.len() ==> ts[i as int].operand <= 20,
     ensures if ts.len() <= i { r == (3u64, "") } else {
@@ -461,10 +484,10 @@ pub fn identifier(kind: u64, mark: u64, shadow: bool) -> u64 {
 fn binding_at<'a>(ts: &[Token<'a>], i: usize, binding: Option<(&[u8],u64)>)
     -> (u64, &'a str)
 {
-    let (raw, input) = if i < ts.len() {
-        let t = &ts[i];
-        (t.raw, [1, t.kind, t.operand, bound_spelling(t.raw,binding) as u64])
-    } else { ("", [0, 0, 0, 0]) };
+    let (raw, input) = match source_token(ts,i,false) {
+        Some(t) => (t.raw, [1, t.kind, t.operand, bound_spelling(t.raw,binding) as u64]),
+        None => ("", [0, 0, 0, 0]),
+    };
     (generated_terminal::omega_binding(input).1[0], raw)
 }
 
@@ -502,8 +525,7 @@ fn token_mark(token: Option<&Token<'_>>, table: u64) -> u64 {
         else if table == 2 { ts[pos as int].operand } else { ts[pos as int].header },
 ))]
 fn read_mark(ts: &[Token<'_>], pos: usize, table: u64) -> u64 {
-    let token = if pos < ts.len() { Some(&ts[pos]) } else { None };
-    token_mark(token,table)
+    token_mark(source_token(ts,pos,false),table)
 }
 
 /// The generated cursor requests a mark only for a fitting, checked span.
@@ -2058,7 +2080,7 @@ impl<'a> Cursor<'a> {
     ))]
     fn fold_mark(&mut self, mark: u64) -> Result<(),HeaderError<'a>> {
         if self.take(1,Slot::Operand(mark)).is_err() {
-            let got = if self.tokens.is_empty() { "" } else { self.tokens[0].raw };
+            let got = source_spelling(self.tokens,0);
             return Err(HeaderError::Signature(SignatureError::Mark(mark,got)));
         }
         #[cfg(verus_keep_ghost)]
@@ -2163,10 +2185,10 @@ pub(crate) fn condition_groups(ts: &[Token<'_>]) -> Option<u64> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(ts.len() - i);
-        let (look, byte) = if i < ts.len() {
-            let t = &ts[i];
-            (t.body, t.raw.as_bytes()[0] as u64)
-        } else { (0, 0) };
+        let (look, byte) = match source_token(ts,i,false) {
+            Some(t) => (t.body, t.raw.as_bytes()[0] as u64),
+            None => (0, 0),
+        };
         let (_, [nested]) = generated_scanner::omega_nesting([depth, byte]);
         let (_, [event, grow, left, next, after]) = generated_statement::omega_group_scan([
             leading as u64, live, depth, look, nested, i as u64, ts.len() as u64,
@@ -2660,7 +2682,7 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(total - i);
-            let look = if self.tokens.is_empty() { 0 } else { self.tokens[0].body };
+            let look = body_mark(self.tokens,0);
             let (_, [event,next]) = generated_statement::omega_group_close([
                 total as u64, i as u64, mark, look,
             ]);
@@ -2714,7 +2736,7 @@ impl<'a> Cursor<'a> {
         }
         #[cfg(verus_keep_ghost)]
         let mark = *self;
-        let look = if self.tokens.is_empty() { 0 } else { self.tokens[0].body };
+        let look = body_mark(self.tokens,0);
         let [q,outer,initial,frame] = condition(mode,look,prefix);
         if self.take(1,Slot::Body(q)).is_err() { return Err(ClauseError::Header(HeaderError::Body(q))); }
         #[cfg(verus_keep_ghost)]
@@ -2875,7 +2897,7 @@ impl<'a> Cursor<'a> {
             ]);
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((64 - done, self.tokens.len()));
-            let look = if self.tokens.is_empty() { 0 } else { self.tokens[0].body };
+            let look = body_mark(self.tokens,0);
             #[cfg(verus_keep_ghost)]
             let prior = *self;
             let (first, strict) = match next_clause(mode, n, done, guard.len(), depth, look, outer, initial) {
@@ -3220,7 +3242,7 @@ impl<'a> Cursor<'a> {
                 i = next as usize;
                 continue;
             }
-            let raw = if slot < ts.len() { ts[slot].raw } else { "" };
+            let raw = source_spelling(ts,slot);
             let e = match event {
                 1 => Mark(want,raw),
                 10 => Invalid(raw),
@@ -3860,7 +3882,7 @@ impl Procedure {
         let c = if saved == 1 { &mut *post } else { &mut *body };
         match event {
             0 => Ok(None),
-            1 => Err((op, if c.tokens.is_empty() { "" } else { c.tokens[0].raw })),
+            1 => Err((op, source_spelling(c.tokens,0))),
             2 => {
                 c.take(1, Slot::Span).unwrap();
                 self.at = procedure_receipt(self.at,self.code[1] as usize,op,
@@ -4690,7 +4712,7 @@ impl<'a> Cursor<'a> {
                 self.position = absolute as usize;
                 return Ok(Countdown { guard: values[0], invariant: values[1], step: values[2], exit: values[3] });
             }
-            let token = if j < ts.len() { Some(&ts[j]) } else { None };
+            let token = source_token(ts,j,false);
             let raw = match token { Some(t) => t.raw, None => "" };
             let mut number = None;
             #[cfg(verus_keep_ghost)]
@@ -5362,7 +5384,7 @@ impl Cursor<'_> {
     ))]
     pub(crate) fn reduction(&self, state: u64, reg: bool,
             pending: bool, ready: bool) -> Reduction {
-        let mark = if self.tokens.is_empty() { 0 } else { self.tokens[0].operand };
+        let mark = read_mark(self.tokens,0,2);
         let (_, [action,count,next]) = generated_expr::omega_reduction([
             state, mark, reg as u64, pending as u64, ready as u64, self.position as u64,
         ]);
@@ -6146,7 +6168,7 @@ impl Register {
     ))]
     fn lane<'s>(&mut self, c: &mut Cursor<'_>, v: Value) -> Result<(u64,Option<Value>), ExprError<'s>> {
         let item = v.lanes[0];
-        let mark = operand_mark(c.tokens.first());
+        let mark = read_mark(c.tokens,0,2);
         let [end, sep, next, high] = register_lane(
             v.reg, v.bits, self.bits, mark, self.lanes.len(), self.literal, item,
         );
@@ -6624,7 +6646,7 @@ impl<'s> Expression<'s> {
                 };
                 let typed = value.typed(call.callee.params[i]);
                 let [action,consume,next,advance] =
-                    call_argument(typed.is_some(),mark,operand_mark(c.tokens.first()),next);
+                    call_argument(typed.is_some(),mark,read_mark(c.tokens,0,2),next);
                 match action {
                     0 => return Err(ExprError::Argument(f.token,i,call.callee)),
                     1 => return Err(ExprError::Mark(mark,0)),
@@ -7113,14 +7135,6 @@ fn bound_spelling(s: &str, binding: Option<(&[u8], u64)>) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires slot <= ts.len(),
-    ensures r.is_some() == (slot > 0), slot > 0 ==> *r.unwrap() == ts[slot-1],
-))]
-fn operand_token<'a>(ts: &'a [Token<'a>], slot: u64) -> Option<&'a Token<'a>> {
-    if slot == 0 { None } else { Some(&ts[(slot-1) as usize]) }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == match t { None => 0, Some(token) => token.operand },
 ))]
 fn operand_mark(t: Option<&Token<'_>>) -> u64 {
@@ -7154,7 +7168,7 @@ pub(crate) fn primary_request(stage: u64, a: u64, kind: u64, binding: bool, next
         r.is_some() ==> *r.unwrap() == ts[slot-1],
 ))]
 fn requested_operand<'a>(ts: &'a [Token<'a>], slot: usize) -> Option<&'a Token<'a>> {
-    if slot == 0 || slot > ts.len() { None } else { operand_token(ts,slot as u64) }
+    source_token(ts,slot,true)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7511,14 +7525,14 @@ impl<'a> Cursor<'a> {
         -> Result<Primary<'a>, PrefixError<'a>>
     {
         let ts = self.tokens;
-        if generated_statement::omega_source_head([ts.len() as u64]).1[0] == 0 {
+        let Some(head) = source_token(ts,0,false) else {
             return Err(PrefixError::Operand);
-        }
+        };
         let (kind,size) = primary_plan(ts,binding,pair,lane,folding);
         let mut span = size as usize;
         let [action,state,register] = generated_terminal::omega_frame([kind]).1;
         let value = match action {
-            1 => Primary::Name(ts[0].raw),
+            1 => Primary::Name(head.raw),
             2 => {
                 let (value, used) = read_literal(ts, size, binding)?;
                 span = used;
@@ -8114,7 +8128,7 @@ impl<'a> Cursor<'a> {
                 if at != 0 { self.take(at as usize, Slot::Span).unwrap(); }
                 return action;
             }
-            mark = read_mark(ts,at as usize - 1,table);
+            mark = token_mark(source_token(ts,at as usize,true),table);
             stage = at;
         }
     }
@@ -13965,11 +13979,11 @@ impl<'a> Cursor<'a> {
             }
         }
         match request.0 {
-            0 => Err(SignatureError::Mark(layout(0), if ts.is_empty() { "" } else { ts[0].raw })),
+            0 => Err(SignatureError::Mark(layout(0), source_spelling(ts,0))),
             1 => Err(SignatureError::Type(TypeError::Eof)),
             2 => Err(SignatureError::Shadow(name)),
             3 => Err(SignatureError::Identifier(name)),
-            4 => Err(SignatureError::Mark(layout(1), if j < ts.len() { ts[j].raw } else { "" })),
+            4 => Err(SignatureError::Mark(layout(1), source_spelling(ts,j))),
             5 => {
                 self.take(span as usize, Slot::Span).unwrap();
                 #[cfg(verus_keep_ghost)]
@@ -14122,10 +14136,10 @@ impl<'a> Cursor<'a> {
         -> Result<(TypeUse<'a>, bool), TypeError>
     {
         let ts = self.tokens;
-        if generated_statement::omega_source_head([ts.len() as u64]).1[0] == 0 {
+        let Some(head) = source_token(ts,0,false) else {
             return Err(TypeError::Eof);
-        }
-        let word = ts[0].raw;
+        };
+        let word = head.raw;
         let head = type_head(word.as_bytes());
         let (mut stage, mut mark, mut name) = (0u64,0u64,3u64);
         let (mut length, mut width) = ([3u64,0u64],[3u64,0u64]);
@@ -14360,6 +14374,28 @@ impl<'a> Cursor<'a> {
 mod statement_tests {
     use super::*;
     use crate::front::{Messages, lex};
+
+    #[test]
+    fn source_requests_resolve_the_actual_token_or_nothing() {
+        let tokens = lex("let sample=17;").unwrap();
+        for count in 0..=tokens.len() {
+            let ts = &tokens[..count];
+            for slot in (0..=tokens.len()+1).chain([usize::MAX]) {
+                for one_based in [false,true] {
+                    let expected = if one_based {
+                        slot.checked_sub(1).and_then(|i| ts.get(i))
+                    } else {
+                        ts.get(slot)
+                    };
+                    let actual = source_token(ts,slot,one_based);
+                    assert_eq!(actual.map(|t| t.raw),expected.map(|t| t.raw));
+                    assert_eq!(token_mark(actual,1),expected.map_or(0,|t| t.body));
+                    assert_eq!(token_mark(actual,2),expected.map_or(0,|t| t.operand));
+                    assert_eq!(token_mark(actual,3),expected.map_or(0,|t| t.header));
+                }
+            }
+        }
+    }
 
     #[test]
     fn incomplete_local_never_enters_the_scope() {
