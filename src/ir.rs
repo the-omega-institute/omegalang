@@ -261,10 +261,10 @@ pub(crate) fn locate_sorted<F: Fn(usize) -> u64 + Copy>(
 // Action 3 requests the item at the returned position. A reply is
 // encoded as one plus the comparison result, with zero for the initial request.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires mode <= 2, reply <= 3, reply == 1 ==> at < usize::MAX,
+    requires mode <= 1, reply <= 3, reply == 1 ==> at < usize::MAX,
     ensures
         r.1 == if reply == 1 { at + 1 } else { at as int },
-        r.0 == if (mode == 1 && a != b) || (mode == 2 && a == 0) { 1int }
+        r.0 == if mode == 1 && a != b { 1int }
             else if reply >= 2 { reply - 1 }
             else if r.1 >= a { if r.1 >= b { 0 } else { 1 } }
             else if r.1 >= b { 2 } else { 3 },

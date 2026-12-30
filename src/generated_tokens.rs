@@ -213,28 +213,6 @@ pub fn omega_decimal_path(x: [u64; 2]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 1844674407370955160u64 && x[1] <= 9u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = (x[0] as int) + (x[0] as int);
-                let t1 = (t0 as int) + (t0 as int);
-                let t2 = (t1 as int) + (t1 as int);
-                let t3 = (t2 as int) + (t0 as int);
-                let t4 = (t3 as int) + (x[1] as int);
-                r.1[0] == t4
-            },
-))]
-pub fn omega_decimal_append(x: [u64; 2]) -> (bool, [u64; 1]) {
-    assert!(x[0] <= 1844674407370955160u64 && x[1] <= 9u64);
-    let t0 = x[0].checked_add(x[0]).unwrap();
-    let t1 = t0.checked_add(t0).unwrap();
-    let t2 = t1.checked_add(t1).unwrap();
-    let t3 = t2.checked_add(t0).unwrap();
-    let t4 = t3.checked_add(x[1]).unwrap();
-    (true, [t4])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[1] <= 255u64,
     ensures r.0 == (true),
             r.0 ==> {
@@ -268,39 +246,75 @@ pub fn omega_digit_inputs(x: [u64; 2]) -> (bool, [u64; 4]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 2u64 && x[1] <= 1844674407370955160u64 && x[2] <= 9u64 && x[3] <= 5u64,
+    requires x[0] <= 1844674407370955160u64 && x[1] <= 9u64,
     ensures r.0 == (true),
             r.0 ==> {
-                let t0 = if (x[0] as int) <= (0u64 as int) { 0u64 as int } else { 1u64 as int };
-                let t1 = (x[1] as int) + (x[1] as int);
+                let t0 = (x[0] as int) + (x[0] as int);
+                let t1 = (t0 as int) + (t0 as int);
                 let t2 = (t1 as int) + (t1 as int);
-                let t3 = (t2 as int) + (t2 as int);
-                let t4 = (t3 as int) + (t1 as int);
-                let t5 = (t4 as int) + (x[2] as int);
-                let t6 = (18446744073709551610u64 as int) + (x[3] as int);
-                let t7 = if (2u64 as int) <= (x[0] as int) { t6 as int } else { 0u64 as int };
-                let t8 = if (x[0] as int) <= (2u64 as int) { t7 as int } else { 0u64 as int };
-                let t9 = if (1u64 as int) <= (x[0] as int) { t5 as int } else { t8 as int };
-                let t10 = if (x[0] as int) <= (1u64 as int) { t9 as int } else { t8 as int };
-                r.1[0] == t0 && r.1[1] == t10
+                let t3 = (t2 as int) + (t0 as int);
+                let t4 = (t3 as int) + (x[1] as int);
+                r.1[0] == t4
             },
 ))]
-pub fn omega_read_digit(x: [u64; 4]) -> (bool, [u64; 2]) {
-    assert!(x[0] <= 2u64 && x[1] <= 1844674407370955160u64 && x[2] <= 9u64 && x[3] <= 5u64);
-    let t0 = if x[0] <= 0u64 { 0u64 } else { 1u64 };
-    let t1 = x[1].checked_add(x[1]).unwrap();
+pub fn omega_decimal_append(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1844674407370955160u64 && x[1] <= 9u64);
+    let t0 = x[0].checked_add(x[0]).unwrap();
+    let t1 = t0.checked_add(t0).unwrap();
     let t2 = t1.checked_add(t1).unwrap();
-    let t3 = t2.checked_add(t2).unwrap();
-    let t4 = t3.checked_add(t1).unwrap();
-    let t5 = t4.checked_add(x[2]).unwrap();
-    let t6 = 18446744073709551610u64.checked_add(x[3]).unwrap();
-    let t7 = if 2u64 <= x[0] { t6 } else { 0u64 };
-    let t8 = if x[0] <= 2u64 { t7 } else { 0u64 };
-    let t9 = if 1u64 <= x[0] { t5 } else { t8 };
-    let t10 = if x[0] <= 1u64 { t9 } else { t8 };
-    assert!(x[1] <= 1844674407370955160u64);
-    assert!(x[2] <= 9u64);
-    (true, [t0, t10])
+    let t3 = t2.checked_add(t0).unwrap();
+    let t4 = t3.checked_add(x[1]).unwrap();
+    (true, [t4])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= x[1] && x[3] <= 2u64 && x[4] <= 1844674407370955160u64 && x[5] <= 9u64 && x[6] <= 5u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[4] as int) + (x[4] as int);
+                let t1 = (t0 as int) + (t0 as int);
+                let t2 = (t1 as int) + (t1 as int);
+                let t3 = (t2 as int) + (t0 as int);
+                let t4 = (t3 as int) + (x[5] as int);
+                let t5 = (18446744073709551610u64 as int) + (x[6] as int);
+                let t6 = if (1u64 as int) <= (x[3] as int) { t4 as int } else { t5 as int };
+                let t7 = if (x[3] as int) <= (1u64 as int) { t6 as int } else { t5 as int };
+                let t8 = if (0u64 as int) <= (x[1] as int) { 0u64 as int } else { 2u64 as int };
+                let t9 = if (x[1] as int) <= (0u64 as int) { t8 as int } else { 2u64 as int };
+                let t10 = if (0u64 as int) <= (x[3] as int) { 0u64 as int } else { 1u64 as int };
+                let t11 = if (x[3] as int) <= (0u64 as int) { t10 as int } else { 1u64 as int };
+                let t12 = if (x[1] as int) <= (x[0] as int) { t9 as int } else { t11 as int };
+                let t13 = if (x[0] as int) <= (x[1] as int) { t12 as int } else { t11 as int };
+                let t14 = if (1u64 as int) <= (t13 as int) { 1u64 as int } else { 0u64 as int };
+                let t15 = if (t13 as int) <= (1u64 as int) { t14 as int } else { 0u64 as int };
+                let t16 = if (1u64 as int) <= (t13 as int) { t7 as int } else { x[2] as int };
+                let t17 = if (t13 as int) <= (1u64 as int) { t16 as int } else { x[2] as int };
+                r.1[0] == t13 && r.1[1] == t15 && r.1[2] == t17
+            },
+))]
+pub fn omega_decimal_token(x: [u64; 7]) -> (bool, [u64; 3]) {
+    assert!(x[0] <= x[1] && x[3] <= 2u64 && x[4] <= 1844674407370955160u64 && x[5] <= 9u64 && x[6] <= 5u64);
+    let t0 = x[4].checked_add(x[4]).unwrap();
+    let t1 = t0.checked_add(t0).unwrap();
+    let t2 = t1.checked_add(t1).unwrap();
+    let t3 = t2.checked_add(t0).unwrap();
+    let t4 = t3.checked_add(x[5]).unwrap();
+    let t5 = 18446744073709551610u64.checked_add(x[6]).unwrap();
+    let t6 = if 1u64 <= x[3] { t4 } else { t5 };
+    let t7 = if x[3] <= 1u64 { t6 } else { t5 };
+    let t8 = 0u64;
+    let t9 = if x[1] <= 0u64 { t8 } else { 2u64 };
+    let t10 = 0u64;
+    let t11 = if x[3] <= 0u64 { t10 } else { 1u64 };
+    let t12 = if x[1] <= x[0] { t9 } else { t11 };
+    let t13 = if x[0] <= x[1] { t12 } else { t11 };
+    let t14 = if 1u64 <= t13 { 1u64 } else { 0u64 };
+    let t15 = if t13 <= 1u64 { t14 } else { 0u64 };
+    let t16 = if 1u64 <= t13 { t7 } else { x[2] };
+    let t17 = if t13 <= 1u64 { t16 } else { x[2] };
+    assert!(x[4] <= 1844674407370955160u64);
+    assert!(x[5] <= 9u64);
+    (true, [t13, t15, t17])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1886,32 +1900,6 @@ pub fn omega_procedure_step(x: [u64; 6]) -> (bool, [u64; 3]) {
     let t7 = x[0].checked_add(1u64).unwrap();
     let t8 = if 2u64 <= t5 { t7 } else { x[0] };
     (true, [t5, t6, t8])
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires x[0] <= 3u64,
-    ensures r.0 == (true),
-            r.0 ==> {
-                let t0 = if (3u64 as int) <= (x[0] as int) { 1u64 as int } else { 0u64 as int };
-                let t1 = if (x[0] as int) <= (3u64 as int) { t0 as int } else { 0u64 as int };
-                let t2 = if (0u64 as int) <= (x[0] as int) { 1u64 as int } else { t1 as int };
-                let t3 = if (x[0] as int) <= (0u64 as int) { t2 as int } else { t1 as int };
-                let t4 = (t3 as int) + (1u64 as int);
-                let t5 = (t3 as int) + (2u64 as int);
-                let t6 = if (x[0] as int) <= (1u64 as int) { t5 as int } else { 0u64 as int };
-                r.1[0] == t1 && r.1[1] == t3 && r.1[2] == t4 && r.1[3] == t6
-            },
-))]
-pub fn omega_signature_window(x: [u64; 1]) -> (bool, [u64; 4]) {
-    assert!(x[0] <= 3u64);
-    let t0 = if 3u64 <= x[0] { 1u64 } else { 0u64 };
-    let t1 = if x[0] <= 3u64 { t0 } else { 0u64 };
-    let t2 = 1u64;
-    let t3 = if x[0] <= 0u64 { t2 } else { t1 };
-    let t4 = t3.checked_add(1u64).unwrap();
-    let t5 = t3.checked_add(2u64).unwrap();
-    let t6 = if x[0] <= 1u64 { t5 } else { 0u64 };
-    (true, [t1, t3, t4, t6])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

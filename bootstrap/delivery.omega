@@ -12,6 +12,27 @@ fn file_names(i:U64) -> Reg[10]
         byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")];
 }
 
+fn charge_rest(left:U64) -> U64
+    witness(left=4097) requires left<=8191
+    ensures result==select(4096<=left,select(left<=4096,4096,left)-4096,left)
+{
+    let reduced=select(left<=4096,4096,left)-4096;
+    return select(4096<=left,reduced,left);
+}
+
+// Consume one bit. Stop after thirteen bits or a wholly zero state.
+fn charge_budget(round:U64,state:Reg[2],span:U64) -> Reg[4]
+    witness(round=2,state=[4097,3],span=5)
+    requires round<=13 && state[0]<=8191 && state[1]<=16777216 && span<=4096
+    ensures result==[select(round==13,0,select(state[0]+state[1]==0,0,1)),round+1,
+        charge_rest(state[0])+charge_rest(state[0]),
+        state[1]+state[1]+select(4096<=state[0],span,0)]
+{
+    let left=charge_rest(state[0]);
+    return [select(round==13,0,select(state[0]+state[1]==0,0,1)),round+1,
+        left+left,state[1]+state[1]+select(4096<=state[0],span,0)];
+}
+
 // Reject unused binders (0) or excess tokens (1), or export a plain (2)
 // or suffixed (3) name. Commit the source only after the last export.
 fn group_commit(named:U64,used:U64,size:U64,extra:U64,base:U64,added:U64,next:U64) -> Reg[4]

@@ -171,6 +171,63 @@ pub fn omega_file_names(x: [u64; 1]) -> (bool, [u64; 10]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 8191u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (4096u64 as int) { 4096u64 as int } else { x[0] as int };
+                let t1 = (t0 as int) - (4096u64 as int);
+                let t2 = if (4096u64 as int) <= (x[0] as int) { t1 as int } else { x[0] as int };
+                r.1[0] == t2
+            },
+))]
+pub fn omega_charge_rest(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 8191u64);
+    let t0 = if x[0] <= 4096u64 { 4096u64 } else { x[0] };
+    let t1 = t0.checked_sub(4096u64).unwrap();
+    let t2 = if 4096u64 <= x[0] { t1 } else { x[0] };
+    (true, [t2])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 13u64 && x[1] <= 8191u64 && x[2] <= 16777216u64 && x[3] <= 4096u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[1] as int) <= (4096u64 as int) { 4096u64 as int } else { x[1] as int };
+                let t1 = (t0 as int) - (4096u64 as int);
+                let t2 = if (4096u64 as int) <= (x[1] as int) { t1 as int } else { x[1] as int };
+                let t3 = (x[1] as int) + (x[2] as int);
+                let t4 = if (0u64 as int) <= (t3 as int) { 0u64 as int } else { 1u64 as int };
+                let t5 = if (t3 as int) <= (0u64 as int) { t4 as int } else { 1u64 as int };
+                let t6 = if (13u64 as int) <= (x[0] as int) { 0u64 as int } else { t5 as int };
+                let t7 = if (x[0] as int) <= (13u64 as int) { t6 as int } else { t5 as int };
+                let t8 = (x[0] as int) + (1u64 as int);
+                let t9 = (t2 as int) + (t2 as int);
+                let t10 = (x[2] as int) + (x[2] as int);
+                let t11 = if (4096u64 as int) <= (x[1] as int) { x[3] as int } else { 0u64 as int };
+                let t12 = (t10 as int) + (t11 as int);
+                r.1[0] == t7 && r.1[1] == t8 && r.1[2] == t9 && r.1[3] == t12
+            },
+))]
+pub fn omega_charge_budget(x: [u64; 4]) -> (bool, [u64; 4]) {
+    assert!(x[0] <= 13u64 && x[1] <= 8191u64 && x[2] <= 16777216u64 && x[3] <= 4096u64);
+    let t0 = if x[1] <= 4096u64 { 4096u64 } else { x[1] };
+    let t1 = t0.checked_sub(4096u64).unwrap();
+    let t2 = if 4096u64 <= x[1] { t1 } else { x[1] };
+    let t3 = x[1].checked_add(x[2]).unwrap();
+    let t4 = 0u64;
+    let t5 = if t3 <= 0u64 { t4 } else { 1u64 };
+    let t6 = if 13u64 <= x[0] { 0u64 } else { t5 };
+    let t7 = if x[0] <= 13u64 { t6 } else { t5 };
+    let t8 = x[0].checked_add(1u64).unwrap();
+    let t9 = t2.checked_add(t2).unwrap();
+    let t10 = x[2].checked_add(x[2]).unwrap();
+    let t11 = if 4096u64 <= x[1] { x[3] } else { 0u64 };
+    let t12 = t10.checked_add(t11).unwrap();
+    assert!(x[1] <= 8191u64);
+    (true, [t7, t8, t9, t12])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 4096u64 && x[3] <= 16777216u64 && x[4] <= 4096u64 && x[5] <= 4096u64,
     ensures r.0 == (true),
             r.0 ==> {

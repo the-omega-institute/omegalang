@@ -831,11 +831,12 @@ group is ready to advance the source.
 Every instance starts at the same body with the same visible exports.
 The host advances by the last instance's measured span after registering
 its export successfully.
-[The charge rules](bootstrap/terminal.omega) subtract the two source
-positions and accumulate the extra copies one count bit at a time.
-Three widths charge twice the original span. Rust provides the actual
-cursors and divides the remaining copy count by two. Verus checks the
-exact total against both cursors and the copy count.
+[The span rule](bootstrap/terminal.omega) subtracts the two source
+positions. [The charge rule](bootstrap/delivery.omega) consumes the
+extra copy count from its highest bit and supplies both the next state
+and the stop action. Three widths charge twice the original span.
+Rust passes each state back to the rule. Verus proves that the final
+charge equals the measured span times the extra copy count.
 For example, width `008` adds the suffix `_b8` to `copy`, so an existing
 `copy_b8` prevents publication even in a different module.
 [The export-name rule](bootstrap/decl.omega) handles the export outcome
@@ -2756,14 +2757,15 @@ violates that contract. Independent tests check the actual spellings and
 order. Rust initializes the index and formats diagnostics.
 
 The [prefix rule](bootstrap/expr.omega) requests the next byte, SSA word,
-path token or decimal digit at its exact position. The first request can
-finish immediately. Paths of different lengths, empty decimals and exhausted
-sequences require no item read. After each reply, the rule selects the next
-position or stops at the first difference or invalid digit. Rust reads only
-the requested item and carries the accumulated decimal value. [Verus](src/ir.rs)
-checks every requested position against both lengths and compares the
-complete prefix. [Verus](src/syntax.rs) checks the whole path and number
-against their respective definitions.
+or path token at its exact position. Paths of different lengths and
+exhausted sequences require no item read. After each reply, the rule
+advances or stops at the first difference. [Verus](src/ir.rs) checks the
+requested positions and the complete prefix.
+[The decimal rules](bootstrap/tokens.omega) classify the actual byte,
+then decide whether to consume it and commit its value, reject the
+token, or return the complete number. Empty tokens and overflow are
+rejected. [Verus](src/syntax.rs) checks the whole number against the
+input bytes.
 
 Binding names use [the same comparison](bootstrap/terminal.omega) for
 symbol table keys, witness names, width parameters, quantifier and fold

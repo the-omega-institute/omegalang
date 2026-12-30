@@ -77,17 +77,6 @@ fn decimal_path(n: U64, c: U64) -> U64
 }
 
 
-fn decimal_append(n: U64, d: U64) -> U64
-    witness(n=12,d=3)
-    requires n <= 1844674407370955160 && d <= 9
-    ensures result == (((n + n) + (n + n)) + ((n + n) + (n + n))) + (n + n) + d
-{
-    let twice = n + n;
-    let four = twice + twice;
-    let eight = four + four;
-    return eight + twice + d;
-}
-
 // Clamp both arms before arithmetic. A failed parse has no usable digit.
 fn digit_inputs(n:U64,c:U64) -> Reg[4]
     witness(n=1844674407370955161,c=53)
@@ -101,14 +90,28 @@ fn digit_inputs(n:U64,c:U64) -> Reg[4]
         select(code<=9,code,0),select(code<=5,code,0)];
 }
 
-fn read_digit(path:U64,n:U64,d:U64,last:U64) -> Reg[2]
-    witness(path=2,n=0,d=5,last=5)
-    requires path<=2 && n<=1844674407370955160 && d<=9 && last<=5
-    ensures result==[select(path<=0,0,1),
-        select(path==1,decimal_append(n,d),select(path==2,18446744073709551610+last,0))]
+fn decimal_append(n: U64, d: U64) -> U64
+    witness(n=12,d=3)
+    requires n <= 1844674407370955160 && d <= 9
+    ensures result == (((n + n) + (n + n)) + ((n + n) + (n + n))) + (n + n) + d
 {
-    return [select(path<=0,0,1),
-        select(path==1,decimal_append(n,d),select(path==2,18446744073709551610+last,0))];
+    let twice = n + n;
+    let four = twice + twice;
+    let eight = four + four;
+    return eight + twice + d;
+}
+
+// Reject (0), consume one digit (1), or return a nonempty token (2).
+fn decimal_token(pos:U64,size:U64,prior:U64,part:Reg[4]) -> Reg[3]
+    witness(pos=2,size=3,prior=12,part=[1,12,3,3])
+    requires pos<=size && part[0]<=2 && part[1]<=1844674407370955160 && part[2]<=9 && part[3]<=5
+    ensures result[0]==select(pos==size,select(size==0,0,2),select(part[0]==0,0,1))
+        && result[1]==select(result[0]==1,1,0)
+        && result[2]==select(result[0]==1,select(part[0]==1,decimal_append(part[1],part[2]),18446744073709551610+part[3]),prior)
+{
+    let value=select(part[0]==1,decimal_append(part[1],part[2]),18446744073709551610+part[3]);
+    let action=select(pos==size,select(size==0,0,2),select(part[0]==0,0,1));
+    return [action,select(action==1,1,0),select(action==1,value,prior)];
 }
 
 // Unicode White_Space outside ASCII. The ASCII classes belong to kind.
@@ -230,20 +233,6 @@ fn procedure_step(at:U64,end:U64,split:U64,op:U64,ready:U64,seen:U64) -> Reg[3]
     let token=select(ready==0,1,select(op==seen,2,1));
     let event=select(end<=at,0,select(op<=39,token,op));
     return [event,select(split<=at,1,0),select(2<=event,at+1,at)];
-}
-
-// A field begins at the opening parenthesis (0), after a comma (1)
-// or at the result type (2 single, 3 pair). Return the result shape,
-// the two lookahead offsets and the prefix length.
-// A zero prefix reads the result type first, then checks for a witness.
-fn signature_window(prior:U64) -> Reg[4]
-    witness(prior=3) requires prior<=3
-    ensures result==[select(prior==3,1,0),select(prior==0,1,result[0]),
-        result[1]+1,select(prior<=1,result[1]+2,0)]
-{
-    let pair=select(prior==3,1,0);
-    let at=select(prior==0,1,pair);
-    return [pair,at,at+1,select(prior<=1,at+2,0)];
 }
 
 // A completed token may be borrowed only between two character
