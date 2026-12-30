@@ -1,5 +1,13 @@
 module compiler::statement;
 
+// Request the head token only when the operand or type stream is nonempty.
+fn source_head(count:U64) -> U64
+    witness(count=1) requires 0<=count
+    ensures result==select(count<=0,0,1)
+{
+    return select(count<=0,0,1);
+}
+
 // Protect the existing predicate prefix before another predicate. Use
 // the word cache only for a shared clause and restore detached clauses.
 fn clause_scope(mode:U64,detached:U64,views:U64) -> Reg[4]

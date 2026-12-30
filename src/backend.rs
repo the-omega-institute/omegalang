@@ -749,8 +749,7 @@ pub fn record_countdown(c: Countdown, start: u64, cells: &mut Vec<Cell>) -> Resu
     },
 ))]
 pub fn byte_space(kind: u64, used: usize, count: usize) -> u64 {
-    // Even a saturated total exceeds both output budgets.
-    generated_emit::omega_byte_space([kind, used.saturating_add(count) as u64]).1[0]
+    generated_emit::omega_byte_space([kind, used as u64, count as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -4583,13 +4582,12 @@ pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: [u64;2],
         (r.0 == 2) == (pos < 128 && slot < count <= 128 && raw == 64),
         (r.0 == 3) == (pos <= 128 && count <= 128 && slot == count && raw == 0),
         (r.0 == 4) == (pos <= 128 && slot <= 128 && raw > 255),
-        raw > 255 || count > 128 ==> r.1 == pos && r.2 == slot,
+        pos > 128 || slot > 128 || raw > 255 || count > 128 ==> r.1 == pos && r.2 == slot,
         r.0 == 1 || r.0 == 2 ==> r.1 == pos + 1 && r.1 <= 128,
         r.0 == 1 ==> r.2 == slot,
         r.0 == 2 ==> r.2 == slot + 1 && r.2 <= count,
 ))]
 pub fn render_step(pos: usize, slot: usize, count: usize, raw: u64) -> (u8, usize, usize) {
-    if pos > 128 || slot > 128 { return (0, pos, slot); }
     let (_, [event, next, field]) = generated_emit::omega_render_step([
         pos as u64, slot as u64, count as u64, raw,
     ]);
@@ -10149,7 +10147,7 @@ fn lrat_unit<H:LratTarget>(host: &mut H, lit: i32, choice: Option<Atom>, direct:
     ensures r == if at < end && wire < stop { (at+1) as usize } else { at },
 ))]
 pub(crate) fn root_shift(at: usize, end: usize, wire: u16, stop: usize) -> usize {
-    generated_emit::omega_root_shift([at as u64, end as u64, wire as u64, stop as u64]).1[0] as usize
+    generated::omega_root_shift([at as u64, end as u64, wire as u64, stop as u64]).1[0] as usize
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
