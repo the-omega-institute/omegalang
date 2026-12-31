@@ -460,7 +460,8 @@ pub(crate) fn translate_into<D: Diagnostics,H: SourcePreparation>(src: &str, wor
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(4-phase);
         let ready = bundle_ready(!fs.is_empty(),plan.is_some(),prepared,written);
-        match bundle_stage(phase,ready) {
+        let next = bundle_stage(phase,ready);
+        match next {
             1 if fs.is_empty() => {
                 *fs = match compile_source(src,words,diag,#[cfg(verus_keep_ghost)] ordered) {
                     Ok(table) => table,
@@ -494,7 +495,7 @@ pub(crate) fn translate_into<D: Diagnostics,H: SourcePreparation>(src: &str, wor
             5 if written => break,
             _ => return Err(TranslationError::Receipt),
         }
-        phase += 1;
+        phase = next;
     }
     match plan {
         Some(p) => Ok(p),

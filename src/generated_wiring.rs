@@ -632,3 +632,17 @@ pub fn omega_witness_base(x: [u64; 2]) -> (bool, [u64; 1]) {
     (true, [t0])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 64u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (64u64 as int) - (x[0] as int);
+                r.1[0] == t0
+            },
+))]
+pub fn omega_state_bits(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 64u64);
+    let t0 = 64u64.checked_sub(x[0]).unwrap();
+    (true, [t0])
+}
+

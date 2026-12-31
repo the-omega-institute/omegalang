@@ -34,6 +34,15 @@ fn smt_node(stmt:U64,kind:U64,pred:U64) -> Reg[4]
         select(pred==1,0,wide),select(kind<=0,1,select(kind==1,2,0))];
 }
 
+// Field order is result, left, right. An addition checks the
+// first two fields and a subtraction checks the last two.
+fn smt_fields(wide:U64,failure:U64) -> Reg[3]
+    witness(wide=0,failure=2) requires wide<=2 && failure<=2
+    ensures result==[select(wide==0,0,1),select(failure==2,1,0),select(failure==2,2,1)]
+{
+    return [select(wide==0,0,1),select(failure==2,1,0),select(failure==2,2,1)];
+}
+
 fn smt_atom(kind:U64,i:U64) -> U64
     witness(kind=0,i=0) requires kind<=2 && i<=128
     ensures result==select(kind<=0,byte(i,"x@"),select(kind==1,byte(i,"(_ bv@ 64)"),byte(i,"t@")))

@@ -169,13 +169,15 @@ fn terminal(state:U64,i:U64) -> U64
 }
 
 // 0 mismatch, 1 exact end, 2 advance. A zero in the input is not EOF.
-fn probe(want:U64,seen:U64,i:U64,size:U64) -> U64
+fn probe(want:U64,seen:U64,i:U64,size:U64) -> Reg[2]
     witness(want=105,seen=105,i=0,size=11)
     requires want<=255 && seen<=255 && i<=size
-    ensures result==select(want==0,select(i==size,1,0),select(i==size,0,select(want==seen,2,0)))
+    ensures result[0]==select(want==0,select(i==size,1,0),select(i==size,0,select(want==seen,2,0)))
+        && result[1]==select(result[0]==2,select(size<=i,0,i)+1,i)
 {
     let more=select(i==size,0,select(want==seen,2,0));
-    return select(want==0,select(i==size,1,0),more);
+    let event=select(want==0,select(i==size,1,0),more);
+    return [event,select(event==2,select(size<=i,0,i)+1,i)];
 }
 
 // A number takes its token even if decoding it fails. An implicit

@@ -1658,6 +1658,9 @@ checks the query plans, model decisions and witness search transitions.
 each bit of a 64-bit model value in order. [Rust](src/scout.rs) reads the selected
 row, expands templates, matches tokens,
 stores values, invokes Bitwuzla and independently replays candidates.
+The [field plan](bootstrap/scout.omega) selects the widened expression
+and the operands of each failure comparison. The same generated cursors
+drive binding and rollback of the SSA suffix.
 On timeout it terminates and reaps the process. `launch_us` and `wait_us`
 measure launch and waiting in microseconds within the same 200 ms budget.
 These intervals alone cannot identify the cause of a delay.

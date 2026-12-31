@@ -148,7 +148,7 @@ fn differential(
     )
 }
 
-// verus-boundary c57c6eff343dca2be0b83246973f0a59509bff061ed2af8102f3b47ff6b3c2d1 Verify a finite certificate through L0 and stage its planned files.
+// verus-boundary 10081995bf75223a6f72601a7223f2a77f6bb4eda7d224140705682bb6f2545c Verify a finite certificate through L0 and stage its planned files.
 fn checked_bundle(
     f: &column::Compiled,
     dest: &Path,
@@ -158,7 +158,10 @@ fn checked_bundle(
     omegamm0_core::verify_finite(&b.ocirc, &b.witness, &b.lrat)
         .map_err(|e| format!("L0_REJECTED: {} finite {e:?}", f.name))?;
     let (seen, files) = column::finite_files(b.substitution.is_some(), *rule_written);
-    for slot in files {
+    let mut cursor = 0;
+    while let Some((index,_,_,next)) = column::node_step(0,cursor,files.len(),0) {
+        cursor = next;
+        let slot = files[index];
         let substitution = || b.substitution.as_ref().ok_or("PROOF_GAP: missing OS01 substitution");
         let data: &[u8] = match slot {
             0 => continue,

@@ -5996,6 +5996,10 @@ fn scout_model_names_are_exact_and_order_independent() {
 
 #[test]
 fn smt_schedule_preserves_absolute_definition_ids_and_empty_guard() {
+    assert_eq!(column::smt_fields(0,1),(false,0,1));
+    assert_eq!(column::smt_fields(0,2),(false,1,2));
+    assert_eq!(column::smt_fields(1,0),(true,0,1));
+    assert_eq!(column::smt_fields(2,0),(true,0,1));
     assert_eq!(column::model_word(&[b'1';64]), Some(u64::MAX));
     assert_eq!(column::model_word(&[b'0';64]), Some(0));
     for i in 0..64 {
@@ -7690,6 +7694,10 @@ fn circuit_obligations_check_independent_loop_states_and_faults() {
 
 #[test]
 fn countdown_certificates_cover_initial_state_step_and_exit() {
+    for bound in [0u64,1,2,3,4,11,1023,1024,u64::MAX] {
+        let visible = column::state_bits(bound.leading_zeros());
+        assert_eq!(visible, (0..64).filter(|bit| bound >> bit != 0).count());
+    }
     let check = omegamm0_core::verify_finite;
     let mut f = front::parse(COUNTDOWN).unwrap().remove(0);
     f.witness = vec![11];
@@ -8254,15 +8262,15 @@ fn operand_tail_rules_request_tokens_only_after_earlier_fields_pass() {
     let text_circuit = finite::encode(text).unwrap();
     let component_circuit = finite::encode(component).unwrap();
     for (input, want) in [
-        ([1,8,21,2,21], [0,0,0]),
-        ([0,65,21,2,21], [0,0,0]),
-        ([0,64,21,2,21], [32,1,0]),
-        ([0,64,0,2,21], [8,0,0]),
-        ([0,64,8,2,21], [33,2,0]),
-        ([0,64,8,0,21], [31,0,0]),
-        ([0,64,8,1,21], [34,3,0]),
-        ([0,64,8,1,0], [5,0,2]),
-        ([0,64,8,1,5], [1,3,0]),
+        ([1,8,21,2,21], [0,0,0,0]),
+        ([0,65,21,2,21], [0,0,0,0]),
+        ([0,64,21,2,21], [32,1,0,2]),
+        ([0,64,0,2,21], [8,0,0,0]),
+        ([0,64,8,2,21], [33,2,0,3]),
+        ([0,64,8,0,21], [31,0,0,0]),
+        ([0,64,8,1,21], [34,3,0,4]),
+        ([0,64,8,1,0], [5,0,2,0]),
+        ([0,64,8,1,5], [1,3,0,0]),
     ] {
         assert_eq!(native::interpret(text,&input).unwrap(), (true,want.to_vec()));
         assert_eq!(text_circuit.observe(&input).unwrap(), (true,want.to_vec()));

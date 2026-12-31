@@ -120,15 +120,16 @@ fn advance(mode:U64,n:U64,done:U64,guards:U64,depth:U64,look:U64,outer:U64,initi
 
 // Success reads both rows at i. Failure reads row zero of the single
 // normalized comparison and checks it against guard i. 0 rejects, 2 ends.
-fn guard_read(fail:U64,guards:U64,actual:U64,i:U64) -> Reg[2]
+fn guard_read(fail:U64,guards:U64,actual:U64,i:U64) -> Reg[3]
     witness(fail=0,guards=2,actual=2,i=0) requires fail<=1
     ensures result[0]==select(fail==1,select(actual==1,select(guards<=i,0,1),0),
         select(actual==guards,select(i==guards,2,select(guards<=i,0,1)),0))
         && result[1]==select(fail==1,0,i)
+        && result[2]==select(result[0]==1,select(guards<=i,0,i)+1,i)
 {
     let read=select(guards<=i,0,1);
     let action=select(fail==1,select(actual==1,read,0),select(actual==guards,select(i==guards,2,read),0));
-    return [action,select(fail==1,0,i)];
+    return [action,select(fail==1,0,i),select(action==1,select(guards<=i,0,i)+1,i)];
 }
 
 // Each side has an atom tag and its complete payload, in guard order.

@@ -801,16 +801,24 @@ impl NodeIndex {
             final(nodes)@ == old(nodes)@.take(count as int),
     ))]
     pub fn rewind(&mut self, nodes: &mut Vec<Node>, count: usize) {
-        while self.rows.len() > count {
+        let total = self.rows.len();
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(self.valid()),
-                count <= self.rows.len(),
+                count <= self.rows.len(), self.rows.len() <= total,
+                verus_proof_expr!(nodes@ == old(nodes)@),
                 verus_proof_expr!(self.rows.len() <= old(self).entries().len()),
                 verus_proof_expr!(self.entries() == old(self).entries().take(self.rows.len() as int)),
             ]);
             #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures([
+                verus_proof_expr!(self.valid() && nodes@ == old(nodes)@),
+                verus_proof_expr!(self.entries() == old(self).entries().take(count as int)),
+            ]);
+            #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((self.rows.len(),));
+            let Some(_) = operand_step(total-count,total-self.rows.len(),Walk::Reverse) else { break; };
             self.pop();
         }
         nodes.truncate(count);

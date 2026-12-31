@@ -333,10 +333,14 @@ pub fn omega_advance(x: [u64; 8]) -> (bool, [u64; 6]) {
                 let t8 = if (x[0] as int) <= (1u64 as int) { t7 as int } else { t6 as int };
                 let t9 = if (1u64 as int) <= (x[0] as int) { 0u64 as int } else { x[3] as int };
                 let t10 = if (x[0] as int) <= (1u64 as int) { t9 as int } else { x[3] as int };
-                r.1[0] == t8 && r.1[1] == t10
+                let t11 = if (x[1] as int) <= (x[3] as int) { 0u64 as int } else { x[3] as int };
+                let t12 = (t11 as int) + (1u64 as int);
+                let t13 = if (1u64 as int) <= (t8 as int) { t12 as int } else { x[3] as int };
+                let t14 = if (t8 as int) <= (1u64 as int) { t13 as int } else { x[3] as int };
+                r.1[0] == t8 && r.1[1] == t10 && r.1[2] == t14
             },
 ))]
-pub fn omega_guard_read(x: [u64; 4]) -> (bool, [u64; 2]) {
+pub fn omega_guard_read(x: [u64; 4]) -> (bool, [u64; 3]) {
     assert!(x[0] <= 1u64);
     let t0 = if x[1] <= x[3] { 0u64 } else { 1u64 };
     let t1 = if 1u64 <= x[2] { t0 } else { 0u64 };
@@ -349,7 +353,11 @@ pub fn omega_guard_read(x: [u64; 4]) -> (bool, [u64; 2]) {
     let t8 = if x[0] <= 1u64 { t7 } else { t6 };
     let t9 = if 1u64 <= x[0] { 0u64 } else { x[3] };
     let t10 = if x[0] <= 1u64 { t9 } else { x[3] };
-    (true, [t8, t10])
+    let t11 = if x[1] <= x[3] { 0u64 } else { x[3] };
+    let t12 = t11.checked_add(1u64).unwrap();
+    let t13 = if 1u64 <= t8 { t12 } else { x[3] };
+    let t14 = if t8 <= 1u64 { t13 } else { x[3] };
+    (true, [t8, t10, t14])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
