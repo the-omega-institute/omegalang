@@ -74,3 +74,47 @@ fn borrow_next(tie:U64,earlier:U64,slot:U64) -> Reg[2]
 {
     return select(tie==1,select(earlier==1,[1,slot],[0,0]),[0,0]);
 }
+
+// Query sections use a single cursor. Declarations have one leading line,
+// guards have both an opening value and a closing line, and the predicate
+// and body share the original absolute SSA numbering.
+fn query_row(phase:U64,slot:U64,start:U64,end:U64) -> Reg[3]
+    witness(phase=5,slot=2,start=2,end=5)
+    requires phase<=10 && slot<=18446744073709551614 && end<=18446744073709551613
+    ensures result==select(phase==0,[0,0,slot],
+        select(phase==1,select(slot==0,[11,0,1],select(slot<=end,[1,select(slot==0,1,slot)-1,slot+1],[0,0,slot])),
+        select(phase==4,select(slot==0,[12,0,1],
+            select(slot<=end,[4,select(slot==0,1,slot)-1,slot+1],select(slot==end+1,[13,0,slot+1],[0,0,slot]))),
+        select(9<=phase,select(slot==0,[phase,0,1],[0,0,slot]),
+        select(start<=slot,select(slot+1<=end,[phase,slot,slot+1],[0,0,slot]),[0,0,slot])))))
+{
+    let previous=select(slot==0,1,slot)-1;
+    let next=slot+1;
+    let stop=[0,0,slot];
+    let declaration=select(slot==0,[11,0,1],select(slot<=end,[1,previous,next],stop));
+    let guard=select(slot==0,[12,0,1],select(slot<=end,[4,previous,next],select(slot==end+1,[13,0,next],stop)));
+    let closing=select(slot==0,[phase,0,1],stop);
+    let list=select(start<=slot,select(next<=end,[phase,slot,next],stop),stop);
+    return select(phase==0,stop,select(phase==1,declaration,select(phase==4,guard,select(9<=phase,closing,list))));
+}
+
+// Only the body begins after the predicate prefix. A skipped section
+// has no entries; its cursor never touches the omitted storage.
+fn query_range(phase:U64,inputs:U64,split:U64,nodes:U64,premises:U64,guards:U64,checks:U64,post:U64,other:U64) -> Reg[2]
+    witness(phase=5,inputs=2,split=1,nodes=3,premises=2,guards=0,checks=1,post=1,other=0)
+    requires phase<=10 && split<=nodes
+    ensures result==[select(phase==5,split,0),select(phase==4,guards,select(phase==5,nodes,
+        select(phase==1,inputs,select(phase==2,split,select(phase==3,premises,
+        select(phase==6,checks,select(phase==7,post,select(phase==8,other,0))))))))]
+{
+    let conditions=select(phase==6,checks,select(phase==7,post,select(phase==8,other,0)));
+    let predicate=select(phase==1,inputs,select(phase==2,split,select(phase==3,premises,conditions)));
+    return [select(phase==5,split,0),select(phase==4,guards,select(phase==5,nodes,predicate))];
+}
+
+fn model_cursor(pos:U64) -> Reg[3]
+    witness(pos=63) requires pos<=64
+    ensures result==select(pos==64,[0,0,pos],[1,pos,pos+1])
+{
+    return select(pos==64,[0,0,pos],[1,pos,pos+1]);
+}

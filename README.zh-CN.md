@@ -439,6 +439,7 @@ omegamm0-cli finite --circuit "$p/decimal_append.ocirc" \
 [倒数循环](examples/countdown.omega) 缺省的见证由 Bitwuzla 搜索。每次查询限时 200 ms，模型需经编译器复算，选定的输入保存在 `report.json`。在 PATH 放入 bitwuzla，或由验证脚本下载发行包、核对摘要并使用 unzip 解压。局部检查失败后，只有复现错误的候选才会报告 `COUNTEREXAMPLE`。求解器找不到反例时仍保留原有证明缺口。
 
 [求解器规则](bootstrap/scout.omega) 按 SSA 原始操作数顺序生成两种查询。缺少见证时只查谓词前缀和前提。查反例时还要考虑守卫、正文、局部上界和两个出口。例如检查 `x + 1` 是否溢出，要比较 64 位结果和 `x`。多字加减先把操作数和传入的进借位扩展到 65 位。
+[查询游标和模型游标](bootstrap/control.omega)指定查询的每一行以及模型中每个 64 位值的读取顺序。正文沿用原 SSA 编号，空守卫仍写出初始真值。
 
 模型可以乱序返回。每个已声明的变量名必须恰好出现一次，值由 64 个二进制数字组成。第 10 号输入可写为 `x10`，而 `x00` 和 `x+0` 都会触发 `SOLVER_MODEL`。[Verus](src/backend.rs) 核对查询计划、模型判断和见证搜索步骤。[Rust](src/scout.rs) 遍历 SSA、展开模板、匹配词元、存储值、调用 Bitwuzla 并独立复算候选输入。启动和等待共用 200 毫秒预算。超时后终止并回收进程，`launch_us` 和 `wait_us` 分别给出启动与等待的微秒数。仅凭这两个时长无法确定延迟原因。
 

@@ -5975,6 +5975,54 @@ fn scout_model_names_are_exact_and_order_independent() {
 }
 
 #[test]
+fn smt_schedule_preserves_absolute_definition_ids_and_empty_guard() {
+    assert_eq!(column::model_word(&[b'1';64]), Some(u64::MAX));
+    assert_eq!(column::model_word(&[b'0';64]), Some(0));
+    for i in 0..64 {
+        let mut bits = [b'0';64];
+        bits[i] = b'1';
+        assert_eq!(column::model_word(&bits), Some(1u64 << (63-i)));
+        bits[i] = b'2';
+        assert_eq!(column::model_word(&bits), None);
+    }
+    use column::{query_range, query_row, smt_steps};
+    use front::{Atom::*, Function, Node, Op};
+    let mut f = Function {
+        inputs: 2,
+        predicate_len: 1,
+        nodes: vec![
+            Node::Limb { op: Op::Sub, x: Param(0), y: Param(1), carry: Const(0), high: true },
+            Node::Binary(Op::Add, Param(0), Param(1)),
+            Node::Binary(Op::Sub, Temp(1), Param(1)),
+        ],
+        requires: vec![(Temp(0),Const(0))],
+        post: vec![(Temp(2),Param(0))],
+        ..Default::default()
+    };
+    let visit = |f: &Function, bug| {
+        let mut rows = Vec::new();
+        for phase in smt_steps(bug) {
+            let (start,end) = query_range(f, phase);
+            let mut cursor = start;
+            while let Some((op,i,next)) = query_row(phase,cursor,start,end) {
+                assert_eq!(next, cursor+1);
+                rows.push((op,i));
+                cursor = next;
+            }
+        }
+        rows
+    };
+    assert_eq!(visit(&f,false), [(11,0),(1,0),(1,1),(2,0),(3,0),(10,0)]);
+    assert_eq!(visit(&f,true), [(11,0),(1,0),(1,1),(2,0),(3,0),(12,0),(13,0),
+        (5,1),(5,2),(7,0),(9,0),(10,0)]);
+    f.guard = vec![(Param(1),Param(0)),(Const(1),Param(0))];
+    f.checks = vec![((Temp(1),Const(9)),column::Origin::Width)];
+    f.otherwise = vec![(Param(1),Const(0))];
+    assert_eq!(visit(&f,true), [(11,0),(1,0),(1,1),(2,0),(3,0),
+        (12,0),(4,0),(4,1),(13,0),(5,1),(5,2),(6,0),(7,0),(8,0),(9,0),(10,0)]);
+}
+
+#[test]
 fn scout_violation_query_preserves_widths_operand_order_and_both_exits() {
     use front::{Atom::*, Function, Node::*, Op::*};
     let limb = |op, x, y, carry, high| Limb { op, x, y, carry, high };

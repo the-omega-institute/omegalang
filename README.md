@@ -1629,7 +1629,9 @@ Model definitions may arrive in any order. Each declared name must occur
 exactly once with 64 binary digits. `x10` is valid for input 10.
 `x00` and `x+0` both fail with `SOLVER_MODEL`. [Verus](src/backend.rs)
 checks the query plans, model decisions and witness search transitions.
-[Rust](src/scout.rs) traverses SSA, expands templates, matches tokens,
+[The query and model cursors](bootstrap/control.omega) select each SSA or constraint row and
+each bit of a 64-bit model value in order. [Rust](src/scout.rs) reads the selected
+row, expands templates, matches tokens,
 stores values, invokes Bitwuzla and independently replays candidates.
 On timeout it terminates and reaps the process. `launch_us` and `wait_us`
 measure launch and waiting in microseconds within the same 200 ms budget.

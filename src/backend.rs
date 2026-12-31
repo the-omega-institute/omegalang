@@ -5744,6 +5744,49 @@ pub fn smt_steps(bug: bool) -> [u64; 10] {
     generated_scout::omega_smt_steps([bug as u64]).1
 }
 
+// Input lengths come from the actual function. The body shares the
+// predicate table and must keep its absolute definition numbers.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 10, f.predicate_len <= f.nodes.len(),
+    ensures r.0 == if phase == 5 { f.predicate_len } else { 0 },
+        r.1 == match phase {
+            1 => f.inputs, 2 => f.predicate_len, 3 => f.requires.len(),
+            4 => f.guard.len(), 5 => f.nodes.len(), 6 => f.checks.len(),
+            7 => f.post.len(), 8 => f.otherwise.len(), _ => 0,
+        },
+        r.0 <= r.1,
+))]
+pub(crate) fn query_range(f: &Compiled, phase: u64) -> (usize,usize) {
+    let [first, end] = generated_control::omega_query_range([
+        phase, f.inputs as u64, f.predicate_len as u64, f.nodes.len() as u64,
+        f.requires.len() as u64, f.guard.len() as u64, f.checks.len() as u64,
+        f.post.len() as u64, f.otherwise.len() as u64,
+    ]).1;
+    (first as usize, end as usize)
+}
+
+// Rows 11, 12 and 13 bookend the declaration list and the guard.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 10, slot < usize::MAX, end < usize::MAX - 1,
+    ensures r.is_some() ==> r.unwrap().2 == slot + 1,
+        r == if phase == 0 { None }
+            else if phase == 1 && slot == 0 { Some((11u64,0usize,1usize)) }
+            else if phase == 4 && slot == 0 { Some((12u64,0usize,1usize)) }
+            else if (phase == 1 || phase == 4) && slot <= end { Some((phase,(slot-1) as usize,(slot+1) as usize)) }
+            else if phase == 4 && slot == end + 1 { Some((13u64,0usize,(slot+1) as usize)) }
+            else if phase >= 9 && slot == 0 { Some((phase,0usize,1usize)) }
+            else if phase != 1 && phase != 4 && phase < 9 && start <= slot < end { Some((phase,slot,(slot+1) as usize)) }
+            else { None },
+))]
+pub(crate) fn query_row(phase: u64, slot: usize, start: usize, end: usize)
+    -> Option<(u64,usize,usize)>
+{
+    let [op,index,next] = generated_control::omega_query_row([
+        phase, slot as u64, start as u64, end as u64,
+    ]).1;
+    if op == 0 { None } else { Some((op,index as usize,next as usize)) }
+}
+
 // Failure 1 selects [result, x] and 2 selects [x, y] for bvult.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires !pred || matches!(node, Node::Limb { op: Op::Sub, high: true, .. }),
@@ -5805,6 +5848,73 @@ pub fn model_bit(n: u64, c: u8) -> Option<u64> {
     let (_, [ok, value]) = generated_scout::omega_model_bit([n, c as u64]);
     if ok == 1 { Some(value) } else { None }
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i <= 64,
+    ensures r == if i == 64 { None } else { Some((i,(i+1) as usize)) },
+))]
+pub(crate) fn model_cursor(i: usize) -> Option<(usize,usize)> {
+    let [more, at, next] = generated_control::omega_model_cursor([i as u64]).1;
+    if more == 0 { None } else { Some((at as usize,next as usize)) }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn model_bits(s: Seq<u8>, n: nat) -> Option<nat>
+        decreases s.len()
+    {
+        if s.len() == 0 { Some(n) }
+        else if s[0] == 48 || s[0] == 49 {
+            model_bits(s.drop_first(), 2*n + (s[0]-48) as nat)
+        } else { None }
+    }
+
+    pub open spec fn bit_limit(i: nat) -> nat
+        decreases i
+    {
+        if i == 0 { 1 } else { 2 * bit_limit((i-1) as nat) }
+    }
+
+    proof fn bit_bound(i: nat, end: nat)
+        requires i <= end,
+        ensures bit_limit(i) <= bit_limit(end),
+        decreases end
+    {
+        if i < end { bit_bound(i,(end-1) as nat); }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires bits.len() == 64,
+    ensures match r { Some(n) => model_bits(bits@,0) == Some(n as nat), None => model_bits(bits@,0).is_none() },
+))]
+pub(crate) fn model_word(bits: &[u8]) -> Option<u64> {
+    let mut i = 0;
+    let mut value = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(bits@,bits@.skip(0))); }
+    loop {
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::invariant([
+            i <= 64, bits.len() == 64,
+            verus_proof_expr!(value < bit_limit(i as nat)),
+            verus_proof_expr!(model_bits(bits@,0) == model_bits(bits@.skip(i as int),value as nat)),
+        ]);
+        #[cfg(verus_keep_ghost)]
+        verus_builtin::decreases(64-i);
+        let Some((at,next)) = model_cursor(i) else { return Some(value); };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(bit_limit(63) == 9223372036854775808) by (compute);
+            bit_bound(i as nat,63);
+            assert(ext_equal(bits@.skip(i as int).drop_first(),bits@.skip(i as int+1)));
+        }
+        value = model_bit(value,bits[at])?;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(bit_limit((i+1) as nat) == 2*bit_limit(i as nat)); }
+        i = next;
+    }
+}
+
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires state <= 4,
