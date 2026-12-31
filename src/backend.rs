@@ -976,7 +976,7 @@ fn proof_frame<'a>(out: &mut Vec<u8>, t: &ProofTemplates, form: u64,
     };
     let suffix = &decimal_bytes[at..];
     let sources = [text,tactic,suffix,&[]];
-    let fields = Fields::Parts(&sources,&frame[3..3 + frame[2] as usize]);
+    let fields = Fields::Parts(&sources,&frame[3..frame[2] as usize]);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(ext_equal(fields.values(), match form {
@@ -11689,20 +11689,20 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires row < 23,
-    ensures r[0] <= 3, ext_equal(r@.subrange(1,1+r[0]),frame_slots(row as int)),
+    ensures 1 <= r[0] <= 4, ext_equal(r@.subrange(1,r[0] as int),frame_slots(row as int)),
         r[4] == frame_decimal_count(row as int),
 ))]
 fn frame_arguments(row: usize) -> [u64;5] {
     let order = generated_rust::omega_arguments([row as u64]).1;
     #[cfg(verus_keep_ghost)]
-    proof! { assert(ext_equal(order@.subrange(1,1+order[0]),frame_slots(row as int))); }
+    proof! { assert(ext_equal(order@.subrange(1,order[0] as int),frame_slots(row as int))); }
     order
 }
 
 // Textual and decimal values follow the same generated source order.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires row < 23, order[0] <= 3,
-        ext_equal(order@.subrange(1,1+order[0]),frame_slots(row as int)),
+    requires row < 23, 1 <= order[0] <= 4,
+        ext_equal(order@.subrange(1,order[0] as int),frame_slots(row as int)),
     ensures r.is_ok() ==> row_text(t@, row as int,
         row_args(row as int, name.spec_bytes(), first@, second@), old(out)@, final(out)@),
         r.is_err() ==> final(out)@ == old(out)@,
@@ -11710,7 +11710,7 @@ fn frame_arguments(row: usize) -> [u64;5] {
 fn write_frame(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
                name: &str, first: &[u8], second: &[u8], order: [u64;5]) -> LayoutResult {
     let sources = [name.as_bytes(), first, second];
-    let args = Fields::Parts(&sources,&order[1..1 + order[0] as usize]);
+    let args = Fields::Parts(&sources,&order[1..order[0] as usize]);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(ext_equal(args.values(),row_args(row as int,name.spec_bytes(),first@,second@)));

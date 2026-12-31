@@ -873,7 +873,7 @@ pub fn omega_proof_part(x: [u64; 26]) -> (bool, [u64; 7]) {
                 let t1 = if (x[0] as int) <= (4u64 as int) { t0 as int } else { 0u64 as int };
                 let t2 = if (1u64 as int) <= (t1 as int) { 3u64 as int } else { 3u64 as int };
                 let t3 = if (1u64 as int) <= (t1 as int) { 1u64 as int } else { 2u64 as int };
-                let t4 = if (1u64 as int) <= (t1 as int) { 2u64 as int } else { 1u64 as int };
+                let t4 = if (1u64 as int) <= (t1 as int) { 5u64 as int } else { 4u64 as int };
                 let t5 = if (1u64 as int) <= (t1 as int) { 0u64 as int } else { 0u64 as int };
                 let t6 = if (1u64 as int) <= (t1 as int) { 2u64 as int } else { 3u64 as int };
                 let t7 = if (1u64 as int) <= (t1 as int) { 1u64 as int } else { 0u64 as int };
@@ -881,7 +881,7 @@ pub fn omega_proof_part(x: [u64; 26]) -> (bool, [u64; 7]) {
                 let t9 = if (x[0] as int) <= (3u64 as int) { t8 as int } else { 0u64 as int };
                 let t10 = if (1u64 as int) <= (t9 as int) { 3u64 as int } else { t2 as int };
                 let t11 = if (1u64 as int) <= (t9 as int) { 0u64 as int } else { t3 as int };
-                let t12 = if (1u64 as int) <= (t9 as int) { 1u64 as int } else { t4 as int };
+                let t12 = if (1u64 as int) <= (t9 as int) { 4u64 as int } else { t4 as int };
                 let t13 = if (1u64 as int) <= (t9 as int) { 0u64 as int } else { t5 as int };
                 let t14 = if (1u64 as int) <= (t9 as int) { 3u64 as int } else { t6 as int };
                 let t15 = if (1u64 as int) <= (t9 as int) { 0u64 as int } else { t7 as int };
@@ -889,7 +889,7 @@ pub fn omega_proof_part(x: [u64; 26]) -> (bool, [u64; 7]) {
                 let t17 = if (x[0] as int) <= (2u64 as int) { t16 as int } else { 0u64 as int };
                 let t18 = if (1u64 as int) <= (t17 as int) { 3u64 as int } else { t10 as int };
                 let t19 = if (1u64 as int) <= (t17 as int) { 4u64 as int } else { t11 as int };
-                let t20 = if (1u64 as int) <= (t17 as int) { 1u64 as int } else { t12 as int };
+                let t20 = if (1u64 as int) <= (t17 as int) { 4u64 as int } else { t12 as int };
                 let t21 = if (1u64 as int) <= (t17 as int) { 2u64 as int } else { t13 as int };
                 let t22 = if (1u64 as int) <= (t17 as int) { 3u64 as int } else { t14 as int };
                 let t23 = if (1u64 as int) <= (t17 as int) { 1u64 as int } else { t15 as int };
@@ -897,7 +897,7 @@ pub fn omega_proof_part(x: [u64; 26]) -> (bool, [u64; 7]) {
                 let t25 = if (x[0] as int) <= (1u64 as int) { t24 as int } else { 0u64 as int };
                 let t26 = if (1u64 as int) <= (t25 as int) { 3u64 as int } else { t18 as int };
                 let t27 = if (1u64 as int) <= (t25 as int) { 8u64 as int } else { t19 as int };
-                let t28 = if (1u64 as int) <= (t25 as int) { 0u64 as int } else { t20 as int };
+                let t28 = if (1u64 as int) <= (t25 as int) { 3u64 as int } else { t20 as int };
                 let t29 = if (1u64 as int) <= (t25 as int) { 3u64 as int } else { t21 as int };
                 let t30 = if (1u64 as int) <= (t25 as int) { 3u64 as int } else { t22 as int };
                 let t31 = if (1u64 as int) <= (t25 as int) { 0u64 as int } else { t23 as int };
@@ -905,7 +905,7 @@ pub fn omega_proof_part(x: [u64; 26]) -> (bool, [u64; 7]) {
                 let t33 = if (x[0] as int) <= (0u64 as int) { t32 as int } else { 0u64 as int };
                 let t34 = if (1u64 as int) <= (t33 as int) { 0u64 as int } else { t26 as int };
                 let t35 = if (1u64 as int) <= (t33 as int) { 7u64 as int } else { t27 as int };
-                let t36 = if (1u64 as int) <= (t33 as int) { 2u64 as int } else { t28 as int };
+                let t36 = if (1u64 as int) <= (t33 as int) { 5u64 as int } else { t28 as int };
                 let t37 = if (1u64 as int) <= (t33 as int) { 0u64 as int } else { t29 as int };
                 let t38 = if (1u64 as int) <= (t33 as int) { 1u64 as int } else { t30 as int };
                 let t39 = if (1u64 as int) <= (t33 as int) { 0u64 as int } else { t31 as int };
@@ -918,7 +918,7 @@ pub fn omega_proof_frame(x: [u64; 1]) -> (bool, [u64; 6]) {
     let t1 = if x[0] <= 4u64 { t0 } else { 0u64 };
     let t2 = if 1u64 <= t1 { 3u64 } else { 3u64 };
     let t3 = if 1u64 <= t1 { 1u64 } else { 2u64 };
-    let t4 = if 1u64 <= t1 { 2u64 } else { 1u64 };
+    let t4 = if 1u64 <= t1 { 5u64 } else { 4u64 };
     let t5 = if 1u64 <= t1 { 0u64 } else { 0u64 };
     let t6 = if 1u64 <= t1 { 2u64 } else { 3u64 };
     let t7 = if 1u64 <= t1 { 1u64 } else { 0u64 };
@@ -926,7 +926,7 @@ pub fn omega_proof_frame(x: [u64; 1]) -> (bool, [u64; 6]) {
     let t9 = if x[0] <= 3u64 { t8 } else { 0u64 };
     let t10 = if 1u64 <= t9 { 3u64 } else { t2 };
     let t11 = if 1u64 <= t9 { 0u64 } else { t3 };
-    let t12 = if 1u64 <= t9 { 1u64 } else { t4 };
+    let t12 = if 1u64 <= t9 { 4u64 } else { t4 };
     let t13 = if 1u64 <= t9 { 0u64 } else { t5 };
     let t14 = if 1u64 <= t9 { 3u64 } else { t6 };
     let t15 = if 1u64 <= t9 { 0u64 } else { t7 };
@@ -934,7 +934,7 @@ pub fn omega_proof_frame(x: [u64; 1]) -> (bool, [u64; 6]) {
     let t17 = if x[0] <= 2u64 { t16 } else { 0u64 };
     let t18 = if 1u64 <= t17 { 3u64 } else { t10 };
     let t19 = if 1u64 <= t17 { 4u64 } else { t11 };
-    let t20 = if 1u64 <= t17 { 1u64 } else { t12 };
+    let t20 = if 1u64 <= t17 { 4u64 } else { t12 };
     let t21 = if 1u64 <= t17 { 2u64 } else { t13 };
     let t22 = if 1u64 <= t17 { 3u64 } else { t14 };
     let t23 = if 1u64 <= t17 { 1u64 } else { t15 };
@@ -942,7 +942,7 @@ pub fn omega_proof_frame(x: [u64; 1]) -> (bool, [u64; 6]) {
     let t25 = if x[0] <= 1u64 { t24 } else { 0u64 };
     let t26 = if 1u64 <= t25 { 3u64 } else { t18 };
     let t27 = if 1u64 <= t25 { 8u64 } else { t19 };
-    let t28 = if 1u64 <= t25 { 0u64 } else { t20 };
+    let t28 = if 1u64 <= t25 { 3u64 } else { t20 };
     let t29 = if 1u64 <= t25 { 3u64 } else { t21 };
     let t30 = if 1u64 <= t25 { 3u64 } else { t22 };
     let t31 = if 1u64 <= t25 { 0u64 } else { t23 };
@@ -950,7 +950,7 @@ pub fn omega_proof_frame(x: [u64; 1]) -> (bool, [u64; 6]) {
     let t33 = if x[0] <= 0u64 { t32 } else { 0u64 };
     let t34 = if 1u64 <= t33 { 0u64 } else { t26 };
     let t35 = if 1u64 <= t33 { 7u64 } else { t27 };
-    let t36 = if 1u64 <= t33 { 2u64 } else { t28 };
+    let t36 = if 1u64 <= t33 { 5u64 } else { t28 };
     let t37 = if 1u64 <= t33 { 0u64 } else { t29 };
     let t38 = if 1u64 <= t33 { 1u64 } else { t30 };
     let t39 = if 1u64 <= t33 { 0u64 } else { t31 };
