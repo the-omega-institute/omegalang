@@ -1498,6 +1498,11 @@ back through the NAND gates and splits open inputs on those paths first.
 For `select(x<=x+1,0,1)` this prioritizes `x` even when other parameters
 come first. The same proof limits and independent LRAT check apply.
 
+[The linked chain rules](bootstrap/control.omega) admit a path triple only
+when its next node exists. They select addition followed by subtraction
+for a debit, or three subtractions for transitive order. They also choose
+the pins published for each bit. Shared path prefixes are emitted once.
+
 [Omega](bootstrap/emit.omega) requests each order lemma, debit lemma, fault,
 and reflexive goal in that order. An empty or exhausted table advances to
 the next phase. Countdown proofs go directly to their induction root.

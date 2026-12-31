@@ -86,13 +86,17 @@ impl Circuit {
     pub(crate) fn bits(&mut self, plan: &column::BitPlan, x: Wire, y: Wire, input: Wire) -> Result<(Wire, Wire)> {
         column::emit_bits(self,plan,x,y,input)?.ok_or_else(|| BAD_PLAN.into())
     }
-    // verus-boundary ef6d97985f0fdf98b27cca71c9c2b32eadc45065812f11277ae0f3cb6a45318d Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
+    // verus-boundary 17f35c2c65a4019bb2ac9b897b4e0a0d24ff39e2f6a3f9e5886344f701262af4 Derive subtraction and call bounds on the original borrow gates without adding filter assumptions.
     pub(crate) fn order_bits(&mut self, f: &column::Compiled) -> Result<Vec<OrderBit>> {
         let mut steps = Vec::new();
         let mut done = BTreeSet::new();
         let values = Values::default();
-        for (low,high) in f.proof_targets(false) {
-            let Some(path) = f.order_path(low,high) else { continue };
+        let targets = f.proof_targets(false);
+        let mut cursor = 0;
+        while let Some((index,_,_,next)) = column::node_step(0,cursor,targets.len(),0) {
+            cursor = next;
+            let (low,high) = targets[index];
+            let path = f.order_path(low,high).unwrap_or_default();
             let mut at = 0;
             while let Some((triple,next)) = column::chain_span(&path,at) {
                 let take = column::chain_edge(at,done.contains(&triple));
@@ -107,9 +111,13 @@ impl Circuit {
         }
         Ok(steps)
     }
-    // verus-boundary 2e7549583fbac2f6d7b766a9547a3627387775891b4cf10a3476150a84d14385 Resolve the existing ripple wires for each checked sum and matching subtraction.
+    // verus-boundary 148a45cf30896aab47957e3fc8edb7023f882226e1892864da8ba2f731d6bcb2 Resolve the existing ripple wires for each checked sum and matching subtraction.
     fn debit_bits(&mut self, f: &column::Compiled, values: &Values) -> Result<()> {
-        for (other,paid) in f.proof_targets(true) {
+        let targets = f.proof_targets(true);
+        let mut cursor = 0;
+        while let Some((index,_,_,next)) = column::node_step(0,cursor,targets.len(),0) {
+            cursor = next;
+            let (other,paid) = targets[index];
             let (x, y) = (values.word(other), values.word(paid));
             let rows = column::proof_chain(self, true, &x, &y, &[F;64])?;
             self.debits.extend(rows.map(column::debit_bit));

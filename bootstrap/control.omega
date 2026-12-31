@@ -175,3 +175,34 @@ fn option_step(kind:U64,state:Reg[4],value:U64,parsed:U64,count:U64) -> U64
     let rest=select(kind==3,replay,select(kind==4,diff,path));
     return select(kind==1,select(state[0]==0,1,0),select(kind==2,select(state[1]==0,2,0),rest));
 }
+
+// Request a triple only when the current path node has a successor.
+fn chain_cursor(at:U64,size:U64) -> U64
+    witness(at=1,size=4) requires 0<=at
+    ensures result==select(at<=18446744073709551614,
+        select(select(at<=18446744073709551614,at,0)+1<=size,
+        select(select(at<=18446744073709551614,at,0)+1==size,0,1),0),0)
+{
+    let safe=select(at<=18446744073709551614,at,0);
+    let next=safe+1;
+    let room=select(next<=size,select(next==size,0,1),0);
+    return select(at<=18446744073709551614,room,0);
+}
+
+// The paid path uses add, then subtract from the newly computed low
+// word. The order path uses three subtractions and each original pin.
+fn chain_run(debit:U64,low:U64,middle:U64) -> Reg[3]
+    witness(debit=1,low=4,middle=5) requires debit<=1
+    ensures result==select(debit==1,[0,low,0],[1,middle,1])
+{
+    return select(debit==1,[0,low,0],[1,middle,1]);
+}
+
+// Keep the two adjacent and the direct borrow for an order proof.
+// A debit proof instead records carry, borrow and the three split pins.
+fn chain_pins(debit:U64,p:Reg[6]) -> Reg[6]
+    witness(debit=1,p=[3,4,1,5,6,7]) requires debit<=1
+    ensures result==select(debit==1,[p[0],p[1],p[3],p[4],p[5],0],p)
+{
+    return select(debit==1,[p[0],p[1],p[3],p[4],p[5],0],p);
+}
