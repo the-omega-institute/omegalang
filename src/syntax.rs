@@ -11264,6 +11264,14 @@ pub(crate) fn apply_local(table: &mut Checks, req: Local) -> bool {
 
 #[derive(PartialEq,Debug)]
 pub(crate) enum Full { Nodes, Bounds }
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if !bound { 0int } else if !checked { 1 } else if !accepted { 2 }
+        else if fresh { 3 } else { 4 },
+))]
+pub(crate) fn publication(bound: bool, fresh: bool, checked: bool, accepted: bool) -> u64 {
+    generated_control::omega_publish_node([bound as u64,fresh as u64,checked as u64,accepted as u64]).1[0]
+}
+
 
 impl NodeIndex {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11302,10 +11310,16 @@ impl NodeIndex {
         width: Option<u16>, table: &mut Checks) -> Result<Atom,Full>
     {
         let (binding, insertion) = self.prepare_ssa(nodes,node,base,body,cache,views,retry,width);
-        let Some((a,k)) = binding else { return Err(Full::Nodes) };
-        // Admit the width bound before exposing its temporary to later lookups.
-        if !apply_local(table,Local::Width(k)) { return Err(Full::Bounds); }
-        if let Some(insertion) = insertion {
+        let fresh = insertion.is_some();
+        let action = publication(binding.is_some(),fresh,false,false);
+        if action == 0 { return Err(Full::Nodes); }
+        let (a,k) = binding.unwrap();
+        // Check the width before exposing a new temporary to later lookups.
+        let accepted = apply_local(table,Local::Width(k));
+        let action = publication(true,fresh,true,accepted);
+        if action == 2 { return Err(Full::Bounds); }
+        if action == 3 {
+            let insertion = insertion.unwrap();
             self.commit_record(nodes,node,insertion);
             #[cfg(verus_keep_ghost)]
             proof! {

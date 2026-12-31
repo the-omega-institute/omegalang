@@ -1441,6 +1441,13 @@ For a new path, Rust assembles only the planned outputs and publishes the direct
 
 Use one writer and wait for it to exit before reading. In an existing directory a failed rename triggers reverse-order restoration. If restoration also fails, the error identifies the retained staging directory. In-place updates cannot guarantee recovery from process termination or power loss.
 
+The linked [option rule](bootstrap/control.omega) admits one input and at
+most one occurrence of each mode flag. Every `--diff-test` value must be
+at least 1,000. A later valid count replaces the previous count. The shared
+[cursor](bootstrap/ssa.omega) supplies the sample number, replay word
+index, and absolute replay row number. A failure at the first row of the
+second batch reports `replay256`.
+
 ## Ordered inputs
 
 Use `build FILE --finite --replay=rows.json` with a single function. Supply a
@@ -1490,6 +1497,11 @@ depend on the comparison inputs. The compiler follows the comparison wires
 back through the NAND gates and splits open inputs on those paths first.
 For `select(x<=x+1,0,1)` this prioritizes `x` even when other parameters
 come first. The same proof limits and independent LRAT check apply.
+
+[The linked chain rules](bootstrap/control.omega) admit a path triple only
+when its next node exists. They select addition followed by subtraction
+for a debit, or three subtractions for transitive order. They also choose
+the pins published for each bit. Shared path prefixes are emitted once.
 
 [Omega](bootstrap/emit.omega) requests each order lemma, debit lemma, fault,
 and reflexive goal in that order. An empty or exhausted table advances to
@@ -2635,7 +2647,9 @@ selection, witness preparation, rendering and delivery. Each request uses
 the results that actually exist. The full compiler opens the selected replay
 input and borrows the immutable definition table to prepare optional
 witnesses in declaration order. Bootstrap keeps its supplied witnesses.
-The shared transaction rejects an incorrectly sized replacement list;
+The linked [control rules](bootstrap/control.omega) reject an incorrectly
+sized replacement list, select each witness write, and assign receipt slots.
+They also admit a new SSA slot only after its width check succeeds.
 Verus proves that each replacement applies to its original function,
 all other fields remain identical, and every delivered stream uses that
 same ordered SSA.

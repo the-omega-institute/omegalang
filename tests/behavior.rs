@@ -1857,6 +1857,24 @@ fn read_replay_rejects_invalid_rows_and_incomplete_or_trailing_input() {
 }
 
 #[test]
+fn replay_arity_failure_after_a_complete_batch_keeps_the_original_position() {
+    for (last, message) in [
+        ("[1]", "invalid length 1, expected an array of 2 unsigned words"),
+        ("[1,2,3]", "too many input words"),
+        ("[1,2,\"x\"]", "invalid type: string \"x\", expected u64"),
+    ] {
+        let input = format!("[{}{last}]", "[1,2],".repeat(256));
+        let mut calls = Vec::new();
+        let error = proof::read_replay(input.as_bytes(), 2, |start, rows| {
+            calls.push((start, rows.len()));
+            Ok(())
+        }).unwrap_err();
+        assert_eq!(calls, [(0, 256)]);
+        assert!(error.starts_with(&format!("INVALID_INPUT: replay {message} at line 1 column ")));
+    }
+}
+
+#[test]
 fn read_replay_stops_on_the_original_consumer_error() {
     let input = serde_json::to_vec(&vec![[1, 2]; 257]).unwrap();
     let mut calls = Vec::new();
@@ -18546,4 +18564,27 @@ fn selection_resumes_after_a_missing_flag_but_stops_on_a_missing_lane() {
             }
         }
     }
+}
+
+#[test]
+fn generated_commits_keep_the_original_table_until_admission() {
+    use column::{publication, receipt_slots, witness_step};
+    for fresh in [false,true] {
+        assert_eq!(publication(false,fresh,false,false),0);
+        assert_eq!(publication(true,fresh,false,false),1);
+        assert_eq!(publication(true,fresh,true,false),2);
+        assert_eq!(publication(true,fresh,true,true),if fresh { 3 } else { 4 });
+    }
+    assert_eq!(witness_step(3,0,0,false),(0,0));
+    assert_eq!(witness_step(3,2,2,true),(1,0));
+    assert_eq!(witness_step(3,4,4,true),(1,0));
+    assert_eq!(witness_step(3,3,3,true),(2,2));
+    assert_eq!(witness_step(3,3,2,false),(3,1));
+    assert_eq!(witness_step(3,3,1,true),(2,0));
+    assert_eq!(witness_step(3,3,0,false),(0,0));
+    assert_eq!(receipt_slots(0,2),Some((2,0,Some(1))));
+    assert_eq!(receipt_slots(4,1),Some((5,4,None)));
+    assert_eq!(receipt_slots(4,2),None);
+    assert_eq!(receipt_slots(5,0),None);
+    assert_eq!(receipt_slots(5,1),None);
 }

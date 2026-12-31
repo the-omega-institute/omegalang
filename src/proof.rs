@@ -98,17 +98,19 @@ impl<'de> Visitor<'de> for Row {
         write!(f, "an array of {} unsigned words", self.0)
     }
 
-    // verus-boundary c21c6f0778bf2c0ff65acf66c8b4172366335d4e6b465319f1403777d1473af8 Decode only the declared words and reject missing or additional array entries
+    // verus-boundary 7e0b3abd59f6ac7b4c60393c746fb5b38afe37543dc887b64e989edb7f4bf6da Decode only the declared words and reject missing or additional array entries
     fn visit_seq<A: SeqAccess<'de>>(
         self,
         mut seq: A,
     ) -> std::result::Result<Self::Value, A::Error> {
         let mut row = Vec::with_capacity(self.0);
-        for i in 0..self.0 {
+        let mut cursor = 0;
+        while let Some((i, _, _, next)) = column::node_step(0, cursor, self.0, 0) {
             row.push(
                 seq.next_element()?
                     .ok_or_else(|| A::Error::invalid_length(i, &self))?,
             );
+            cursor = next;
         }
         if seq.next_element::<u64>()?.is_some() {
             return Err(A::Error::custom("too many input words"));

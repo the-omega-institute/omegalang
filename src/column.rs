@@ -163,6 +163,54 @@ impl SourcePreparation for MemorySink {
         Ok(Vec::new())
     }
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 8,
+    ensures r == match kind {
+        1 => if state[0] { 0u64 } else { 1u64 },
+        2 => if state[1] { 0u64 } else { 2u64 },
+        3 => if state[2] || !value { 0u64 } else { 3u64 },
+        4 => if count.is_none() { 9u64 } else if count.unwrap() < 1000 { 10u64 } else { 4u64 },
+        7 | 8 => if state[3] { 0u64 } else { kind },
+        _ => kind,
+    },
+))]
+pub(crate) fn option_step(kind: u64, state: [bool;4], value: bool, count: Option<usize>) -> u64 {
+    generated_control::omega_option_step([
+        kind, state[0] as u64, state[1] as u64, state[2] as u64, state[3] as u64,
+        value as u64, count.is_some() as u64, count.unwrap_or(0) as u64,
+    ]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires left <= total,
+    ensures r.0 == if total == 0 { 0int } else if total != size { 1 }
+        else if left == 0 { 0 } else if present { 2 } else { 3 },
+        r.0 >= 2 ==> r.1 + 1 == left && r.1 < size,
+        r.0 < 2 ==> r.1 == 0,
+))]
+pub(crate) fn witness_step(size: usize, total: usize, left: usize, present: bool) -> (u64,usize) {
+    let [action,slot] = generated_control::omega_replace_witness([
+        size as u64, total as u64, left as u64, present as u64,
+    ]).1;
+    (action,slot as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires files <= 5, count <= 2,
+    ensures r.is_some() == (count > 0 && files + count <= 5),
+        r.is_some() ==> {
+            let (next,first,second) = r.unwrap();
+            &&& next == files + count && first == files
+            &&& second == if count == 2 { Some((files+1) as usize) } else { None }
+        },
+))]
+pub(crate) fn receipt_slots(files: usize, count: usize) -> Option<(usize,usize,Option<usize>)> {
+    let [ok,next,first,second] = generated_control::omega_receipt([files as u64,count as u64]).1;
+    if ok == 0 { return None; }
+    let extra = if second == 0 { None } else { Some(second as usize) };
+    Some((next as usize,first as usize,extra))
+}
+
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> prepared_source(old(fs)@,final(fs)@),
@@ -177,14 +225,20 @@ impl SourcePreparation for MemorySink {
 fn apply_witnesses(fs: &mut Vec<Compiled>, mut replacements: Vec<Option<Vec<u64>>>)
     -> Result<(),TranslationError>
 {
-    if replacements.is_empty() { return Ok(()); }
-    if replacements.len() != fs.len() { return Err(TranslationError::Receipt); }
+    let total = replacements.len();
+    let (first,_) = witness_step(fs.len(),total,total,false);
+    match first {
+        0 => return Ok(()),
+        1 => return Err(TranslationError::Receipt),
+        _ => (),
+    }
     #[cfg(verus_keep_ghost)]
     let original: Ghost<Seq<Option<Vec<u64>>>> = verus_exec_expr!(Ghost(replacements@));
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             replacements.len() <= fs.len(),
+            total == fs.len(),
             verus_proof_expr!(prepared_source(old(fs)@,fs@)),
             verus_proof_expr!(original@.len() == fs.len()),
             verus_proof_expr!(replacements@ == original@.take(replacements.len() as int)),
@@ -201,9 +255,14 @@ fn apply_witnesses(fs: &mut Vec<Compiled>, mut replacements: Vec<Option<Vec<u64>
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(replacements.len());
-        let Some(replacement) = replacements.pop() else { break; };
-        if let Some(witness) = replacement {
-            fs[replacements.len()].witness = witness;
+        let present = match replacements.last() { Some(v) => v.is_some(), None => false };
+        let (action,slot) = witness_step(fs.len(),total,replacements.len(),present);
+        if action == 0 { break; }
+        let replacement = replacements.pop().unwrap();
+        match action {
+            2 => fs[slot].witness = replacement.unwrap(),
+            3 => (),
+            _ => return Err(TranslationError::Receipt),
         }
     }
     Ok(())
@@ -342,11 +401,10 @@ impl OutputPlan {
                 }
             }
             if !writer.accept(&mut at,receipt) { return Err(TranslationError::Receipt); }
-            slots[files] = receipt.first as u64;
-            if receipt.count == 2 {
-                slots[files + 1] = receipt.second as u64;
-            }
-            files += receipt.count;
+            let (next,first,second) = receipt_slots(files,receipt.count).ok_or(TranslationError::Receipt)?;
+            slots[first] = receipt.first as u64;
+            if let Some(i) = second { slots[i] = receipt.second as u64; }
+            files = next;
         }
     }
 }

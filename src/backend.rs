@@ -4111,16 +4111,29 @@ impl Compiled {
         r.is_some() ==> r.unwrap().0 == (path@[0],path@[at as int],path@[at+1]) && r.unwrap().1 == at+1,
 ))]
 pub(crate) fn chain_span(path: &[Atom], at: usize) -> Option<((Atom,Atom,Atom),usize)> {
-    if at >= path.len() || at+1 == path.len() { return None; }
+    if generated_control::omega_chain_cursor([at as u64,path.len() as u64]).1[0] == 0 {
+        return None;
+    }
     let [start,mid,end] = generated_delivery::omega_chain_span([at as u64]).1;
     Some(((path[start as usize],path[mid as usize],path[end as usize]),end as usize))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if debit { [row[0],row[1],row[3],row[4],row[5],0] } else { row },
+))]
+fn chain_pins(row: ProofPins, debit: bool) -> ProofPins {
+    let [a,b,c,x,y,z] = row;
+    let [p,q,r,s,t,u] = generated_control::omega_chain_pins([
+        debit as u64,a as u64,b as u64,c as u64,x as u64,y as u64,z as u64,
+    ]).1;
+    [p as u16,q as u16,r as u16,s as u16,t as u16,u as u16]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.borrow == [row[0],row[1],row[2]], r.inputs == [row[3],row[4],row[5]],
 ))]
 pub(crate) fn order_bit(row: ProofPins) -> OrderBit {
-    let [ab,bc,ac,x,y,z] = row;
+    let [ab,bc,ac,x,y,z] = chain_pins(row,false);
     OrderBit { borrow: [ab,bc,ac], inputs: [x,y,z] }
 }
 
@@ -4128,7 +4141,7 @@ pub(crate) fn order_bit(row: ProofPins) -> OrderBit {
     ensures r == [row[0],row[1],row[3],row[4],row[5]],
 ))]
 pub(crate) fn debit_bit(row: ProofPins) -> [u16;5] {
-    let [carry,borrow,_,a,b,incoming] = row;
+    let [carry,borrow,a,b,incoming,_] = chain_pins(row,true);
     [carry,borrow,a,b,incoming]
 }
 
@@ -4772,9 +4785,10 @@ fn writer_step(module: bool, pos: usize) -> Option<Writer> {
         *final(at) == if r.is_some() { *old(at) + 1 } else { *old(at) as int },
 ))]
 fn next_output_step<T: Copy>(steps: &[Option<T>; 4], end: usize, at: &mut usize) -> Option<T> {
-    if *at >= end { return None; }
-    let step = steps[*at]?;
-    *at += 1;
+    if *at > end { return None; }
+    let (index,_,_,next) = node_step(0,*at,end,0)?;
+    let step = steps[index]?;
+    *at = next;
     Some(step)
 }
 
@@ -8947,11 +8961,12 @@ fn chain_bit<H: GateHost>(host: &mut H, i: usize, debit: bool, w: [u16;3],
         i as u64,debit as u64,w[0] as u64,w[1] as u64,w[2] as u64,
         prior[0] as u64,prior[1] as u64,prior[2] as u64,
     ]);
-    let first = if mode == 1 { add } else { sub };
+    let [first,_,_] = generated_control::omega_chain_run([mode,0,0]).1;
+    let first = [add,sub][first as usize];
     let (low,h) = emit_bits(host,first,l as u16,r as u16,x as u16)?.unwrap();
-    let left = if mode == 1 { low } else { m as u16 };
-    let k = emit_bits(host,sub,left,n as u16,y as u16)?.unwrap().1;
-    let last = if mode == 1 { 1 } else {
+    let [_,left,tail] = generated_control::omega_chain_run([mode,low as u64,m]).1;
+    let k = emit_bits(host,sub,left as u16,n as u16,y as u16)?.unwrap().1;
+    let last = if tail == 0 { 1 } else {
         emit_bits(host,sub,p as u16,q as u16,z as u16)?.unwrap().1
     };
     Ok((next as usize,[h,k,last,a as u16,b as u16,c as u16]))
@@ -8973,7 +8988,7 @@ pub(crate) fn proof_chain<H: GateHost>(host: &mut H, debit: bool, a: &[u16;64],
     let mut rows = [[1u16,1,1,1,1,1];64];
     let mut prior = [1u16,1,1,1,1,1];
     let mut i = 0usize;
-    while i < 64 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 64,
@@ -8986,12 +9001,14 @@ pub(crate) fn proof_chain<H: GateHost>(host: &mut H, debit: bool, a: &[u16;64],
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((64-i,));
-        let (next,row) = chain_bit(host,i,debit,[a[i],b[i],c[i]],prior,&add,&sub)?;
-        rows[i] = row;
+        let Some((index,_,_,_)) = node_step(0,i,64,0) else {
+            return Ok(rows);
+        };
+        let (next,row) = chain_bit(host,index,debit,[a[index],b[index],c[index]],prior,&add,&sub)?;
+        rows[index] = row;
         prior = row;
         i = next;
     }
-    Ok(rows)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
