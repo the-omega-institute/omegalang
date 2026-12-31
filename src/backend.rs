@@ -4930,7 +4930,7 @@ fn visit_key(pos: usize, item: usize, event: Option<(u64,usize)>) -> [u64;5] {
 fn same_visit_plan(a: &[u64], b: &[u64]) -> bool {
     if a.len() != b.len() { return false; }
     let mut pos = 0;
-    while pos < a.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             pos <= a.len(), a.len() == b.len(),
@@ -4938,12 +4938,14 @@ fn same_visit_plan(a: &[u64], b: &[u64]) -> bool {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(a.len()-pos);
-        if a[pos] != b[pos] { return false; }
-        pos += 1;
+        let Some((slot,_,_,next)) = node_step(0,pos,a.len(),0) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(ext_equal(a@,b@)); }
+            return true;
+        };
+        if a[slot] != b[slot] { return false; }
+        pos = next;
     }
-    #[cfg(verus_keep_ghost)]
-    proof! { assert(ext_equal(a@,b@)); }
-    true
 }
 
 #[cfg(verus_keep_ghost)]
@@ -7805,7 +7807,7 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
 ))]
 pub(crate) fn retry_compact(layout: u64, capacity: bool, last: usize, nodes: &[Node]) -> bool {
     let mut i = 0;
-    while i < nodes.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= nodes.len(),
@@ -7813,14 +7815,16 @@ pub(crate) fn retry_compact(layout: u64, capacity: bool, last: usize, nodes: &[N
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((nodes.len()-i,));
-        if matches!(nodes[i], Node::Select { .. }) {
+        let Some((slot,_,_,next)) = node_step(0,i,nodes.len(),0) else {
+            return generated_wiring::omega_retry([layout, capacity as u64, last as u64, 0]).1[0] != 0;
+        };
+        if matches!(nodes[slot], Node::Select { .. }) {
             #[cfg(verus_keep_ghost)]
             proof! { assert(nodes@[i as int] is Select); }
             return generated_wiring::omega_retry([layout, capacity as u64, last as u64, 1]).1[0] != 0;
         }
-        i += 1;
+        i = next;
     }
-    generated_wiring::omega_retry([layout, capacity as u64, last as u64, 0]).1[0] != 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7918,7 +7922,7 @@ pub(crate) fn transfer_ports<H: PortHost>(host: &mut H, sites: usize, sizes: [us
     let (actions, groups) = proof_ports(sites,sizes);
     let mut graph = None;
     let mut i = 0usize;
-    while i < 3 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 3,
@@ -7930,15 +7934,15 @@ pub(crate) fn transfer_ports<H: PortHost>(host: &mut H, sites: usize, sizes: [us
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(3usize-i);
-        match actions[i] {
+        let Some((slot,_,_,next)) = node_step(0,i,actions.len(),0) else { return Ok(graph); };
+        match actions[slot] {
             0 => return Ok(None),
             1 => host.links(groups,None)?,
             2 => graph = Some(host.checked()?),
             _ => host.links(groups,Some(graph.as_mut().unwrap()))?,
         }
-        i += 1;
+        i = next;
     }
-    Ok(graph)
 }
 
 // Both passes request exactly the same sequence of (table, row) pairs.
@@ -9811,7 +9815,7 @@ fn lrat_variable(x: i32) -> usize {
 fn lrat_restore(out: &mut Vec<usize>) {
     let mut left = 0;
     let mut right = out.len();
-    while left < right {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(out.len() == old(out).len() && left + right == out.len()),
@@ -9820,11 +9824,12 @@ fn lrat_restore(out: &mut Vec<usize>) {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((right,));
+        let Some(next) = wire_row(left as u64,right as u64) else { return; };
         right = lrat_previous(right);
         let x = out[left];
         out[left] = out[right];
         out[right] = x;
-        left += 1;
+        left = next as usize;
     }
 }
 
@@ -9850,7 +9855,7 @@ pub(crate) fn lrat_hints(clauses: &[[i32;3]], learned: &std::collections::BTreeM
         assert(ext_equal(needed@, Seq::new(wires as nat, |k:int| k == 0)));
         reveal(lrat_suffix);
     }
-    while left != 0 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             left <= trail.len(), needed.len() == wires,
@@ -9863,7 +9868,11 @@ pub(crate) fn lrat_hints(clauses: &[[i32;3]], learned: &std::collections::BTreeM
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((left,));
-        left = lrat_previous(left);
+        let Some((slot,_)) = operand_step(trail.len(),trail.len()-left,Walk::Reverse) else {
+            lrat_restore(&mut hints);
+            return hints;
+        };
+        left = slot;
         let (variable, id) = trail[left];
         let entry = learned.get(&id);
         #[cfg(verus_keep_ghost)]
@@ -9891,8 +9900,6 @@ pub(crate) fn lrat_hints(clauses: &[[i32;3]], learned: &std::collections::BTreeM
             assert(hints@ == lrat_suffix(clauses@,learned@,wires,trail@,left as int).1);
         }
     }
-    lrat_restore(&mut hints);
-    hints
 }
 
 #[cfg(verus_keep_ghost)]
@@ -9991,10 +9998,10 @@ pub(crate) fn lrat_propagate(clauses: &[[i32;3]], rows: &[[Vec<u32>;2]], units: 
     let mut q = Vec::new();
     q.extend_from_slice(units);
     let (mut phase, mut cursor) = (0,0);
-    while phase < 2 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            phase <= 2, cursor <= assumed.len(), phase != 2 || cursor == 0,
+            phase <= 1, cursor <= assumed.len(),
             verus_proof_expr!(lrat_final(assumed@,values@,if phase == 0 {cursor as int} else {assumed.len() as int})),
             values.len() == rows.len(),
             verus_proof_expr!(lrat_states(values@) && lrat_queue(q@,clauses.len())),
@@ -10005,6 +10012,12 @@ pub(crate) fn lrat_propagate(clauses: &[[i32;3]], rows: &[[Vec<u32>;2]], units: 
                 values@[lrat_var(#[trigger] assumed@[i])][0] != 1),
         ]);
         #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            cursor == 0, values.len() == rows.len(),
+            verus_proof_expr!(lrat_final(assumed@,values@,assumed.len() as int)),
+            verus_proof_expr!(lrat_states(values@) && lrat_queue(q@,clauses.len())),
+        ]);
+        #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((2-phase,assumed.len()-cursor));
         let (next,at) = lrat_advance(phase,cursor,assumed.len());
         if next == phase {
@@ -10013,8 +10026,9 @@ pub(crate) fn lrat_propagate(clauses: &[[i32;3]], rows: &[[Vec<u32>;2]], units: 
             if phase == 0 { values[i] = assigned(false,lit); }
             else { lrat_wake(&mut q,rows,i,values[i][0]); }
         }
-        phase = next;
         cursor = at;
+        if next == 2 { break; }
+        phase = next;
     }
     let mut trail = Vec::new();
     loop {
@@ -12509,9 +12523,16 @@ verus! {
     {
         assert forall|j:int| 0 <= j < s.len() implies (j < next) == (#[trigger] s[j][0] < z) by {
             if j < pending - 1 { assert(s[j][0] < s[j+1][0] <= z); }
+            else if j >= pending { assert(s[j][0] > z); }
+            else { assert(j == pending-1); }
         }
         if found { assert(s[next][0] == z); }
-        else { assert forall|j:int| 0 <= j < s.len() implies #[trigger] s[j][0] != z by {} }
+        else {
+            assert forall|j:int| 0 <= j < s.len() implies #[trigger] s[j][0] != z by {
+                if j < pending { assert(s[j][0] < z); }
+                else { assert(s[j][0] > z); }
+            }
+        }
     }
 }
 
