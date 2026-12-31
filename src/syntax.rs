@@ -837,7 +837,7 @@ fn declaration_matches(state: u64, word: &[u8]) -> bool {
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((word.len() - i,));
         let want = declaration_byte(state, i);
-        let (_, [event]) = generated_scanner::omega_probe([
+        let (_, [event,next]) = generated_scanner::omega_probe([
             want, decl_byte(word, i), i as u64, word.len() as u64,
         ]);
         if event != 2 {
@@ -847,7 +847,7 @@ fn declaration_matches(state: u64, word: &[u8]) -> bool {
             }
             return event == 1;
         }
-        i += 1;
+        i = next as usize;
     }
 }
 
@@ -3133,10 +3133,11 @@ impl<'a> Cursor<'a> {
         (r.0 == 1) == (i < guards && actual == (if fail { 1usize } else { guards })),
         (r.0 == 2) == (!fail && i == guards && actual == guards),
         r.0 <= 2, r.1 == if fail { 0usize } else { i },
+        r.2 == if r.0 == 1 { i + 1 } else { i as int },
 ))]
-fn guard_read(fail: bool, guards: usize, actual: usize, i: usize) -> (u64,usize) {
-    let [action,slot] = generated_body::omega_guard_read([fail as u64,guards as u64,actual as u64,i as u64]).1;
-    (action,slot as usize)
+fn guard_read(fail: bool, guards: usize, actual: usize, i: usize) -> (u64,usize,usize) {
+    let [action,slot,next] = generated_body::omega_guard_read([fail as u64,guards as u64,actual as u64,i as u64]).1;
+    (action,slot as usize,next as usize)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -3153,11 +3154,11 @@ pub fn success_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)]) -> bool {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((guard.len() - i,));
-        let (action,slot) = guard_read(false,guard.len(),actual.len(),i);
+        let (action,slot,next) = guard_read(false,guard.len(),actual.len(),i);
         match action {
             1 => {
                 if !same_bound(guard[i], actual[slot]) { return false; }
-                i += 1;
+                i = next;
             }
             action => return action == 2,
         }
@@ -3174,7 +3175,7 @@ pub fn success_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)]) -> bool {
                 !(read(guard@[i as int].0) <= read(guard@[i as int].1)),
 ))]
 pub fn failure_guard(guard: &[(Atom, Atom)], actual: &[(Atom, Atom)], i: usize) -> bool {
-    let (action,slot) = guard_read(true,guard.len(),actual.len(),i);
+    let (action,slot,_) = guard_read(true,guard.len(),actual.len(),i);
     action == 1 && same_bound(guard[i],actual[slot])
 }
 

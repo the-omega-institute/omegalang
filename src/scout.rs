@@ -139,7 +139,7 @@ fn query(f: &Function, bug: bool) -> String {
     text
 }
 
-// verus-boundary 831b6476ffd37cd19937a30eb06370f7ea3c73f221f8d9765ac563b36ecf94c8 Match generated model delimiters and store exactly one checked word per input.
+// verus-boundary 8da968e9fba01d07a31f160e04212ac5bb16aa46d4c31e06350d39c0e95d1121 Match generated model delimiters and store exactly one checked word per input.
 fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
     let bad = "SOLVER_MODEL: malformed or incomplete output";
     let tokens = [1, 2, 3, 4, 5, 6, 7].map(|k| expand(omega_model_text, k, &[]));
@@ -157,8 +157,7 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
         };
         let more = lines.peek().is_some();
         match column::model_line(state, token, reply.status == Some(0), more, filled == inputs) {
-            1 => state = 1,
-            2 => state = 2,
+            next @ (1 | 2) => state = next,
             3 => {
                 let (name, bits) = field.and_then(|s| s.strip_suffix(&tokens[4]))
                     .and_then(|s| s.split_once(&tokens[6])).ok_or(bad)?;

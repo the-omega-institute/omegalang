@@ -11228,7 +11228,8 @@ pub(crate) fn construct_bundle<H: BundleHost>(host: &mut H, bad: &str) -> Result
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(4-phase);
         let ready = bundle_ready(built.is_some(),public.is_some(),graph.is_some(),proof.is_some());
-        match bundle_stage(phase,ready) {
+        let next = bundle_stage(phase,ready);
+        match next {
             1 => built = Some(host.lower()?),
             2 => {
                 let Some(b) = built.as_ref() else { return Err(bad.to_owned()); };
@@ -11255,13 +11256,12 @@ pub(crate) fn construct_bundle<H: BundleHost>(host: &mut H, bad: &str) -> Result
             }
             _ => return Err(bad.to_owned()),
         }
-        if phase == 4 { return Err(bad.to_owned()); }
         #[cfg(verus_keep_ghost)]
         proof! {
             let order = seq![1u64,2,3,4,5];
-            assert(ext_equal(order.take(phase as int).push((phase+1) as u64),order.take(phase+1)));
+            assert(ext_equal(order.take(phase as int).push(next),order.take(next as int)));
         }
-        phase += 1;
+        phase = next;
     }
 }
 
