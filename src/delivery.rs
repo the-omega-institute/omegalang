@@ -1,6 +1,7 @@
 //! Public artifact names decoded from the generated delivery table.
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+use super::generated_interval;
 
 // Host binding for public paths. The generated row determines every byte.
 #[cfg(not(verus_keep_ghost))]
@@ -24,11 +25,14 @@ pub(super) mod generated_delivery;
 pub(crate) const REPLAY_ROWS: usize = 256;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures (r == 1) == (0 < count <= REPLAY_ROWS && start + count <= usize::MAX),
-        r <= 1,
+    ensures (r.0 == 1) == (0 < count <= REPLAY_ROWS && start + count <= usize::MAX),
+        r.0 <= 1,
+        r.1 == if r.0 == 1 { start + count } else { start as int },
 ))]
-fn replay_span(start: usize, count: usize) -> u64 {
-    generated_delivery::omega_replay_span([count as u64,(usize::MAX-start) as u64]).1[0]
+fn replay_span(start: usize, count: usize) -> (u64,usize) {
+    let valid = generated_delivery::omega_replay_span([count as u64,(usize::MAX-start) as u64]).1[0];
+    let end = if valid == 1 { replay_cursor(start,count,count,0).label } else { start };
+    (valid,end)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -36,7 +40,8 @@ fn replay_span(start: usize, count: usize) -> u64 {
         r.is_some() ==> r.unwrap() == start + count,
 ))]
 pub(crate) fn replay_next(start: usize, count: usize) -> Option<usize> {
-    if replay_span(start,count) == 1 { Some(start+count) } else { None }
+    let (valid,end) = replay_span(start,count);
+    if valid == 1 { Some(end) } else { None }
 }
 
 pub(crate) enum ReplayBatchStep {
@@ -56,14 +61,14 @@ pub(crate) enum ReplayBatchStep {
         else { ReplayBatchStep::Send((start + count) as usize,eof) }),
 ))]
 pub(crate) fn replay_batch_step(start: usize, count: usize, eof: bool) -> ReplayBatchStep {
-    let valid = replay_span(start,count);
+    let (valid,end) = replay_span(start,count);
     let [action] = generated_delivery::omega_replay_batch([
         start as u64,count as u64,eof as u64,valid,
     ]).1;
     match action {
         0 => ReplayBatchStep::Read,
-        1 => ReplayBatchStep::Send(start+count,false),
-        2 => ReplayBatchStep::Send(start+count,true),
+        1 => ReplayBatchStep::Send(end,false),
+        2 => ReplayBatchStep::Send(end,true),
         3 => ReplayBatchStep::End,
         4 => ReplayBatchStep::Empty,
         _ => ReplayBatchStep::Limit,
@@ -90,7 +95,8 @@ pub(crate) fn replay_cursor(start: usize, pos: usize, count: usize, reply: u64) 
     let [next,clear,read,retain] = generated_delivery::omega_replay_cursor([
         pos as u64,count as u64,reply,
     ]).1;
-    ReplayCursor { label: start + next as usize, next: next as usize,
+    let [label,_] = generated_interval::omega_full_sum([start as u64,0,next,0,0,0]).1;
+    ReplayCursor { label: label as usize, next: next as usize,
         clear: clear == 1, read: read == 1, retain: retain == 1 }
 }
 
@@ -160,13 +166,15 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires slot < 10, i <= 128,
-    ensures (r != 0) == (i < output_name_spec(slot as int).len()),
-        r == if i < output_name_spec(slot as int).len() {
+    ensures r.1 == i + 1,
+        (r.0 != 0) == (i < output_name_spec(slot as int).len()),
+        r.0 == if i < output_name_spec(slot as int).len() {
         output_name_spec(slot as int)[i as int]
     } else { 0u8 },
 ))]
-pub(crate) fn output_name_byte(slot: usize, i: u64) -> u8 {
-    generated_delivery::omega_file_names([i]).1[slot] as u8
+fn output_name_step(slot: usize, i: u64) -> (u8,u64) {
+    let row = generated_delivery::omega_file_names([i]).1;
+    (row[slot] as u8,row[10])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -185,14 +193,14 @@ pub(crate) fn output_name_bytes(slot: usize) -> Vec<u8> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((129-i,));
-        let byte = output_name_byte(slot, i);
+        let (byte,next) = output_name_step(slot, i);
         if byte == 0 {
             #[cfg(verus_keep_ghost)]
             proof! { assert(ext_equal(bytes@,output_name_spec(slot as int))); }
             return bytes;
         }
         bytes.push(byte);
-        i += 1;
+        i = next;
         #[cfg(verus_keep_ghost)]
         proof! { assert(ext_equal(bytes@,output_name_spec(slot as int).take(i as int))); }
     }

@@ -1,15 +1,15 @@
 module compiler::delivery;
 
 // Stable public destinations in output-plan order. A zero ends a row.
-fn file_names(i:U64) -> Reg[10]
+fn file_names(i:U64) -> Reg[11]
     witness(i=0) requires i<=128
     ensures result==[byte(i,"replay"),byte(i,"finite"),byte(i,"module.rs"),
         byte(i,"driver.rs"),byte(i,"target.mm0"),byte(i,"proof.mm1"),
-        byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")]
+        byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json"),i+1]
 {
     return [byte(i,"replay"),byte(i,"finite"),byte(i,"module.rs"),
         byte(i,"driver.rs"),byte(i,"target.mm0"),byte(i,"proof.mm1"),
-        byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json")];
+        byte(i,"proof.mmb"),byte(i,"impl.rs"),byte(i,"native"),byte(i,"report.json"),i+1];
 }
 
 fn charge_rest(left:U64) -> U64
@@ -70,6 +70,7 @@ fn statement_commit(bind:U64,lookup:U64,trailer:U64) -> U64
         select(trailer==0,2,select(trailer==1,4,5)));
 }
 
+
 // Reply 0 begins the part, 1 commits an appended row, and 2 defers it.
 // Return the next cursor, whether to clear recorded cells, whether to
 // read again in this part, and whether a continuation remains.
@@ -87,7 +88,6 @@ fn replay_cursor(pos:U64,count:U64,reply:U64) -> Reg[4]
     let retain=select(next==count,0,1);
     return [next,clear,select(reply==2,0,retain),retain];
 }
-
 // Select the definition name (0) or the absolute replay label (1).
 // After naming, keep a pending replay (0), reject shape (1), reject
 // arity (2), read the definition witness (3), or read the replay (4).
@@ -147,6 +147,7 @@ fn row_loop(guard:U64,x:Nat[128],step:Nat[128],inv:U64,exit:U64) -> Reg[9]
     return countdown_result(guard,x[0],step[0],inv,exit,next);
 }
 
+
 // The file reader and proof interface share this bound. Room is the
 // number of machine indices left after the first row's absolute label.
 fn replay_span(count:U64,room:U64) -> U64
@@ -156,7 +157,6 @@ fn replay_span(count:U64,room:U64) -> U64
 {
     return select(1<=count,select(count<=256,select(count<=room,1,0),0),0);
 }
-
 // Read one row (0), send and continue (1), send and stop (2), stop at
 // EOF (3), reject an empty file (4), or reject a range (5).
 fn replay_batch(start:U64,count:U64,eof:U64,span:U64) -> U64

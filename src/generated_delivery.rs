@@ -84,10 +84,11 @@ use vstd::prelude::*;
                 let t75 = if (x[0] as int) <= (2u64 as int) { 112u64 as int } else { t74 as int };
                 let t76 = if (x[0] as int) <= (1u64 as int) { 101u64 as int } else { t75 as int };
                 let t77 = if (x[0] as int) <= (0u64 as int) { 114u64 as int } else { t76 as int };
-                r.1[0] == t5 && r.1[1] == t11 && r.1[2] == t20 && r.1[3] == t26 && r.1[4] == t36 && r.1[5] == t45 && r.1[6] == t54 && r.1[7] == t61 && r.1[8] == t66 && r.1[9] == t77
+                let t78 = (x[0] as int) + (1u64 as int);
+                r.1[0] == t5 && r.1[1] == t11 && r.1[2] == t20 && r.1[3] == t26 && r.1[4] == t36 && r.1[5] == t45 && r.1[6] == t54 && r.1[7] == t61 && r.1[8] == t66 && r.1[9] == t77 && r.1[10] == t78
             },
 ))]
-pub fn omega_file_names(x: [u64; 1]) -> (bool, [u64; 10]) {
+pub fn omega_file_names(x: [u64; 1]) -> (bool, [u64; 11]) {
     assert!(x[0] <= 128u64);
     let t0 = if x[0] <= 5u64 { 121u64 } else { 0u64 };
     let t1 = if x[0] <= 4u64 { 97u64 } else { t0 };
@@ -167,7 +168,8 @@ pub fn omega_file_names(x: [u64; 1]) -> (bool, [u64; 10]) {
     let t75 = if x[0] <= 2u64 { 112u64 } else { t74 };
     let t76 = if x[0] <= 1u64 { 101u64 } else { t75 };
     let t77 = if x[0] <= 0u64 { 114u64 } else { t76 };
-    (true, [t5, t11, t20, t26, t36, t45, t54, t61, t66, t77])
+    let t78 = x[0].checked_add(1u64).unwrap();
+    (true, [t5, t11, t20, t26, t36, t45, t54, t61, t66, t77, t78])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
