@@ -7844,6 +7844,15 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
     Ok((out,flag))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mark <= 7,
+    ensures r == if layout != 1 || !capacity || last != u16::MAX { 0u64 }
+        else if mark == 7 { 1 } else if mark == 6 { 2 } else { 0 },
+))]
+fn retry_step(layout: u64, capacity: bool, last: usize, mark: u64) -> u64 {
+    generated_wiring::omega_retry([layout,capacity as u64,last as u64,mark]).1[0]
+}
+
 // Consulted only on a failed lowering. The capacity diagnostic alone
 // also covers invalid input dimensions and predicate prefixes.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7851,22 +7860,27 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
         (exists|i:int| 0 <= i < nodes.len() && (#[trigger] nodes@[i]) is Select),
 ))]
 pub(crate) fn retry_compact(layout: u64, capacity: bool, last: usize, nodes: &[Node]) -> bool {
+    if retry_step(layout,capacity,last,7) != 1 { return false; }
     let mut i = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= nodes.len(),
+            i <= nodes.len(), layout == 1, capacity, last == u16::MAX as usize,
             verus_proof_expr!(forall|k:int| 0 <= k < i ==> !(#[trigger] nodes@[k] is Select)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((nodes.len()-i,));
-        let Some((slot,_,_,next)) = node_step(0,i,nodes.len(),0) else {
-            return generated_wiring::omega_retry([layout, capacity as u64, last as u64, 0]).1[0] != 0;
-        };
-        if matches!(nodes[slot], Node::Select { .. }) {
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(nodes@[i as int] is Select); }
-            return generated_wiring::omega_retry([layout, capacity as u64, last as u64, 1]).1[0] != 0;
+        let Some((slot,_,_,next)) = node_step(0,i,nodes.len(),0) else { return false; };
+        let mark = nodes[slot].ordered().0;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert((mark == 6) == (nodes@[i as int] is Select)); }
+        if retry_step(layout,capacity,last,mark) == 2 { return true; }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(!(nodes@[i as int] is Select));
+            assert forall|k:int| 0 <= k < next implies !(#[trigger] nodes@[k] is Select) by {
+                if k < i { assert(!(nodes@[k] is Select)); }
+            }
         }
         i = next;
     }

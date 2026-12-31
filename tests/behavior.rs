@@ -9720,6 +9720,12 @@ fn selector_capacity_keeps_a_fitting_layout_and_retries_only_a_full_one() {
         }
         assert!(column::retry_compact(1,true,65535,&f.nodes));
         assert!(!column::retry_compact(1,true,65535,&[]));
+        let add = column::Node::Binary(column::Op::Add,column::Atom::Param(0),column::Atom::Const(1));
+        assert!(!column::retry_compact(1,true,65535,&[add;64]));
+        let select = f.nodes.iter().copied().find(|node| matches!(node,column::Node::Select { .. })).unwrap();
+        let mut late = vec![add;64];
+        late.push(select);
+        assert!(column::retry_compact(1,true,65535,&late));
         assert!(!column::retry_compact(1,true,65534,&f.nodes));
         assert!(!column::retry_compact(1,false,65535,&f.nodes));
         assert!(!column::retry_compact(2,true,65535,&f.nodes));

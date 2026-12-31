@@ -114,13 +114,16 @@ fn circuit_path(looped:U64) -> Reg[5]
     return [select(looped==1,2,1),select(looped==1,4,3),5,6,select(looped==1,2,1)];
 }
 
-// Only the first layout can request a fresh, compact selector graph.
-fn retry(layout:U64,capacity:U64,last:U64,choice:U64) -> U64
-    witness(layout=1,capacity=1,last=65535,choice=1)
-    requires capacity<=1 && choice<=1
-    ensures result==select(layout==1,select(capacity==1,select(last==65535,choice,0),0),0)
+// Only the first layout can search at capacity. Mark 7 opens the scan
+// and the selector mark 6 admits the compact layout.
+fn retry(layout:U64,capacity:U64,last:U64,mark:U64) -> U64
+    witness(layout=1,capacity=1,last=65535,mark=6)
+    requires capacity<=1 && mark<=7
+    ensures result==select(layout==1,select(capacity==1,select(last==65535,
+        select(mark==7,1,select(mark==6,2,0)),0),0),0)
 {
-    return select(layout==1,select(capacity==1,select(last==65535,choice,0),0),0);
+    let action=select(mark==7,1,select(mark==6,2,0));
+    return select(layout==1,select(capacity==1,select(last==65535,action,0),0),0);
 }
 
 // No sites keep the original graph. Otherwise collect the private roots
