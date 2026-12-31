@@ -14267,8 +14267,9 @@ verus! {
         {
             let ps = params.push(ty);
             let ns = names.push(name);
+            reveal(Symbols::<_>::formal_rows);
+            assert(ps.len() == params.len() + 1);
             assert(self.formal_rows(ns,ps,false)) by {
-                reveal(Symbols::<_>::formal_rows);
                 assert forall|i:int| 0 <= i < ps.len() implies {
                     &&& input_type(#[trigger] ps[i])
                     &&& self.keys@[i]@ == ns[i].spec_bytes()
@@ -14282,6 +14283,9 @@ verus! {
                         assert(input_row(params,i,prior.values@[i],false));
                     } else {
                         assert(i == params.len());
+                        assert(ps[i] == ty && ns[i] == name);
+                        assert(self.keys@[i] == self.keys@.last());
+                        assert(self.values@[i] == self.values@.last());
                         assert(self.keys@[i]@ == name.spec_bytes());
                         assert(self.values@[i].lanes.len() == 0);
                     }
@@ -14772,6 +14776,7 @@ impl<'a> Cursor<'a> {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn read_signature_row(&mut self, types: &Symbols<Type>, table: &mut Symbols<Value>,
         binding: Option<(&[u8],u64)>, used: bool, prior: u64,
         names: &mut Vec<&'a str>, params: &mut Vec<Type>,

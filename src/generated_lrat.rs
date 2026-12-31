@@ -170,14 +170,16 @@ pub fn omega_units(x: [u64; 2]) -> (bool, [u64; 5]) {
                 let t6 = (x[1] as int) + (1u64 as int);
                 let t7 = if (x[2] as int) <= (t6 as int) { 4u64 as int } else { t5 as int };
                 let t8 = if (x[2] as int) <= (1u64 as int) { x[2] as int } else { t7 as int };
-                let t9 = (x[2] as int) + (1u64 as int);
-                let t10 = if (x[2] as int) <= (t1 as int) { t9 as int } else { x[2] as int };
-                let t11 = (x[0] as int) + (x[2] as int);
-                let t12 = (t11 as int) + (1u64 as int);
-                r.1[0] == t8 && r.1[1] == t10 && r.1[2] == t12
+                let t9 = if (x[2] as int) <= (1u64 as int) { 2u64 as int } else { x[2] as int };
+                let t10 = (t9 as int) - (2u64 as int);
+                let t11 = (x[2] as int) + (1u64 as int);
+                let t12 = if (x[2] as int) <= (t1 as int) { t11 as int } else { x[2] as int };
+                let t13 = (x[0] as int) + (x[2] as int);
+                let t14 = (t13 as int) + (1u64 as int);
+                r.1[0] == t8 && r.1[1] == t12 && r.1[2] == t14 && r.1[3] == t10
             },
 ))]
-pub fn omega_cnf_step(x: [u64; 3]) -> (bool, [u64; 3]) {
+pub fn omega_cnf_step(x: [u64; 3]) -> (bool, [u64; 4]) {
     assert!(x[0] <= 65533u64 && x[1] <= 65533u64 && x[2] <= 65537u64);
     let t0 = x[1].checked_add(2u64).unwrap();
     let t1 = x[1].checked_add(3u64).unwrap();
@@ -188,11 +190,13 @@ pub fn omega_cnf_step(x: [u64; 3]) -> (bool, [u64; 3]) {
     let t6 = x[1].checked_add(1u64).unwrap();
     let t7 = if x[2] <= t6 { 4u64 } else { t5 };
     let t8 = if x[2] <= 1u64 { x[2] } else { t7 };
-    let t9 = x[2].checked_add(1u64).unwrap();
-    let t10 = if x[2] <= t1 { t9 } else { x[2] };
-    let t11 = x[0].checked_add(x[2]).unwrap();
-    let t12 = t11.checked_add(1u64).unwrap();
-    (true, [t8, t10, t12])
+    let t9 = if x[2] <= 1u64 { 2u64 } else { x[2] };
+    let t10 = t9.checked_sub(2u64).unwrap();
+    let t11 = x[2].checked_add(1u64).unwrap();
+    let t12 = if x[2] <= t1 { t11 } else { x[2] };
+    let t13 = x[0].checked_add(x[2]).unwrap();
+    let t14 = t13.checked_add(1u64).unwrap();
+    (true, [t8, t12, t14, t10])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

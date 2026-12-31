@@ -257,16 +257,3 @@ fn root_shift(at:U64,end:U64,wire:U64,stop:U64) -> U64
     return select(end<=at,at,select(stop<=wire,at,next));
 }
 
-// A logic plan has four pairs, a compact borrow has five and
-// a bit plan has seven triples after its two output fields.
-fn gate_step(kind:U64,i:U64) -> Reg[4]
-    witness(kind=2,i=3)
-    requires kind<=2 && i<=7
-    ensures result==[select(i<=select(kind==0,3,select(kind==1,4,6)),1,0),
-        i+1,select(kind==0,3,4)+i,select(kind==2,2+(i+i)+i,i+i)]
-{
-    let last=select(kind==0,3,select(kind==1,4,6));
-    let base=select(kind==0,3,4);
-    let pair=i+i;
-    return [select(i<=last,1,0),i+1,base+i,select(kind==2,2+pair+i,pair)];
-}

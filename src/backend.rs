@@ -6778,10 +6778,12 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
     }
     let mut slots = [0,a,b,0,0,0,0];
     let mut last: usize = 2;
+    let mut row = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            2 <= last, last <= 6, op <= 3,
+            2 <= last, last <= 6, row <= 4, op <= 3,
+            verus_proof_expr!(last == row + 2),
             verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
             verus_proof_expr!(gate_prefix(p,slots,last as int,host.levels())),
             verus_proof_expr!(correct(p,op,a,b,host.levels()[a as int],host.levels()[b as int])),
@@ -6791,7 +6793,7 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((6-last,));
-        let Some((i,slot,_)) = gate_step(0,last-2) else {
+        let Some((_,lhs,rhs,slot,next,_)) = gate_step(0,row) else {
             let z = slots[last];
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -6806,8 +6808,8 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
             }
             return Ok(z);
         };
-        let l = p[i];
-        let r = p[i+1];
+        let l = p[lhs];
+        let r = p[rhs];
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(l <= last && r <= last) by {
@@ -6826,6 +6828,7 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
         #[cfg(verus_keep_ghost)]
         let before = slots;
         last = slot;
+        row = next;
         slots[last] = z;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -6838,15 +6841,20 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
     requires kind <= 2, i <= 7,
     ensures r.is_some() == (i < (if kind == 0 { 4int } else if kind == 1 { 5 } else { 7 })),
         r.is_some() ==> {
-            let (offset,slot,next) = r.unwrap();
+            let (offset,left,right,slot,next,last) = r.unwrap();
             &&& next == i+1
             &&& slot == i + (if kind == 0 { 3int } else { 4 })
             &&& offset == (if kind == 2 { 2+3*i } else { 2*i })
+            &&& left == offset + (if kind == 2 { 1int } else { 0 })
+            &&& right == left+1
+            &&& last + 1 == slot
         },
 ))]
-fn gate_step(kind: u64, i: usize) -> Option<(usize,usize,usize)> {
-    let [read,next,slot,offset] = generated::omega_gate_step([kind,i as u64]).1;
-    if read == 0 { None } else { Some((offset as usize,slot as usize,next as usize)) }
+fn gate_step(kind: u64, i: usize) -> Option<(usize,usize,usize,usize,usize,usize)> {
+    let [read,next,slot,offset,left,right,last] = generated_proof_bits::omega_gate_step([kind,i as u64]).1;
+    if read == 0 { None } else {
+        Some((offset as usize,left as usize,right as usize,slot as usize,next as usize,last as usize))
+    }
 }
 
 /// A pair may only read input slots or already produced wires.
@@ -7458,7 +7466,7 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((5-i,));
-        let Some((offset,slot,next)) = gate_step(1,i) else {
+        let Some((offset,lhs,rhs,slot,next,_)) = gate_step(1,i) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let t = host.levels();
@@ -7471,7 +7479,7 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
         proof! {
             assert(1 <= p[2*i] < 4+i && 1 <= p[2*i+1] < 4+i);
         }
-        let z = host.nand(s[p[offset] as usize],s[p[offset+1] as usize])?;
+        let z = host.nand(s[p[lhs] as usize],s[p[rhs] as usize])?;
         #[cfg(verus_keep_ghost)]
         let before = s;
         s[slot] = z;
@@ -7557,31 +7565,31 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
     -> Result<Option<(u16,u16)>,String>
 {
     let mut slots = [1,x,y,input,1,1,1,1,1,1,1];
-    let mut next: usize = 4;
+    let mut row = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
-            4 <= next, next <= 11,
+            row <= 7,
             verus_proof_expr!(slots[0] == 1 && slots[1] == x && slots[2] == y && slots[3] == input),
-            verus_proof_expr!(forall|j:int| 4 <= j < next ==>
+            verus_proof_expr!(forall|j:int| 4 <= j < row + 4 ==>
                 #[trigger] filled(*p,slots,j,host.levels())),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((11-next,));
-        let Some((i,slot,after)) = gate_step(2,next-4) else {
+        verus_builtin::decreases((7-row,));
+        let Some((i,lhs,rhs,slot,after,last)) = gate_step(2,row) else {
             if generated::omega_bit_action([4,p[0],p[1],10]).1[0] == 5 { return Ok(None); }
             #[cfg(verus_keep_ghost)]
             proof! { filled_bits(*p,slots,host.levels()); }
             return Ok(Some((slots[p[0] as usize],slots[p[1] as usize])));
         };
-        let l = p[i+1];
-        let r = p[i+2];
-        let (_, [op]) = generated::omega_bit_action([p[i],l,r,(next-1) as u64]);
+        let l = p[lhs];
+        let r = p[rhs];
+        let (_, [op]) = generated::omega_bit_action([p[i],l,r,last as u64]);
         if op == 5 {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(ordered_gates(*p) ==> p[i as int] <= 4 && l < next && r < next);
+                assert(ordered_gates(*p) ==> p[i as int] <= 4 && l < slot && r < slot);
             }
             return Ok(None);
         }
@@ -7593,11 +7601,11 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
         slots[slot] = out;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|j:int| 4 <= j < next+1 implies #[trigger] filled(*p,slots,j,host.levels()) by {
-                if j < next { assert(filled(*p,before,j,host.levels())); }
+            assert forall|j:int| 4 <= j < slot+1 implies #[trigger] filled(*p,slots,j,host.levels()) by {
+                if j < slot { assert(filled(*p,before,j,host.levels())); }
             }
         }
-        next = 4+after;
+        row = after;
     }
 }
 
@@ -9480,13 +9488,14 @@ pub(crate) fn circuit_cnf(inputs: u16, gates: &[(u16,u16)], filter: u16, bad: u1
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((gates.len()+4-at,));
-        let (_, [action,next,z]) = generated_lrat::omega_cnf_step([inputs as u64,gates.len() as u64,at as u64]);
+        let (_, [action,next,z,slot]) =
+            generated_lrat::omega_cnf_step([inputs as u64,gates.len() as u64,at as u64]);
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<[i32;3]>> = verus_exec_expr!(Ghost(table.clauses@));
         match action {
             5 => return table,
             4 => {
-                let (a,b) = gates[at-2];
+                let (a,b) = gates[slot as usize];
                 table.cnf_nand(a,b,z as u16);
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(cnf_gate(table.clauses@,at-2,inputs as int,gates@[at-2])); }
@@ -10464,10 +10473,13 @@ impl<T: Copy> LratStack<T> {
     ))]
     pub(crate) fn lrat_return(&mut self, child: usize) -> LratReturn<T> {
         let depth = self.frames.len();
-        let (prior,saved) = if depth > 0 {
-            let frame = self.frames[depth-1];
-            (frame.first,frame.seen)
-        } else { (0,0) };
+        let (top,prior,saved) = match probe(1,depth,0) {
+            Probe::Listed(i) => {
+                let frame = self.frames[i];
+                (i,frame.first,frame.seen)
+            }
+            _ => (0,0,0),
+        };
         let result = resume(depth,prior,child);
         let action = match result {
             Resume::Invalid => 0, Resume::Done(_) => 1,
@@ -10479,8 +10491,8 @@ impl<T: Copy> LratStack<T> {
         match (step,result) {
             (1,Resume::Done(id)) => LratReturn::Root(id),
             (2,Resume::Negative(first)) => {
-                let frame = self.frames[depth-1];
-                self.frames[depth-1] = LratFrame { first, ..frame };
+                let frame = self.frames[top];
+                self.frames[top] = LratFrame { first, ..frame };
                 self.comparisons.truncate(keep as usize);
                 self.assumed[width as usize] = frame.lit;
                 LratReturn::Sibling(frame.negative)

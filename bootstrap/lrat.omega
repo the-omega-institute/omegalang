@@ -57,16 +57,17 @@ fn units(filter:U64,bad:U64) -> Reg[5]
 
 // Visit false, true, each gate, filter and violation. Tags 0..3
 // select a unit, 4 emits a NAND triple, 5 stops without advancing.
-fn cnf_step(inputs:U64,gates:U64,at:U64) -> Reg[3]
+fn cnf_step(inputs:U64,gates:U64,at:U64) -> Reg[4]
     witness(inputs=1,gates=1,at=2)
     requires inputs<=65533 && gates<=65533 && at<=65537
     ensures result==[select(at<=1,at,select(at<=gates+1,4,
         select(at==gates+2,2,select(at==gates+3,3,5)))),
-        select(at<=gates+3,at+1,at),inputs+at+1]
+        select(at<=gates+3,at+1,at),inputs+at+1,select(at<=1,2,at)-2]
 {
     let tail=select(at==gates+2,2,select(at==gates+3,3,5));
     let tag=select(at<=1,at,select(at<=gates+1,4,tail));
-    return [tag,select(at<=gates+3,at+1,at),inputs+at+1];
+    let slot=select(at<=1,2,at)-2;
+    return [tag,select(at<=gates+3,at+1,at),inputs+at+1,slot];
 }
 
 // Unit queue membership and the exact occurrence-list prefix.
