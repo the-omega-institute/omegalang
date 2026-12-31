@@ -230,3 +230,13 @@ fn token_span(first:U64,after:U64) -> Reg[2]
     let end=select(after<=127,1,select(after<=191,0,1));
     return [select(begin==1,end,0),kind(first)];
 }
+
+// Place a decimal group and select the active suffix, before and after a sign.
+fn decimal_place(at:U64,count:U64,sign:U64) -> Reg[4]
+    witness(at=40,count=2,sign=1)
+    requires 2<=at && at<=40 && 1<=count && count<=2 && sign<=1
+    ensures result==[at-1,at-2,at-count,select((at-count)<=0,1,at-count)-sign]
+{
+    let first=at-count;
+    return [at-1,at-2,first,select(first<=0,1,first)-sign];
+}

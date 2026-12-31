@@ -4595,9 +4595,10 @@ pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: [u64;2],
                     frame_text(op,a as int,b as int,c as int,child.2 as int,_digit as int,
                         frame.0,frame.1,frame.3 as int);
                 }
+                let Some((slot, _, _, next)) = node_step(0,d,64,0) else { return Err(TermError::Terminal); };
                 write_term_frame(frame, false, expected, actual);
-                stack[d] = frame;
-                d += 1;
+                stack[slot] = frame;
+                d = next;
                 state = child;
                 #[cfg(verus_keep_ghost)]
                 proof! {
