@@ -9965,12 +9965,12 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires phase <= 2, at <= end,
-    ensures at == end ==> r.0 == phase+1 && r.1 == 0,
-        at < end ==> r.0 == phase && r.1 == at+1,
+    ensures at == end ==> r.0 == phase+1 && r.1 == 0 && r.2 == 0,
+        at < end ==> r.0 == phase && r.1 == at+1 && r.2 == phase+1,
 ))]
-fn lrat_advance(phase: u64, at: usize, end: usize) -> (u64,usize) {
-    let (_, [next,left]) = generated_lrat::omega_queue([phase, (end-at) as u64]);
-    (next, if next == phase { end-left as usize } else { 0 })
+fn lrat_advance(phase: u64, at: usize, end: usize) -> (u64,usize,u64) {
+    let [next,cursor,request] = generated_lrat::omega_queue([phase,at as u64,end as u64]).1;
+    (next,cursor as usize,request)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -10032,11 +10032,11 @@ pub(crate) fn lrat_propagate(clauses: &[[i32;3]], rows: &[[Vec<u32>;2]], units: 
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((2-phase,assumed.len()-cursor));
-        let (next,at) = lrat_advance(phase,cursor,assumed.len());
-        if next == phase {
+        let (next,at,request) = lrat_advance(phase,cursor,assumed.len());
+        if request != 0 {
             let lit = assumed[cursor];
             let i = lrat_variable(lit);
-            if phase == 0 { values[i] = assigned(false,lit); }
+            if request == 1 { values[i] = assigned(false,lit); }
             else { lrat_wake(&mut q,rows,i,values[i][0]); }
         }
         cursor = at;
@@ -10056,8 +10056,8 @@ pub(crate) fn lrat_propagate(clauses: &[[i32;3]], rows: &[[Vec<u32>;2]], units: 
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((verus_proof_expr!(lrat_free(values@)),q.len()-cursor));
-        let (next,at) = lrat_advance(2,cursor,q.len());
-        if next == 3 { return Err(values); }
+        let (_,at,request) = lrat_advance(2,cursor,q.len());
+        if request == 0 { return Err(values); }
         let id = q[cursor] as usize;
         cursor = at;
         let row = clauses[id];
@@ -10559,7 +10559,7 @@ fn lrat_unit<H:LratTarget>(host: &mut H, lit: i32, choice: Option<Atom>, direct:
     -> Result<(),LratError>
 {
     let hints = host.propagate(&[lit]);
-    let id = match learn(if direct {3} else {1},hints.is_ok(),choice.is_some()) {
+    let id = match learn(false,direct,hints.is_ok(),choice.is_some()) {
         1 => lrat_record(host,&[lit],hints.unwrap(),0)?,
         2 => lrat_search(host,&[lit],LratSource::Choice(choice.unwrap()),&[])?,
         _ => return Ok(()),
@@ -10616,7 +10616,7 @@ fn lrat_rotate(bits: &[u16], stop: usize) -> Vec<u16> {
 ))]
 fn lrat_reflexive<H:LratTarget>(host: &mut H) -> Result<(),LratError> {
     let Some((goal,word)) = host.comparison() else { return Err(LratError::Reason) };
-    if learn(2,host.propagate(&[goal as i32]).is_ok(),false) != 3 { return Ok(()); }
+    if learn(true,false,host.propagate(&[goal as i32]).is_ok(),false) != 3 { return Ok(()); }
     let mut bit = 0;
     loop {
         #[cfg(verus_keep_ghost)]
@@ -10726,12 +10726,11 @@ pub fn root_limits(first: u16, inputs: u16) -> (usize, usize) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= mode <= 3,
-    ensures r == (if mode == 2 { if conflict { 0int } else { 3 } }
-        else if conflict { 1 } else if mode == 1 && choice { 2 } else { 0 }),
+    ensures r == (if reflexive { if conflict { 0int } else { 3 } }
+        else if conflict { 1 } else if !direct && choice { 2 } else { 0 }),
 ))]
-pub fn learn(mode: u64, conflict: bool, choice: bool) -> u64 {
-    generated_lrat::omega_learn([mode, conflict as u64, choice as u64]).1[0]
+fn learn(reflexive: bool, direct: bool, conflict: bool, choice: bool) -> u64 {
+    generated_lrat::omega_learn([reflexive as u64, direct as u64, conflict as u64, choice as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
