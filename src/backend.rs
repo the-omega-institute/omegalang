@@ -12,6 +12,7 @@ use super::delivery::{countdown_row,generated_delivery,proof_result,proof_row_pl
 #[path = "generated_interval.rs"]
 pub mod generated_interval;
 use super::generated_program;
+use super::generated_control;
 #[path = "generated_rust.rs"]
 pub mod generated_rust;
 #[path = "generated_lrat.rs"]
@@ -5854,6 +5855,60 @@ pub fn sample_pick(mode: u64, lo: u64, hi: u64) -> Option<(bool, u64)> {
 ))]
 pub fn sample_path(a: Atom) -> u64 {
     generated_scout::omega_sample_path([key(a).0]).1[0]
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mode <= 5, slot <= count, reply <= 3, stream <= 1,
+    ensures r == if mode == 0 { [0u64,0,0,0,0] }
+        else if reply == 3 {
+            if slot == count { [2u64,slot as u64,slot as u64,guards as u64,stream] }
+            else { [1u64,slot as u64,(slot+1) as u64,guards as u64,stream] }
+        } else if reply == 1 { [3u64,slot as u64,slot as u64,guards as u64,stream] }
+        else if reply == 2 { [4u64,0,0,0,1] }
+        else { [5u64,slot as u64,slot as u64,guards as u64,stream] },
+))]
+pub(crate) fn draw_step(mode: u64, slot: usize, count: usize, reply: u64, guards: usize, stream: u64) -> [u64;5] {
+    generated_control::omega_draw([mode,slot as u64,count as u64,reply,guards as u64,stream]).1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == matches!(node,Node::Limb { .. }),
+        match (node,r) {
+            (Node::Limb { x,y,carry, .. }, Some((a,b,write_y,write_x,older))) => {
+                &&& (a,b) == (x,y)
+                &&& write_y == match y { Atom::Param(j) => Some(j), _ => None }
+                &&& write_x == match x { Atom::Param(j) => Some(j), _ => None }
+                &&& older == match carry { Atom::Temp(j) if j < index => Some(j), _ => None }
+            },
+            (_, None) => true,
+            _ => false,
+        },
+))]
+pub(crate) fn sample_borrow(node: Node, index: usize)
+    -> Option<(Atom,Atom,Option<usize>,Option<usize>,Option<usize>)>
+{
+    let (tag,x,y,carry,_) = node.ordered();
+    let (source,j) = key(carry);
+    let (xa,x_slot) = key(x);
+    let (ya,y_slot) = key(y);
+    let [read,write_y,write_x,follow] =
+        generated_control::omega_borrow([tag,xa,ya,source,index as u64,j]).1;
+    if read == 0 {
+        return None;
+    }
+    let y_slot = if write_y == 1 { Some(y_slot as usize) } else { None };
+    let x_slot = if write_x == 1 { Some(x_slot as usize) } else { None };
+    let older = if follow == 1 { Some(j as usize) } else { None };
+    Some((x,y,y_slot,x_slot,older))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if tie { earlier } else { None },
+))]
+pub(crate) fn sample_borrow_next(tie: bool, earlier: Option<usize>) -> Option<usize> {
+    let [follow,slot] = generated_control::omega_borrow_next([
+        tie as u64, earlier.is_some() as u64, earlier.unwrap_or(0) as u64,
+    ]).1;
+    if follow == 1 { Some(slot as usize) } else { None }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

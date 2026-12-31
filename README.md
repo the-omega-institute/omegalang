@@ -18,6 +18,8 @@ Opening a 65th level reports the delimiter's byte offset.
 eight-byte ASCII block or one quoted byte. They also specify how many
 bytes are readable at the current position. Rust copies those bytes
 into a zero-padded buffer, and Verus checks each byte against the source.
+[Token delivery](bootstrap/control.omega) admits the completed span and
+sets the exact next cursor and depth, or ends the stream when no token remains.
 
 [Text rules](bootstrap/text.omega) read the first scalar and its width
 from a four-byte source window. For example, the scanner skips three
@@ -1416,8 +1418,10 @@ the coverage check.
 [Verus](src/backend.rs) checks the decisions for each interval, word and
 case. [sample_pick](bootstrap/interval.omega) uses the same saturating step as the interval checker.
 [Rust](src/native.rs) advances the fixed random stream, computes the
-full-width remainder, stores the lanes and
-traverses constraints. It independently evaluates the predicates and
+full-width remainder and stores the lanes. The linked [draw schedule](bootstrap/control.omega)
+selects the next slot and the guard-free retry stream. It also requests
+each earlier borrow word and identifies which input slots to write back.
+The host independently evaluates the predicates and
 executes the case for comparison with native and finite outputs.
 
 ## Build and check

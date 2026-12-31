@@ -12744,6 +12744,42 @@ fn sampling_propagates_endpoints_and_refuses_impossible_rows() {
 }
 
 #[test]
+fn token_delivery_keeps_only_complete_spans_and_advances_once() {
+    use column::token_delivery;
+    assert_eq!(token_delivery(false, false, 7, 0, 0, 8, 4096, 64), [0,7,7,0]);
+    assert_eq!(token_delivery(true, true, 7, 8, 10, 11, 4095, 64), [1,8,10,64]);
+    for (admit, start, end, used, depth) in [
+        (false, 8,10,0,1), (true, 6,10,0,1), (true, 8,8,0,1),
+        (true, 8,7,0,1), (true, 8,12,0,1), (true, 8,10,4096,1), (true, 8,10,0,65),
+    ] {
+        assert_eq!(token_delivery(true, admit, 7, start, end, 11, used, depth),
+            [2,start as u64,7,0]);
+    }
+}
+
+#[test]
+fn sampling_uses_generated_slots_and_restarts_only_the_replay_stream() {
+    use column::{draw_step, sample_borrow, sample_borrow_next};
+    use front::{Atom::*,Node,Op};
+    assert_eq!(draw_step(0,0,3,3,2,0), [0,0,0,0,0]);
+    assert_eq!(draw_step(5,1,3,3,2,0), [1,1,2,2,0]);
+    assert_eq!(draw_step(5,3,3,3,2,0), [2,3,3,2,0]);
+    assert_eq!(draw_step(5,3,3,2,2,0), [4,0,0,0,1]);
+    assert_eq!(draw_step(5,0,3,3,0,1), [1,0,1,0,1]);
+    assert_eq!(draw_step(5,3,3,1,0,1), [3,3,3,0,1]);
+    assert_eq!(draw_step(5,3,3,0,0,1), [5,3,3,0,1]);
+    let limb = |x,y,carry| Node::Limb { op:Op::Sub, x, y, carry, high:true };
+    assert_eq!(sample_borrow(limb(Param(2),Const(7),Temp(4)),5),
+        Some((Param(2),Const(7),None,Some(2),Some(4))));
+    assert_eq!(sample_borrow(limb(Const(7),Param(2),Temp(5)),5),
+        Some((Const(7),Param(2),Some(2),None,None)));
+    assert_eq!(sample_borrow(Node::Binary(Op::Add,Param(0),Param(1)),5),None);
+    assert_eq!(sample_borrow_next(false,Some(4)),None);
+    assert_eq!(sample_borrow_next(true,Some(4)),Some(4));
+    assert_eq!(sample_borrow_next(true,None),None);
+}
+
+#[test]
 fn sampling_follows_equal_high_words_and_leaves_ordered_tails_alone() {
     use column::sample_word;
     assert_eq!(sample_word(8, 7, 9, 6), (8, 7, false));
