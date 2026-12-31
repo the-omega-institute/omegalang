@@ -581,7 +581,7 @@ impl column::BundleHost for BundleSource<'_> {
     }
 }
 
-// verus-boundary c993b07b1bfdd38e1fe0436bb16b61f6dfb7a534fafe8ad3bbfceda4f60a059b Bind the circuit traversal to the current SSA and retain the generated proof roots and witness.
+// verus-boundary 88d65704f8404d7dd4b99cfb6ee4388aa6f59e21b0988ffe1e4e00eb39ccada7 Bind the circuit traversal to the current SSA and retain the generated proof roots and witness.
 fn lowered(f: &column::Compiled) -> Result<Lowered> {
     let mut c = Circuit::default();
     let (path, witness) = column::circuit_path(&f.witness, f.countdown.is_some());
@@ -591,7 +591,10 @@ fn lowered(f: &column::Compiled) -> Result<Lowered> {
     let (mut filter, mut active, mut bad) = (0, 0, 0);
     let mut values = Values::default();
     let mut state = None;
-    for op in path {
+    let mut cursor = 0;
+    while let Some((slot,_,_,next)) = column::node_step(0,cursor,path.len(),0) {
+        cursor = next;
+        let op = path[slot];
         match op {
             1 => {
                 (filter, active, values) = match c.lower(f) {

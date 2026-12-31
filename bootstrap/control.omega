@@ -206,3 +206,43 @@ fn chain_pins(debit:U64,p:Reg[6]) -> Reg[6]
 {
     return select(debit==1,[p[0],p[1],p[3],p[4],p[5],0],p);
 }
+
+// A call reads a symbol, a qualified path or the definition itself.
+// A width reads the active binding or a decimal literal. The reply
+// belongs to the selected phase. A terminal answer has no next phase.
+fn resolution(call:U64,request:U64) -> U64
+    witness(call=1,request=4) requires call<=1 && request<=5
+    ensures result==select(call==1,
+        select(request==5,1,select(request==3,2,select(request==4,3,0))),
+        select(request==3,1,select(request==4,2,0)))
+{
+    let lookup=select(request==5,1,select(request==3,2,select(request==4,3,0)));
+    let number=select(request==3,1,select(request==4,2,0));
+    return select(call==1,lookup,number);
+}
+
+// An assumption prefix fits the search stack. A successful write must
+// supply a fresh reason, including the first write after reason zero.
+fn search_entry(width:U64,prior:U64,child:U64) -> Reg[2]
+    witness(width=128,prior=7,child=8) requires 0<=width
+    ensures result==[select(width<=128,1,0),select(child<=prior,0,1)]
+{
+    return [select(width<=128,1,0),select(child<=prior,0,1)];
+}
+
+// With no live wires the first input is the start of the sweep.
+fn root_begin(empty:U64,wire:U64) -> U64
+    witness(empty=0,wire=7) requires empty<=1
+    ensures result==select(empty==1,3,select(3<=wire,wire,0))
+{
+    return select(empty==1,3,select(3<=wire,wire,0));
+}
+
+// Empty and inverted wire intervals never issue a request.
+fn wire_row(at:U64,end:U64) -> Reg[2]
+    witness(at=1,end=3) requires 0<=at
+    ensures result==select(end<=at,[0,at],[1,select(at<=18446744073709551614,at,0)+1])
+{
+    let next=select(at<=18446744073709551614,at,0)+1;
+    return select(end<=at,[0,at],[1,next]);
+}

@@ -362,8 +362,9 @@ The [literal rule](bootstrap/statement.omega) requests the left token first.
 Only a valid left operand and a complete shift request the count at offset
 2. Each request carries its next stage. A successful literal returns the
 exact number of tokens to consume. The [number rule](bootstrap/decl.omega)
-returns an exact width binding
-before requesting decimal input. With `B=2`, both operands of `B << B`
+returns an exact width binding before requesting decimal input. The linked
+[resolution rule](bootstrap/control.omega) selects the phase receiving
+each lookup reply, both for numbers and for qualified calls. With `B=2`, both operands of `B << B`
 come from the binding and the expression gives 8. The layout rules reject
 counts above 63 and check the value against the mask for the bits that will
 remain. For example, shifting by 1 accepts values up to `2^63-1`.
@@ -1491,6 +1492,18 @@ For `x-(y+1)`, an unrelated tag can appear first or be returned unchanged.
 The search starts with the first relevant word, high bit first. It then
 visits other relevant words in descending wire order and can still use
 any remaining open input in the clauses. The full filter stays in force.
+The linked [search rules](bootstrap/control.omega) choose the default
+root when the live list is empty, admit at most 128 assumptions and
+require each writer reply to carry a strictly newer clause ID. The
+generated cursor chooses each candidate in the reverse fallback sweep.
+
+The [gate cursor](bootstrap/column.omega) supplies the instruction offset
+and destination slot for logic, compact borrow and bit plans. Generated
+cursors also walk the wiring ranges, word bits and public outputs.
+For [NAND substitution](bootstrap/rewrite.omega) the generated rules
+classify public roots and original inputs, visit the gate dependencies
+backward and rebuild surviving wires in order. L0 checks the images
+before publication.
 
 At a leaf of a nested selection, an unresolved call obligation can still
 depend on the comparison inputs. The compiler follows the comparison wires

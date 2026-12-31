@@ -94,6 +94,8 @@ fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
             stage,reply as u64,fallback as u64];
         assert_eq!(call_request(slot,range,path,stage,reply,fallback), (action,index));
         assert_eq!(circuit.observe(&words).unwrap(), (true,vec![action,index as u64]));
+        let phase = match action { 5 => 1, 3 => 2, 4 => 3, _ => 0 };
+        assert_eq!(column::resolution(true,action), phase);
     };
     let edges = [0, 1, 2, 3, 4095, 4096, 4097, usize::MAX];
     for first in edges {
@@ -7103,6 +7105,10 @@ fn lrat_search_preserves_known_tests_and_rejects_bad_sources_or_writes() {
     assert_eq!(run(&mut Host { fail: true, ..Default::default() }),Err(Record("write refused".into())));
     assert_eq!(lrat_search(&mut host,&[12],Bits(false,0,0),&[]),Err(Conflict));
     assert_eq!(lrat_search(&mut host,&[12],Bits(false,1,0),&[]),Err(Reason));
+    assert_eq!(lrat_search(&mut host,&[12;128],Bits(false,0,0),&[]),Err(Conflict));
+    assert_eq!(lrat_search(&mut host,&[12;129],Bits(false,0,0),&[]),Err(Width));
+    assert_eq!(column::search_entry(128,usize::MAX-1,usize::MAX),(true,true));
+    assert_eq!(column::search_entry(129,usize::MAX,usize::MAX),(false,false));
 }
 
 #[test]
@@ -7430,6 +7436,13 @@ fn circuit_obligations_visit_exact_ranges_and_stop_at_the_first_error() {
     let mut full = Trace(Vec::new(), 0);
     column::run_wires(&mut full, &plan).unwrap();
     assert_eq!(full.0, expected);
+    let mut end = Trace(Vec::new(), 0);
+    column::run_wires(&mut end, &[
+        1, u64::MAX, u64::MAX, 2, 3,
+        3, 2, 1, 4, 5,
+        5, u64::MAX-1, u64::MAX, 6, 7,
+    ]).unwrap();
+    assert_eq!(end.0, [(5, u64::MAX-1, 6, 7)]);
     for n in 1..=expected.len() {
         let mut failed = Trace(Vec::new(), n);
         assert_eq!(column::run_wires(&mut failed, &plan).unwrap_err(), "full");
@@ -8587,6 +8600,9 @@ fn literal_requests_choose_only_the_needed_token_and_number_source() {
         (2, false, false, 0, [0, 0]),
     ] {
         assert_eq!(column::number_request(stage, present, hit, value), expected);
+        assert_eq!(column::resolution(false,expected[0]), match expected[0] {
+            3 => 1, 4 => 2, _ => 0,
+        });
         assert_eq!(number.observe(&[stage, present as u64, hit as u64, value]).unwrap(),
             (true, expected.to_vec()));
     }
@@ -10651,6 +10667,9 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
 #[test]
 fn proof_search_falls_back_to_open_inputs_once_the_path_is_exhausted() {
     use column::{probe, Probe::*};
+    assert_eq!(column::root_begin(true,0),3);
+    assert_eq!(column::root_begin(false,2),0);
+    assert_eq!(column::root_begin(false,u16::MAX),u16::MAX);
     assert_eq!(probe(0, 0, 0), Choice);
     for n in [1, 2, 64, 65535] {
         assert_eq!(probe(1, n, 0), Listed(n - 1));
@@ -10662,6 +10681,8 @@ fn proof_search_falls_back_to_open_inputs_once_the_path_is_exhausted() {
     lists[6][0].push(2);
     lists[8] = [vec![3],vec![4]];
     lists[11][1].push(5);
+    assert_eq!(column::open_input(&lists,&[[1,1];12],12,12),None);
+    assert_eq!(column::open_input(&lists,&[[1,1];12],11,12),Some(11));
     for kind in [1, 2] {
         for end in [0, 1, 2, 3] { assert_eq!(probe(kind, 0, end), Empty); }
         let mut values = [[1, 1]; 12];
@@ -18180,11 +18201,16 @@ fn layout_stream_keeps_opaque_fields_and_rejects_nonbytes() {
 
 #[test]
 fn os01_reverse_walk_preserves_shared_inputs_and_consumes_every_site() {
-    use column::{REBUILD, replacement_modes};
+    use column::{REBUILD, replacement_demand, replacement_modes};
     // Wire 11 keeps the first private negation alive. The second is unused.
     let gates = [(3, 3), (3, 5), (6, 6), (4, 4), (4, 8), (9, 9), (5, 10)];
     let a = [7, 3, 5, 6, 7];
     let b = [10, 4, 8, 9, 10];
+    assert_eq!(replacement_demand(5,12,&[],&[]),Some(vec![REBUILD;12]));
+    assert!(replacement_demand(5,12,&[a,b],&[0]).is_none());
+    assert!(replacement_demand(5,12,&[a,b],&[12]).is_none());
+    let public = replacement_demand(5,12,&[a,b],&[5,11,5]).unwrap();
+    assert_eq!([public[5],public[6],public[11]],[REBUILD,0,REBUILD]);
     let mut demand = vec![REBUILD; 12];
     for z in [5, 6, 8, 9] {
         demand[z] = 0;

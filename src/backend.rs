@@ -6760,9 +6760,10 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
     }
     let mut slots = [0,a,b,0,0,0,0];
     let mut last: usize = 2;
-    while last < 6 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
+            2 <= last, last <= 6, op <= 3,
             verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
             verus_proof_expr!(gate_prefix(p,slots,last as int,host.levels())),
             verus_proof_expr!(correct(p,op,a,b,host.levels()[a as int],host.levels()[b as int])),
@@ -6772,7 +6773,21 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((6-last,));
-        let i = (last-2)*2;
+        let Some((i,slot,_)) = gate_step(0,last-2) else {
+            let z = slots[last];
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let t = host.levels();
+                assert(gate_prefix(p,slots,last as int,t));
+                assert(last == 6);
+                assert(t[z as int] == evaluate(p,t[a as int],t[b as int]));
+                assert(correct(p,op,a,b,t[a as int],t[b as int]));
+            }
+            if let Some(site) = xor_site(op,last,a,b,slots[3],slots[4],z) {
+                host.save_site(site);
+            }
+            return Ok(z);
+        };
         let l = p[i];
         let r = p[i+1];
         #[cfg(verus_keep_ghost)]
@@ -6792,26 +6807,28 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
         };
         #[cfg(verus_keep_ghost)]
         let before = slots;
-        last += 1;
+        last = slot;
         slots[last] = z;
         #[cfg(verus_keep_ghost)]
         proof! {
             extend_gate(p,before,last-1,host.levels(),z,l,r,slots);
         }
     }
-    let z = slots[last];
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        let t = host.levels();
-        assert(gate_prefix(p,slots,last as int,t));
-        assert(last == 6);
-        assert(t[z as int] == evaluate(p,t[a as int],t[b as int]));
-        assert(correct(p,op,a,b,t[a as int],t[b as int]));
-    }
-    if let Some(site) = xor_site(op,last,a,b,slots[3],slots[4],z) {
-        host.save_site(site);
-    }
-    Ok(z)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 2, i <= 7,
+    ensures r.is_some() == (i < (if kind == 0 { 4int } else if kind == 1 { 5 } else { 7 })),
+        r.is_some() ==> {
+            let (offset,slot,next) = r.unwrap();
+            &&& next == i+1
+            &&& slot == i + (if kind == 0 { 3int } else { 4 })
+            &&& offset == (if kind == 2 { 2+3*i } else { 2*i })
+        },
+))]
+fn gate_step(kind: u64, i: usize) -> Option<(usize,usize,usize)> {
+    let [read,next,slot,offset] = generated::omega_gate_step([kind,i as u64]).1;
+    if read == 0 { None } else { Some((offset as usize,slot as usize,next as usize)) }
 }
 
 /// A pair may only read input slots or already produced wires.
@@ -7094,7 +7111,7 @@ pub(crate) trait WireHost: WireTrace {
 ))]
 pub(crate) fn run_wires<H: WireHost>(host: &mut H, p: &[u64]) -> Result<(),String> {
     let mut k: usize = 0;
-    while k < p.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             k <= p.len(), k % 5 == 0, p.len() % 5 == 0,
@@ -7102,8 +7119,9 @@ pub(crate) fn run_wires<H: WireHost>(host: &mut H, p: &[u64]) -> Result<(),Strin
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((p.len()-k,));
+        let Some((_,_,_,next)) = node_step(0,k/5,p.len()/5,0) else { return Ok(()); };
         let mut i = p[k+1];
-        while i < p[k+2] {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 verus_proof_expr!(k+5 <= p.len()), k % 5 == 0, p.len() % 5 == 0,
@@ -7112,18 +7130,32 @@ pub(crate) fn run_wires<H: WireHost>(host: &mut H, p: &[u64]) -> Result<(),Strin
                     wire_calls(p@,k as int) + expand_row(p@,k as int,i as int)),
             ]);
             #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures([
+                verus_proof_expr!(host.calls() == old(host).calls() + wire_calls(p@,k+5)),
+            ]);
+            #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((u64::MAX-i,));
+            let Some(after) = wire_row(i,p[k+2]) else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(expand_row(p@,k as int,i as int) == expand_row(p@,k as int,p[k as int+2] as int));
+                    assert(ext_equal(host.calls(), old(host).calls() + wire_calls(p@,k+5)));
+                }
+                break;
+            };
             host.execute(p[k],i,p[k+3],p[k+4])?;
-            i += 1;
+            i = after;
         }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(expand_row(p@,k as int,i as int) == expand_row(p@,k as int,p[k as int+2] as int));
-            assert(ext_equal(host.calls(), old(host).calls() + wire_calls(p@,k+5)));
-        }
-        k += 5;
+        k = next*5;
     }
-    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_none() == (end <= at), r.is_some() ==> r.unwrap() == at+1,
+))]
+fn wire_row(at: u64, end: u64) -> Option<u64> {
+    let [read,next] = generated_control::omega_wire_row([at,end]).1;
+    if read == 0 { None } else { Some(next) }
 }
 
 #[cfg(verus_keep_ghost)]
@@ -7203,7 +7235,7 @@ fn read_wire_word(a: Atom, req: (u64,u64), inputs: usize, table: &[[u16;64]]) ->
     if source == 3 { return table[value as usize]; }
     let mut out = [0u16;64];
     let mut i: usize = 0;
-    while i < 64 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 64,
@@ -7216,24 +7248,26 @@ fn read_wire_word(a: Atom, req: (u64,u64), inputs: usize, table: &[[u16;64]]) ->
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((64-i,));
-        let bit = (value >> i) & 1;
+        let Some((index,_,_,next)) = node_step(0,i,64,0) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(pin_vector(a,out));
+                assert(exists|w:[u16;64]| pin_vector(a,w));
+                let actual = pins(a,table@);
+                assert forall|j:int| 0 <= j < 64 implies #[trigger] out[j] == actual[j] by {
+                    assert(routed_pin(a,j,actual[j]));
+                }
+                assert(ext_equal(out,actual));
+            }
+            return out;
+        };
+        let bit = (value >> index) & 1;
         #[cfg(verus_keep_ghost)]
         proof! { assert(bit <= 1) by(bit_vector) requires bit == ((value >> i) & 1u64); }
-        let (_, [wire]) = generated::omega_input_wire([literal,offset,i as u64,bit]);
-        out[i] = wire as u16;
-        i += 1;
+        let (_, [wire]) = generated::omega_input_wire([literal,offset,index as u64,bit]);
+        out[index] = wire as u16;
+        i = next;
     }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(pin_vector(a,out));
-        assert(exists|w:[u16;64]| pin_vector(a,w));
-        let actual = pins(a,table@);
-        assert forall|j:int| 0 <= j < 64 implies #[trigger] out[j] == actual[j] by {
-            assert(routed_pin(a,j,actual[j]));
-        }
-        assert(ext_equal(out,actual));
-    }
-    out
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7378,12 +7412,14 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
     if p[0] == 0 { return Ok(input); }
     let mut s = [0,x,y,input,0,0,0,0,0];
     let mut i: usize = 0;
-    while i < 5 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 5,
             verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
             verus_proof_expr!(s[1] == x && s[2] == y && s[3] == input),
+            verus_proof_expr!(borrow_value(p,host.levels()[x as int],host.levels()[y as int],host.levels()[input as int]) ==
+                ((host.levels()[x as int] as int) < (host.levels()[y as int] as int) + (host.levels()[input as int] as int))),
             verus_proof_expr!(1 <= p[0] <= 3 && 1 <= p[1] <= 3 && 1 <= p[2] <= 4 && 1 <= p[3] <= 4),
             verus_proof_expr!(1 <= p[4] <= 5 && 1 <= p[5] <= 5 && 1 <= p[6] <= 6 && 1 <= p[7] <= 6),
             verus_proof_expr!(1 <= p[8] <= 7 && 1 <= p[9] <= 7),
@@ -7396,17 +7432,29 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((5-i,));
+        let Some((offset,slot,next)) = gate_step(1,i) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let t = host.levels();
+                assert(s[4] > 0 && s[5] > 0 && s[6] > 0 && s[7] > 0 && s[8] > 0);
+                read_borrow(p,s,t);
+            }
+            return Ok(s[8]);
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(1 <= p[2*i] < 4+i && 1 <= p[2*i+1] < 4+i);
         }
-        let z = host.nand(s[p[2*i] as usize],s[p[2*i+1] as usize])?;
+        let z = host.nand(s[p[offset] as usize],s[p[offset+1] as usize])?;
         #[cfg(verus_keep_ghost)]
         let before = s;
-        s[4+i] = z;
+        s[slot] = z;
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(slot == 4+i && offset == 2*i && next == i+1);
             let t = host.levels();
+            assert(t[s[slot as int] as int] == !(t[s[p[offset as int] as int] as int] &&
+                t[s[p[offset as int+1] as int] as int]));
             assert forall|j:int| 4 <= j <= 4+i implies {
                 let k = 2*(j-4);
                 &&& 0 < #[trigger] s[j]
@@ -7417,15 +7465,8 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
                 if j < 4+i { assert(s[j] == before[j]); }
             }
         }
-        i += 1;
+        i = next;
     }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        let t = host.levels();
-        assert(s[4] > 0 && s[5] > 0 && s[6] > 0 && s[7] > 0 && s[8] > 0);
-        read_borrow(p,s,t);
-    }
-    Ok(s[8])
 }
 
 pub type BitPlan = [u64; 23];
@@ -7491,7 +7532,7 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
 {
     let mut slots = [1,x,y,input,1,1,1,1,1,1,1];
     let mut next: usize = 4;
-    while next < 11 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
@@ -7502,7 +7543,12 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((11-next,));
-        let i = 2+3*(next-4);
+        let Some((i,slot,after)) = gate_step(2,next-4) else {
+            if generated::omega_bit_action([4,p[0],p[1],10]).1[0] == 5 { return Ok(None); }
+            #[cfg(verus_keep_ghost)]
+            proof! { filled_bits(*p,slots,host.levels()); }
+            return Ok(Some((slots[p[0] as usize],slots[p[1] as usize])));
+        };
         let l = p[i+1];
         let r = p[i+2];
         let (_, [op]) = generated::omega_bit_action([p[i],l,r,(next-1) as u64]);
@@ -7518,19 +7564,15 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
         let out = if op == 4 { 1 } else { emit_gate(host,op as u8,left,right)? };
         #[cfg(verus_keep_ghost)]
         let before = slots;
-        slots[next] = out;
+        slots[slot] = out;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|j:int| 4 <= j < next+1 implies #[trigger] filled(*p,slots,j,host.levels()) by {
                 if j < next { assert(filled(*p,before,j,host.levels())); }
             }
         }
-        next += 1;
+        next = 4+after;
     }
-    if generated::omega_bit_action([4,p[0],p[1],10]).1[0] == 5 { return Ok(None); }
-    #[cfg(verus_keep_ghost)]
-    proof! { filled_bits(*p,slots,host.levels()); }
-    Ok(Some((slots[p[0] as usize],slots[p[1] as usize])))
 }
 
 
@@ -7649,7 +7691,7 @@ fn emit_chain<H: GateHost>(host: &mut H, a: &[u16;64], b: &[u16;64], input: u16,
     let mut out = [1u16;64];
     let plan = ripple_plan(minus,only);
     let mut i: usize = 0;
-    while i < 64 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 64,
@@ -7663,14 +7705,19 @@ fn emit_chain<H: GateHost>(host: &mut H, a: &[u16;64], b: &[u16;64], input: u16,
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((64-i,));
+        let Some((index,_,_,after)) = node_step(0,i,64,0) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(lane_weight(64) == 18446744073709551616int) by(compute); }
+            return Ok((out,flag));
+        };
         let (bit,next) = if compact {
-            (1,emit_borrow(host,a[i],b[i],flag)?)
+            (1,emit_borrow(host,a[index],b[index],flag)?)
         } else {
-            emit_bits(host,&plan,a[i],b[i],flag)?.unwrap()
+            emit_bits(host,&plan,a[index],b[index],flag)?.unwrap()
         };
         #[cfg(verus_keep_ghost)]
         let before = out;
-        out[i] = bit;
+        out[index] = bit;
         #[cfg(verus_keep_ghost)]
         proof! {
             let t = host.levels();
@@ -7690,11 +7737,8 @@ fn emit_chain<H: GateHost>(host: &mut H, a: &[u16;64], b: &[u16;64], input: u16,
             }
         }
         flag = next;
-        i += 1;
+        i = after;
     }
-    #[cfg(verus_keep_ghost)]
-    proof! { assert(lane_weight(64) == 18446744073709551616int) by(compute); }
-    Ok((out,flag))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -8107,7 +8151,7 @@ fn append_ports(out: &mut Vec<u16>, tag: u64, count: usize, yes: &[Atom], no: &[
     table: &[[u16;64]], state: Option<([u16;64],[u16;64])>)
 {
     let mut i = 0;
-    while i < count {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= count,
@@ -8122,9 +8166,10 @@ fn append_ports(out: &mut Vec<u16>, tag: u64, count: usize, yes: &[Atom], no: &[
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((count-i,));
+        let Some((index,_,_,next)) = node_step(0,i,count,0) else { return; };
         let row = match tag {
-            1 => operand_wires(yes[i],table),
-            2 => operand_wires(no[i],table),
+            1 => operand_wires(yes[index],table),
+            2 => operand_wires(no[index],table),
             3 => state.unwrap().0,
             _ => state.unwrap().1,
         };
@@ -8137,7 +8182,7 @@ fn append_ports(out: &mut Vec<u16>, tag: u64, count: usize, yes: &[Atom], no: &[
                 if k == i { assert(row == output_row(tag,k,yes@,no@,table@,state)); }
             }
         }
-        i += 1;
+        i = next;
     }
 }
 
@@ -8178,7 +8223,7 @@ pub(crate) fn public_wires(filter: u16, bad: u16, active: u16, yes: &[Atom], no:
 fn output_rows(w: &[u16]) -> Vec<Vec<u16>> {
     let mut rows: Vec<Vec<u16>> = Vec::with_capacity(w.len()/64);
     let mut pos = 0;
-    while pos < w.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             pos <= w.len(), pos % 64 == 0, w.len() % 64 == 0,
@@ -8188,12 +8233,12 @@ fn output_rows(w: &[u16]) -> Vec<Vec<u16>> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((w.len()-pos,));
+        let Some((index,_,_,next)) = node_step(0,pos/64,w.len()/64,0) else { return rows; };
         let mut row = Vec::with_capacity(64);
-        row.extend_from_slice(&w[pos..pos+64]);
+        row.extend_from_slice(&w[index*64..next*64]);
         rows.push(row);
-        pos += 64;
+        pos = next*64;
     }
-    rows
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -8252,7 +8297,7 @@ pub(crate) trait WireImages: ImageSpec {
 ))]
 pub(crate) fn map_ports<M: WireImages>(w: &mut [u16], map: &M) -> Result<(),u16> {
     let mut i = 0;
-    while i < w.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= w.len(), w.len() == old(w).len(),
@@ -8262,12 +8307,12 @@ pub(crate) fn map_ports<M: WireImages>(w: &mut [u16], map: &M) -> Result<(),u16>
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((w.len()-i,));
-        let wire = w[i];
+        let Some((index,_,_,next)) = node_step(0,i,w.len(),0) else { return Ok(()); };
+        let wire = w[index];
         let Some(image) = map.lookup(wire) else { return Err(wire); };
-        w[i] = image;
-        i += 1;
+        w[index] = image;
+        i = next;
     }
-    Ok(())
 }
 
 pub(crate) struct NodeWires {
@@ -8762,7 +8807,7 @@ fn record_exits<H: WireSink>(host: &mut H, bits: usize, ab: &[u16;64], ba: &[u16
     values: &[[u16;64]])
 {
     let mut j = 0usize;
-    while j < bits {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             bits == 64, j <= bits,
@@ -8771,8 +8816,9 @@ fn record_exits<H: WireSink>(host: &mut H, bits: usize, ab: &[u16;64], ba: &[u16
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((bits-j,));
+        let Some((index,_,_,_)) = node_step(0,j,bits,0) else { return; };
         let [next,count,first,second] = generated_wiring::omega_exit_pair([
-            j as u64,ab[j] as u64,ba[j] as u64,
+            index as u64,ab[index] as u64,ba[index] as u64,
         ]).1;
         if count >= 1 { host.record(first as u16,FaultSource::Plain,values); }
         if count == 2 { host.record(second as u16,FaultSource::Plain,values); }
@@ -9053,7 +9099,7 @@ pub(crate) fn emit_branch<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u
     let mut first = [1u16;64];
     let mut second = [1u16;64];
     let mut i: usize = 0;
-    while i < 64 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             i <= 64,
@@ -9069,12 +9115,12 @@ pub(crate) fn emit_branch<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((64-i,));
-        let (a,b) = emit_bits(host,&plan,left[i],right[i],branch)?.unwrap();
-        first[i] = a;
-        second[i] = b;
-        i += 1;
+        let Some((index,_,_,after)) = node_step(0,i,64,0) else { return Ok((first,second)); };
+        let (a,b) = emit_bits(host,&plan,left[index],right[index],branch)?.unwrap();
+        first[index] = a;
+        second[index] = b;
+        i = after;
     }
-    Ok((first,second))
 }
 
 #[cfg(verus_keep_ghost)]
@@ -9156,7 +9202,7 @@ verus! {
 ))]
 fn cnf_insert(rows: &mut Vec<[Vec<u32>;2]>, row: [i32;3], id: u32, width: usize) {
     let mut k = 0;
-    while k < width {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             id < 262144, k <= width, width <= 3,
@@ -9169,7 +9215,12 @@ fn cnf_insert(rows: &mut Vec<[Vec<u32>;2]>, row: [i32;3], id: u32, width: usize)
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((width-k,));
-        let lit = row[k];
+        let Some((slot,_,_,next)) = node_step(0,k,width,0) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { reveal_with_fuel(cnf_hits,4); }
+            return;
+        };
+        let lit = row[slot];
         let var = lrat_variable(lit);
         let side = occurrence(lit);
         #[cfg(verus_keep_ghost)]
@@ -9187,10 +9238,8 @@ fn cnf_insert(rows: &mut Vec<[Vec<u32>;2]>, row: [i32;3], id: u32, width: usize)
                 assert(lrat_queue(before@[w][b]@,(id+1) as usize));
             }
         }
-        k += 1;
+        k = next;
     }
-    #[cfg(verus_keep_ghost)]
-    proof! { reveal_with_fuel(cnf_hits,4); }
 }
 
 impl Cnf {
@@ -9323,7 +9372,7 @@ impl Cnf {
         let index = self.clauses.len();
         let mut row = [0;3];
         let mut i = 0;
-        while i < assumed.len() {
+        loop {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 i <= assumed.len(), assumed.len() <= 3,
@@ -9333,9 +9382,15 @@ impl Cnf {
                     0 < lrat_var(#[trigger] assumed@[j]) < self.incident.len() <= 65536),
             ]);
             #[cfg(verus_keep_ghost)]
+            verus_builtin::ensures([
+                verus_proof_expr!(forall|j:int| 0 <= j < 3 ==>
+                    #[trigger] row[j] == if j < assumed.len() { -(assumed@[j] as int) } else { 0int }),
+            ]);
+            #[cfg(verus_keep_ghost)]
             verus_builtin::decreases((assumed.len()-i,));
-            row[i] = learned_literal(assumed[i]);
-            i += 1;
+            let Some((slot,_,_,next)) = node_step(0,i,assumed.len(),0) else { break; };
+            row[slot] = learned_literal(assumed[slot]);
+            i = next;
         }
         self.cnf_push(row);
         if displaced(index,id) { self.learned.insert(index,id); }
@@ -9458,7 +9513,7 @@ pub(crate) fn cone_inputs(inputs: u16, gates: &[(u16,u16)], states: &[[u8;2]], r
     let mut at = 0usize;
     #[cfg(verus_keep_ghost)]
     proof! { assert(ext_equal(live@,Seq::new(states@.len(),|_:int| false))); }
-    while at < roots.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             at <= roots.len(), live.len() == states.len(),
@@ -9466,9 +9521,14 @@ pub(crate) fn cone_inputs(inputs: u16, gates: &[(u16,u16)], states: &[[u8;2]], r
             verus_proof_expr!(live@ == cone_seed(roots@,states@.len(),at as int)),
         ]);
         #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            verus_proof_expr!(live@ == cone_seed(roots@,states@.len(),roots.len() as int)),
+        ]);
+        #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((roots.len()-at,));
-        live[roots[at] as usize] = true;
-        at += 1;
+        let Some((slot,_,_,next)) = node_step(0,at,roots.len(),0) else { break; };
+        live[roots[slot] as usize] = true;
+        at = next;
         #[cfg(verus_keep_ghost)]
         proof! { assert(live@ == cone_seed(roots@,states@.len(),at as int)); }
     }
@@ -9476,7 +9536,7 @@ pub(crate) fn cone_inputs(inputs: u16, gates: &[(u16,u16)], states: &[[u8;2]], r
     #[cfg(verus_keep_ghost)]
     let seed: Ghost<Seq<bool>> = verus_exec_expr!(Ghost(live@));
     let mut left = gates.len();
-    while left != 0 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             left <= gates.len(), live.len() == states.len(),
@@ -9485,8 +9545,13 @@ pub(crate) fn cone_inputs(inputs: u16, gates: &[(u16,u16)], states: &[[u8;2]], r
             verus_proof_expr!(live@ == cone_marks(first as int,gates@,seed@,left as int)),
         ]);
         #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            verus_proof_expr!(live@ == cone_marks(first as int,gates@,seed@,0)),
+        ]);
+        #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((left,));
-        left = lrat_previous(left);
+        let Some((slot,_)) = operand_step(gates.len(),gates.len()-left,Walk::Reverse) else { break; };
+        left = slot;
         let (a,b) = gates[left];
         let [mode,x,y] = rewire(a,b,0,live[first+left]);
         if mode == REBUILD {
@@ -9499,10 +9564,12 @@ pub(crate) fn cone_inputs(inputs: u16, gates: &[(u16,u16)], states: &[[u8;2]], r
 
     let mut out = Vec::new();
     let mut i = 3usize;
-    while i < first {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             3 <= i, i <= first, first <= 65536, first <= live.len(), live.len() == states.len(),
+            verus_proof_expr!(first == 3+inputs && seed@ == cone_seed(roots@,states@.len(),roots.len() as int)),
+            verus_proof_expr!(live@ == cone_marks(first as int,gates@,seed@,0)),
             verus_proof_expr!(lrat_states(states@)),
             verus_proof_expr!(out@ == cone_list(live@,states@,i as int)),
             verus_proof_expr!(forall|j:int| 0 <= j < out.len() ==>
@@ -9512,14 +9579,14 @@ pub(crate) fn cone_inputs(inputs: u16, gates: &[(u16,u16)], states: &[[u8;2]], r
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((first-i,));
-        if focus(false,live[i],states[i][0]) {
-            out.push(i as u16);
+        let Some((slot,_,_,next)) = node_step(0,i,first,0) else { return (out,first); };
+        if focus(false,live[slot],states[slot][0]) {
+            out.push(slot as u16);
         }
-        i += 1;
+        i = next;
         #[cfg(verus_keep_ghost)]
         proof! { assert(out@ == cone_list(live@,states@,i as int)); }
     }
-    (out,first)
 }
 
 // Carry the exact i32 bit pattern through the unsigned Omega interface.
@@ -10029,23 +10096,24 @@ verus! {
     },
 ))]
 pub fn open_input(lists: &[[Vec<u32>; 2]], values: &[[u8; 2]], start: usize, end: usize) -> Option<u16> {
-    let mut i = end;
-    while start < i {
+    let mut done = 0usize;
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            start <= i, i <= end, end <= 65536, end <= lists.len(), end <= values.len(),
+            start <= end, done <= end-start, end <= 65536, end <= lists.len(), end <= values.len(),
             verus_proof_expr!(forall|k: int| start <= k < end ==> (#[trigger] values@[k])[0] <= 2),
-            verus_proof_expr!(forall|k: int| i <= k < end ==> !#[trigger] eligible_input(lists@,values@,k)),
+            verus_proof_expr!(forall|k: int| end-done <= k < end ==> !#[trigger] eligible_input(lists@,values@,k)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((i,));
-        i -= 1;
+        verus_builtin::decreases((end-start-done,));
+        let Some((slot,next)) = operand_step(end-start,done,Walk::Reverse) else { return None; };
+        let i = start+slot;
         let live = !lists[i][0].is_empty() || !lists[i][1].is_empty();
         if focus(false, live, values[i][0]) {
             return Some(i as u16);
         }
+        done = next;
     }
-    None
 }
 
 #[derive(Debug, PartialEq)]
@@ -10204,6 +10272,16 @@ fn lrat_next<H: LratHost>(host: &H, stack: &mut LratStack<LratSource>,
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (width <= 128), r.1 == (prior < child),
+))]
+pub(crate) fn search_entry(width: usize, prior: usize, child: usize) -> (bool,bool) {
+    let (_, [fits, fresh]) = generated_control::omega_search_entry([
+        width as u64, prior as u64, child as u64,
+    ]);
+    (fits == 1, fresh == 1)
+}
+
 // Each fresh branch consumes one of the 128 assumption slots. Visiting
 // a sibling requires a newly recorded proof row with a strictly larger ID.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10212,7 +10290,7 @@ fn lrat_next<H: LratHost>(host: &H, stack: &mut LratStack<LratSource>,
 pub(crate) fn lrat_search<H: LratHost>(host: &mut H, prefix: &[i32],
     mut source: LratSource, bits: &[u16]) -> Result<usize,LratError>
 {
-    if prefix.len() > 128 { return Err(LratError::Width); }
+    if !search_entry(prefix.len(),0,0).0 { return Err(LratError::Width); }
     let mut stack = lrat_start(prefix);
     let mut priority = Vec::new();
     let mut last = 0usize;
@@ -10239,11 +10317,7 @@ pub(crate) fn lrat_search<H: LratHost>(host: &mut H, prefix: &[i32],
                 }
             },
         };
-        let id = match host.record(&stack.assumed,hints) {
-            Ok(id) if id > last => id,
-            Ok(_) => return Err(LratError::Reason),
-            Err(err) => return Err(LratError::Record(err)),
-        };
+        let id = lrat_record(host,&stack.assumed,hints,last)?;
         last = id;
         pending = match stack.lrat_return(id) {
             LratReturn::Root(root) => return Ok(root),
@@ -10406,15 +10480,17 @@ fn lrat_order(b: [u16;3]) -> [i32;3] {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures match r {
-        Ok(id) => id > 0,
+        Ok(id) => id > prior,
         Err(LratError::Reason) | Err(LratError::Record(_)) => true,
         _ => false,
     },
 ))]
-fn lrat_record<H:LratHost>(host: &mut H, assumed: &[i32], hints: Vec<usize>) -> Result<usize,LratError> {
+fn lrat_record<H:LratHost>(host: &mut H, assumed: &[i32], hints: Vec<usize>, prior: usize)
+    -> Result<usize,LratError>
+{
     match host.record(assumed,hints) {
-        Ok(0) => Err(LratError::Reason),
-        Ok(id) => Ok(id),
+        Ok(id) if search_entry(assumed.len(),prior,id).1 => Ok(id),
+        Ok(_) => Err(LratError::Reason),
         Err(err) => Err(LratError::Record(err)),
     }
 }
@@ -10431,7 +10507,7 @@ fn lrat_unit<H:LratTarget>(host: &mut H, lit: i32, choice: Option<Atom>, direct:
 {
     let hints = host.propagate(&[lit]);
     let id = match learn(if direct {3} else {1},hints.is_ok(),choice.is_some()) {
-        1 => lrat_record(host,&[lit],hints.unwrap())?,
+        1 => lrat_record(host,&[lit],hints.unwrap(),0)?,
         2 => lrat_search(host,&[lit],LratSource::Choice(choice.unwrap()),&[])?,
         _ => return Ok(()),
     };
@@ -10471,8 +10547,8 @@ fn lrat_rotate(bits: &[u16], stop: usize) -> Vec<u16> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((bits.len()-count,));
-        let wire = if count < bits.len() { bits[count] } else { 0 };
-        let next = root_shift(count,bits.len(),wire,stop);
+        let Some((index,_,_,_)) = node_step(0,count,bits.len(),0) else { break; };
+        let next = root_shift(count,bits.len(),bits[index],stop);
         if next == count { break; }
         count = next;
     }
@@ -10551,27 +10627,36 @@ pub(crate) fn lrat_proof<H:LratTarget>(host: &mut H, bits: &[u16], order: &[Orde
         at = cursor;
     }
     let states = match host.propagate(&[]) {
-        Ok(hints) => return lrat_record(host,&[],hints),
+        Ok(hints) => return lrat_record(host,&[],hints,0),
         Err(states) => states,
     };
     let mut roots = Vec::new();
     let mut k = 0usize;
-    while k < faults.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([k <= faults.len()]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((faults.len()-k,));
-        let w = faults[k];
+        let Some((index,_,_,next)) = node_step(0,k,faults.len(),0) else { break; };
+        let w = faults[index];
         if w as usize >= states.len() || states[w as usize][0] > 2 { return Err(LratError::Reason); }
         if focus(true,false,states[w as usize][0]) { roots.push(w); }
-        k += 1;
+        k = next;
     }
     let (live,_) = host.inputs(&states,&roots);
-    let first = if live.is_empty() { 3 } else { live[0] };
-    if first < 3 { return Err(LratError::Reason); }
+    let first = root_begin(live.is_empty(),live.first().copied().unwrap_or_default());
+    if first == 0 { return Err(LratError::Reason); }
     let (stop,end) = root_limits(first,inputs);
     let priority = lrat_rotate(&live,stop);
     lrat_search(host,&[],Bits(false,priority.len(),end),&priority)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if empty { 3int } else if wire >= 3 { wire as int } else { 0 },
+        r == 0 || r >= 3,
+))]
+pub(crate) fn root_begin(empty: bool, wire: u16) -> u16 {
+    generated_control::omega_root_begin([empty as u64,wire as u64]).1[0] as u16
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -12439,7 +12524,7 @@ pub(crate) fn rebuild_images<H: GateHost>(host: &mut H, first: usize, gates: &[(
     let plan: Ghost<Seq<u16>> = verus_exec_expr!(Ghost(modes@));
     let mut images = modes;
     let mut z = 0;
-    while z < images.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
@@ -12452,14 +12537,21 @@ pub(crate) fn rebuild_images<H: GateHost>(host: &mut H, first: usize, gates: &[(
                 #[trigger] rebuilt(gates@,first as int,plan@,images@,host.levels(),i)),
         ]);
         #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            verus_proof_expr!(images.len() == plan@.len() && host.levels() == old(host).levels()),
+            verus_proof_expr!(forall|i:int| 0 <= i < plan@.len() ==>
+                #[trigger] rebuilt(gates@,first as int,plan@,images@,host.levels(),i)),
+        ]);
+        #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((images.len() - z,));
-        let image = if z < first {
-            z as u16
+        let Some((slot,_,_,next)) = node_step(0,z,images.len(),0) else { break; };
+        let image = if image_slot(slot,first,images.len()) == 1 {
+            slot as u16
         } else {
-            let (a,b) = gates[z-first];
+            let (a,b) = gates[slot-first];
             let x = images[a as usize];
             let y = images[b as usize];
-            let action = generated_rewrite::omega_rebuild([images[z] as u64,x as u64,y as u64]).1[0];
+            let action = generated_rewrite::omega_rebuild([images[slot] as u64,x as u64,y as u64]).1[0];
             match action {
                 0 | 1 => action as u16,
                 2 => host.nand(x,y)?,
@@ -12468,7 +12560,7 @@ pub(crate) fn rebuild_images<H: GateHost>(host: &mut H, first: usize, gates: &[(
         };
         #[cfg(verus_keep_ghost)]
         let prev: Ghost<Seq<u16>> = verus_exec_expr!(Ghost(images@));
-        images[z] = image;
+        images[slot] = image;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|i:int| 0 <= i <= z implies
@@ -12479,9 +12571,18 @@ pub(crate) fn rebuild_images<H: GateHost>(host: &mut H, first: usize, gates: &[(
                 }
             }
         }
-        z += 1;
+        z = next;
     }
     Ok(images)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if z >= end { 0int } else if first == 0 {
+        if z == 0 { 0int } else { 1 }
+    } else if z < first { 1 } else { 2 },
+))]
+fn image_slot(z: usize, first: usize, end: usize) -> u64 {
+    generated_rewrite::omega_image_slot([z as u64,first as u64,end as u64]).1[0]
 }
 
 #[cfg(verus_keep_ghost)]
@@ -12506,7 +12607,7 @@ pub(crate) fn replacement_demand(first: usize, end: usize, sites: &[[u16;5]], ro
 {
     let mut m = vec![REBUILD; end];
     let mut i = 0;
-    while i < sites.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             first >= 3, first <= end, end <= 65536, i <= sites.len(), m.len() == end,
@@ -12515,7 +12616,8 @@ pub(crate) fn replacement_demand(first: usize, end: usize, sites: &[[u16;5]], ro
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((sites.len()-i,));
-        let s = sites[i];
+        let Some((slot,_,_,next)) = node_step(0,i,sites.len(),0) else { break; };
+        let s = sites[slot];
         let (_, [a,b]) = generated_rewrite::omega_private_pair([first as u64, end as u64,
             s[0] as u64,s[1] as u64,s[2] as u64,s[3] as u64,s[4] as u64]);
         if a == 0 { return None; }
@@ -12527,10 +12629,10 @@ pub(crate) fn replacement_demand(first: usize, end: usize, sites: &[[u16;5]], ro
         }
         m[a as usize] = 0;
         m[b as usize] = 0;
-        i += 1;
+        i = next;
     }
     let mut j = 0;
-    while j < roots.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             m.len() == end, j <= roots.len(),
@@ -12541,12 +12643,12 @@ pub(crate) fn replacement_demand(first: usize, end: usize, sites: &[[u16;5]], ro
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((roots.len()-j,));
-        let z = roots[j] as usize;
-        if z == 0 || z >= end { return None; }
+        let Some((slot,_,_,next)) = node_step(0,j,roots.len(),0) else { return Some(m); };
+        let z = roots[slot] as usize;
+        if image_slot(z,0,end) == 0 { return None; }
         m[z] = REBUILD;
-        j += 1;
+        j = next;
     }
-    Some(m)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -12592,7 +12694,7 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
     let mut images = initial;
     let mut remaining = sites.len();
     let mut i = gates.len();
-    while i > 0 {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             first >= 3, i <= gates.len(), images.len() <= 65536,
@@ -12613,8 +12715,30 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
                 images@[z] == REBUILD),
         ]);
         #[cfg(verus_keep_ghost)]
+        verus_builtin::ensures([
+            remaining == 0,
+            verus_proof_expr!(images.len() == demand@.len() && images.len() == first + gates.len()),
+            verus_proof_expr!(forall|z: int| first <= z < first + gates.len() ==>
+                (#[trigger] images@[z] == 1) == replaced(sites@, z)),
+            verus_proof_expr!(forall|z:int| 0 <= z < demand@.len() && demand@[z] == REBUILD ==>
+                #[trigger] images@[z] != 0),
+            verus_proof_expr!(forall|k:int| 0 <= k < gates.len() && #[trigger] images@[first+k] == REBUILD ==>
+                images@[gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0),
+        ]);
+        #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((i,));
-        i -= 1;
+        let Some((slot,_)) = operand_step(gates.len(),gates.len()-i,Walk::Reverse) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if remaining > 0 { assert(sites@[0][0] >= first); }
+                assert forall|z:int| 0 <= z < demand@.len() && demand@[z] == REBUILD implies
+                    #[trigger] images@[z] != 0 by {}
+                assert forall|k:int| 0 <= k < gates.len() && #[trigger] images@[first+k] == REBUILD implies
+                    images@[gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0 by {}
+            }
+            break;
+        };
+        i = slot;
         let z = first + i;
         let (a, b) = gates[i];
         let (last, input) = if remaining == 0 { (0, 0) } else {
@@ -12662,14 +12786,6 @@ pub fn replacement_modes(first: usize, gates: &[(u16, u16)], sites: &[[u16; 5]],
             }
             assert(live_inputs_from(gates@, first as int, images@, i as int));
         }
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if remaining > 0 { assert(sites@[0][0] >= first); }
-        assert forall|z:int| 0 <= z < demand@.len() && demand@[z] == REBUILD implies
-            #[trigger] images@[z] != 0 by {}
-        assert forall|k:int| 0 <= k < gates.len() && #[trigger] images@[first+k] == REBUILD implies
-            images@[gates@[k].0 as int] != 0 && images@[gates@[k].1 as int] != 0 by {}
     }
     if remaining == 0 { Some(images) } else { None }
 }

@@ -70,6 +70,15 @@ fn rebuild(mode:U64,a:U64,b:U64) -> U64
     return select(mode<=1,mode,select(mode==2,gate,3));
 }
 
+// Zero rejects a missing public wire. A surviving source wire
+// keeps its number (1). A NAND needs its original gate (2).
+fn image_slot(z:U64,first:U64,end:U64) -> U64
+    witness(z=4,first=3,end=8) requires 0<=z
+    ensures result==select(end<=z,0,select(first==0,select(z==0,0,1),select(first<=z,2,1)))
+{
+    return select(end<=z,0,select(first==0,select(z==0,0,1),select(first<=z,2,1)));
+}
+
 // A private proof row must fit its own group. Append at the exact
 // end (1), read only a complete mapped row (2), or reject (0).
 fn proof_row(pos:U64,end:U64,size:U64,limit:U64,bind:U64) -> U64
