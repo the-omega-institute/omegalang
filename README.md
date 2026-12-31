@@ -2635,7 +2635,9 @@ selection, witness preparation, rendering and delivery. Each request uses
 the results that actually exist. The full compiler opens the selected replay
 input and borrows the immutable definition table to prepare optional
 witnesses in declaration order. Bootstrap keeps its supplied witnesses.
-The shared transaction rejects an incorrectly sized replacement list;
+The linked [control rules](bootstrap/control.omega) reject an incorrectly
+sized replacement list, select each witness write, and assign receipt slots.
+They also admit a new SSA slot only after its width check succeeds.
 Verus proves that each replacement applies to its original function,
 all other fields remain identical, and every delivered stream uses that
 same ordered SSA.

@@ -4772,9 +4772,10 @@ fn writer_step(module: bool, pos: usize) -> Option<Writer> {
         *final(at) == if r.is_some() { *old(at) + 1 } else { *old(at) as int },
 ))]
 fn next_output_step<T: Copy>(steps: &[Option<T>; 4], end: usize, at: &mut usize) -> Option<T> {
-    if *at >= end { return None; }
-    let step = steps[*at]?;
-    *at += 1;
+    if *at > end { return None; }
+    let (index,_,_,next) = node_step(0,*at,end,0)?;
+    let step = steps[index]?;
+    *at = next;
     Some(step)
 }
 

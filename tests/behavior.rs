@@ -18547,3 +18547,26 @@ fn selection_resumes_after_a_missing_flag_but_stops_on_a_missing_lane() {
         }
     }
 }
+
+#[test]
+fn generated_commits_keep_the_original_table_until_admission() {
+    use column::{publication, receipt_slots, witness_step};
+    for fresh in [false,true] {
+        assert_eq!(publication(false,fresh,false,false),0);
+        assert_eq!(publication(true,fresh,false,false),1);
+        assert_eq!(publication(true,fresh,true,false),2);
+        assert_eq!(publication(true,fresh,true,true),if fresh { 3 } else { 4 });
+    }
+    assert_eq!(witness_step(3,0,0,false),(0,0));
+    assert_eq!(witness_step(3,2,2,true),(1,0));
+    assert_eq!(witness_step(3,4,4,true),(1,0));
+    assert_eq!(witness_step(3,3,3,true),(2,2));
+    assert_eq!(witness_step(3,3,2,false),(3,1));
+    assert_eq!(witness_step(3,3,1,true),(2,0));
+    assert_eq!(witness_step(3,3,0,false),(0,0));
+    assert_eq!(receipt_slots(0,2),Some((2,0,Some(1))));
+    assert_eq!(receipt_slots(4,1),Some((5,4,None)));
+    assert_eq!(receipt_slots(4,2),None);
+    assert_eq!(receipt_slots(5,0),None);
+    assert_eq!(receipt_slots(5,1),None);
+}

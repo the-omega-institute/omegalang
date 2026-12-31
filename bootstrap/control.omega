@@ -118,3 +118,41 @@ fn model_cursor(pos:U64) -> Reg[3]
 {
     return select(pos==64,[0,0,pos],[1,pos,pos+1]);
 }
+
+// A temporary becomes visible only after its width obligation succeeds.
+// Phase zero requests the check; phase one consumes the actual reply.
+fn publish_node(bound:U64,fresh:U64,phase:U64,accepted:U64) -> U64
+    witness(bound=1,fresh=1,phase=1,accepted=1)
+    requires bound<=1 && fresh<=1 && phase<=1 && accepted<=1
+    ensures result==select(bound==0,0,select(phase==0,1,select(accepted==0,2,select(fresh==1,3,4))))
+{
+    let success=select(fresh==1,3,4);
+    return select(bound==0,0,select(phase==0,1,select(accepted==0,2,success)));
+}
+
+// A missing replacement list preserves all witnesses. A nonempty list
+// must cover the entire declaration table before its first write.
+fn replace_witness(size:U64,total:U64,left:U64,present:U64) -> Reg[2]
+    witness(size=3,total=3,left=2,present=1)
+    requires present<=1 && left<=total
+    ensures result==select(total==0,[0,0],select(size==total,select(left==0,[0,0],
+        [select(present==1,2,3),select(left==0,1,left)-1]),[1,0]))
+{
+    let slot=select(left==0,1,left)-1;
+    let write=[select(present==1,2,3),slot];
+    let accepted=select(left==0,[0,0],write);
+    return select(total==0,[0,0],select(size==total,accepted,[1,0]));
+}
+
+// An accepted proof pair occupies two adjacent file slots. A Rust writer
+// occupies one. No failed or out-of-bounds receipt advances the cursor.
+fn receipt(files:U64,count:U64) -> Reg[4]
+    witness(files=0,count=2)
+    requires files<=5 && count<=2
+    ensures result==select(count==0,[0,files,0,0],select(files+count<=5,
+        [1,files+count,files,select(count==2,files+1,0)],[0,files,0,0]))
+{
+    let next=files+count;
+    let row=[1,next,files,select(count==2,files+1,0)];
+    return select(count==0,[0,files,0,0],select(next<=5,row,[0,files,0,0]));
+}
