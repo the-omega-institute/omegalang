@@ -7065,10 +7065,12 @@ fn lrat_search_preserves_known_tests_and_rejects_bad_sources_or_writes() {
         cycle: bool,
         repeat: bool,
         fail: bool,
+        propagations: std::cell::RefCell<Vec<Vec<i32>>>,
         rows: Vec<(Vec<i32>,Vec<usize>)>,
     }
     impl column::LratHost for Host {
         fn propagate(&self, prefix: &[i32]) -> std::result::Result<Vec<usize>,Vec<[u8;2]>> {
+            self.propagations.borrow_mut().push(prefix.to_vec());
             assert_eq!(prefix[0],12);
             if prefix.len() == 2 {
                 return Ok(vec![if prefix[1] == 3 { 4 } else { 5 }]);
@@ -7103,6 +7105,7 @@ fn lrat_search_preserves_known_tests_and_rejects_bad_sources_or_writes() {
     let mut host = Host::default();
     let run = |h: &mut Host| lrat_search(h,&[12],Choice(Temp(2)),&[]);
     assert_eq!(run(&mut host),Ok(23));
+    assert_eq!(*host.propagations.borrow(),[vec![12],vec![12,3],vec![12,-3]]);
     assert_eq!(host.rows,[(vec![12,3],vec![4]),(vec![12,-3],vec![5]),(vec![12],vec![21,22])]);
     assert_eq!(run(&mut Host { cycle: true, ..Default::default() }),Err(Reason));
     assert_eq!(run(&mut Host { repeat: true, ..Default::default() }),Err(Reason));
@@ -7113,6 +7116,13 @@ fn lrat_search_preserves_known_tests_and_rejects_bad_sources_or_writes() {
     assert_eq!(lrat_search(&mut host,&[12;129],Bits(false,0,0),&[]),Err(Width));
     assert_eq!(column::search_entry(128,usize::MAX-1,usize::MAX),(true,true));
     assert_eq!(column::search_entry(129,usize::MAX,usize::MAX),(false,false));
+    for ready in [false,true] {
+        for conflict in [false,true] {
+            assert_eq!(column::search_action(true,ready,conflict),1);
+            let expected = if !ready { 2 } else if conflict { 3 } else { 4 };
+            assert_eq!(column::search_action(false,ready,conflict),expected);
+        }
+    }
 }
 
 #[test]
@@ -9710,6 +9720,12 @@ fn selector_capacity_keeps_a_fitting_layout_and_retries_only_a_full_one() {
         }
         assert!(column::retry_compact(1,true,65535,&f.nodes));
         assert!(!column::retry_compact(1,true,65535,&[]));
+        let add = column::Node::Binary(column::Op::Add,column::Atom::Param(0),column::Atom::Const(1));
+        assert!(!column::retry_compact(1,true,65535,&[add;64]));
+        let select = f.nodes.iter().copied().find(|node| matches!(node,column::Node::Select { .. })).unwrap();
+        let mut late = vec![add;64];
+        late.push(select);
+        assert!(column::retry_compact(1,true,65535,&late));
         assert!(!column::retry_compact(1,true,65534,&f.nodes));
         assert!(!column::retry_compact(1,false,65535,&f.nodes));
         assert!(!column::retry_compact(2,true,65535,&f.nodes));

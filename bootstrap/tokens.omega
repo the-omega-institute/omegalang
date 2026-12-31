@@ -122,6 +122,15 @@ fn lookup_reply(found:U64) -> U64
     return 1+found;
 }
 
+// A definition prefix and five complete model lines use distinct marks.
+fn model_mark(field:U64,found:U64,slot:U64) -> U64
+    witness(field=0,found=1,slot=3)
+    requires field<=1 && found<=1 && slot<=4
+    ensures result==select(field==1,6,select(found==1,slot+1,0))
+{
+    return select(field==1,6,select(found==1,slot+1,0));
+}
+
 // Unicode White_Space outside ASCII. The ASCII classes belong to kind.
 fn unicode_space(c:U64) -> U64
     witness(c=12288) requires c<=4294967295

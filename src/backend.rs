@@ -5809,6 +5809,29 @@ pub(crate) fn query_row(phase: u64, slot: usize, start: usize, end: usize)
     if op == 0 { None } else { Some((op,index as usize,next as usize)) }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires op <= 13,
+    ensures r.1 == (op == 2),
+        r.0 == match op {
+            5 => 2u64, 9 => 4, 10 => 5, 11 => 0, 12 => 6, 13 => 3, _ => op,
+        },
+))]
+pub(crate) fn query_frame(op: u64) -> (u64,bool) {
+    let [row,predicate] = generated::omega_query_frame([op]).1;
+    (row,predicate == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires match exact { Some(i) => i < 5, None => true },
+    ensures r <= 6, r == if field { 6int } else {
+        match exact { Some(i) => i + 1, None => 0 }
+    },
+))]
+pub(crate) fn model_mark(field: bool, exact: Option<usize>) -> u64 {
+    let args = [field as u64, exact.is_some() as u64, exact.unwrap_or(0) as u64];
+    super::syntax::lexer::generated_tokens::omega_model_mark(args).1[0]
+}
+
 // Failure 1 selects [result, x] and 2 selects [x, y] for bvult.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires !pred || matches!(node, Node::Limb { op: Op::Sub, high: true, .. }),
@@ -6590,7 +6613,7 @@ impl TraceStep {
         let (_, [request, arity]) = generated_rewrite::omega_trace_read([self.record, plan_arity, 0]);
         if request == 0 { return Err(TraceError::Predicate); }
         let values = concrete_operands(self.args,arity as usize,inputs,temps);
-        let reply = 1 + values.is_some() as u64;
+        let reply = super::syntax::lookup_reply(values.is_some());
         let (_, [request, _]) = generated_rewrite::omega_trace_read([self.record, plan_arity, reply]);
         if request == 2 { return Err(TraceError::Operand); }
         let values = values.unwrap();
@@ -7821,6 +7844,15 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
     Ok((out,flag))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires mark <= 7,
+    ensures r == if layout != 1 || !capacity || last != u16::MAX { 0u64 }
+        else if mark == 7 { 1 } else if mark == 6 { 2 } else { 0 },
+))]
+fn retry_step(layout: u64, capacity: bool, last: usize, mark: u64) -> u64 {
+    generated_wiring::omega_retry([layout,capacity as u64,last as u64,mark]).1[0]
+}
+
 // Consulted only on a failed lowering. The capacity diagnostic alone
 // also covers invalid input dimensions and predicate prefixes.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -7828,22 +7860,27 @@ pub(crate) fn emit_lane<H: GateHost>(host: &mut H, left: &[u16;64], right: &[u16
         (exists|i:int| 0 <= i < nodes.len() && (#[trigger] nodes@[i]) is Select),
 ))]
 pub(crate) fn retry_compact(layout: u64, capacity: bool, last: usize, nodes: &[Node]) -> bool {
+    if retry_step(layout,capacity,last,7) != 1 { return false; }
     let mut i = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            i <= nodes.len(),
+            i <= nodes.len(), layout == 1, capacity, last == u16::MAX as usize,
             verus_proof_expr!(forall|k:int| 0 <= k < i ==> !(#[trigger] nodes@[k] is Select)),
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((nodes.len()-i,));
-        let Some((slot,_,_,next)) = node_step(0,i,nodes.len(),0) else {
-            return generated_wiring::omega_retry([layout, capacity as u64, last as u64, 0]).1[0] != 0;
-        };
-        if matches!(nodes[slot], Node::Select { .. }) {
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(nodes@[i as int] is Select); }
-            return generated_wiring::omega_retry([layout, capacity as u64, last as u64, 1]).1[0] != 0;
+        let Some((slot,_,_,next)) = node_step(0,i,nodes.len(),0) else { return false; };
+        let mark = nodes[slot].ordered().0;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert((mark == 6) == (nodes@[i as int] is Select)); }
+        if retry_step(layout,capacity,last,mark) == 2 { return true; }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(!(nodes@[i as int] is Select));
+            assert forall|k:int| 0 <= k < next implies !(#[trigger] nodes@[k] is Select) by {
+                if k < i { assert(!(nodes@[k] is Select)); }
+            }
         }
         i = next;
     }
@@ -10345,6 +10382,13 @@ pub(crate) fn search_entry(width: usize, prior: usize, child: usize) -> (bool,bo
     (fits == 1, fresh == 1)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if parent { 1u64 } else if !ready { 2u64 } else if conflict { 3u64 } else { 4u64 },
+))]
+pub(crate) fn search_action(parent: bool, ready: bool, conflict: bool) -> u64 {
+    generated_lrat::omega_search_action([parent as u64,ready as u64,conflict as u64]).1[0]
+}
+
 // Each fresh branch consumes one of the 128 assumption slots. Visiting
 // a sibling requires a newly recorded proof row with a strictly larger ID.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10367,18 +10411,17 @@ pub(crate) fn lrat_search<H: LratHost>(host: &mut H, prefix: &[i32],
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((usize::MAX-last,128-stack.assumed.len()));
-        let hints = match pending {
-            Some(hints) => hints,
-            None => match host.propagate(&stack.assumed) {
-                Ok(conflict) => conflict,
-                Err(states) => {
-                    match lrat_next(host,&mut stack,source,bits,&mut priority,&states) {
-                        Ok(next) => source = next,
-                        Err(err) => return Err(err),
-                    }
-                    continue;
-                }
-            },
+        let hints = if search_action(pending.is_some(),false,false) == 1 {
+            pending.unwrap()
+        } else {
+            let reply = host.propagate(&stack.assumed);
+            if search_action(false,true,reply.is_ok()) == 3 {
+                reply.unwrap()
+            } else {
+                let states = reply.unwrap_err();
+                source = lrat_next(host,&mut stack,source,bits,&mut priority,&states)?;
+                continue;
+            }
         };
         let id = lrat_record(host,&stack.assumed,hints,last)?;
         last = id;
@@ -10692,10 +10735,11 @@ pub(crate) fn lrat_proof<H:LratTarget>(host: &mut H, bits: &[u16], order: &[Orde
         phase = next;
         at = cursor;
     }
-    let states = match host.propagate(&[]) {
-        Ok(hints) => return lrat_record(host,&[],hints,0),
-        Err(states) => states,
-    };
+    let reply = host.propagate(&[]);
+    if search_action(false,true,reply.is_ok()) == 3 {
+        return lrat_record(host,&[],reply.unwrap(),0);
+    }
+    let states = reply.unwrap_err();
     let mut roots = Vec::new();
     let mut k = 0usize;
     loop {
