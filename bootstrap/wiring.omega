@@ -272,3 +272,12 @@ fn witness_base(pos:U64,n:U64) -> U64
 {
     return select(n<=pos,n,0);
 }
+
+// The stopped state is independent of the entry word. Split only
+// the bits that can be occupied by the initial upper bound.
+fn state_bits(zeros:U64) -> U64
+    witness(zeros=53) requires zeros<=64
+    ensures result==64-zeros
+{
+    return 64-zeros;
+}

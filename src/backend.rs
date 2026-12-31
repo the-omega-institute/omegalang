@@ -7357,6 +7357,14 @@ pub fn induction(bound: u64, invariant: u64, pre: usize) -> [u64; 49] {
     generated_wiring::omega_induction([bound, invariant, pre as u64]).1
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires zeros <= 64,
+    ensures r == 64-zeros, r <= 64,
+))]
+pub(crate) fn state_bits(zeros: u32) -> usize {
+    generated_wiring::omega_state_bits([zeros as u64]).1[0] as usize
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     proof fn append_nand(w: Seq<bool>, i: int, a: int, b: int)

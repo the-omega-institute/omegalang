@@ -6960,20 +6960,19 @@ impl<'a> Cursor<'a> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::decreases(verus_proof_expr!((request[2] == 21) as int
                 + (request[3] == 2) as int + (request[4] == 21) as int));
-            let [code,span,offset] = generated_operand::omega_text_end(request).1;
+            let [code,span,offset,slot] = generated_operand::omega_text_end(request).1;
             match code {
                 32 | 34 => {
                     let mark = operand_mark(requested_operand(ts,span as usize));
                     let seen = if mark == 21 { 0 } else { mark };
-                    let index = if code == 32 { 2 } else { 4 };
-                    request[index] = seen;
+                    request[slot as usize] = seen;
                 },
                 33 => {
                     bytes = match requested_operand(ts,span as usize) {
                         Some(arg) => arg.decoded.as_ref(),
                         None => None,
                     };
-                    request[3] = bytes.is_some() as u64;
+                    request[slot as usize] = bytes.is_some() as u64;
                 },
                 1 => {
                     self.take(span as usize,Slot::Span).unwrap();

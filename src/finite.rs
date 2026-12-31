@@ -581,7 +581,7 @@ impl column::BundleHost for BundleSource<'_> {
     }
 }
 
-// verus-boundary 88d65704f8404d7dd4b99cfb6ee4388aa6f59e21b0988ffe1e4e00eb39ccada7 Bind the circuit traversal to the current SSA and retain the generated proof roots and witness.
+// verus-boundary ac35aa6ca5e7b0177532471996f5450115e3d45522d79c082299ac2519727c70 Bind the circuit traversal to the current SSA and retain the generated proof roots and witness.
 fn lowered(f: &column::Compiled) -> Result<Lowered> {
     let mut c = Circuit::default();
     let (path, witness) = column::circuit_path(&f.witness, f.countdown.is_some());
@@ -620,7 +620,7 @@ fn lowered(f: &column::Compiled) -> Result<Lowered> {
             4 => {
                 let bound = countdown_bound.ok_or(BAD_PLAN)?;
                 let (_, stopped) = state.as_ref().ok_or(BAD_PLAN)?;
-                split.extend_from_slice(&stopped[..(64 - bound.leading_zeros()) as usize]);
+                split.extend_from_slice(&stopped[..column::state_bits(bound.leading_zeros())]);
             }
             5 => order = c.order_bits(f)?,
             6 => bad = c.violation()?,
