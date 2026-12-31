@@ -105,12 +105,21 @@ fn decimal_token(pos:U64,size:U64,prior:U64,part:Reg[4]) -> Reg[3]
     witness(pos=2,size=3,prior=12,part=[1,12,3,3])
     requires pos<=size && part[0]<=2 && part[1]<=1844674407370955160 && part[2]<=9 && part[3]<=5
     ensures result[0]==select(pos==size,select(size==0,0,2),select(part[0]==0,0,1))
-        && result[1]==select(result[0]==1,1,0)
+        && result[1]==select(result[0]==1,select(pos<=18446744073709551614,pos,0)+1,pos)
         && result[2]==select(result[0]==1,select(part[0]==1,decimal_append(part[1],part[2]),18446744073709551610+part[3]),prior)
 {
     let value=select(part[0]==1,decimal_append(part[1],part[2]),18446744073709551610+part[3]);
     let action=select(pos==size,select(size==0,0,2),select(part[0]==0,0,1));
-    return [action,select(action==1,1,0),select(action==1,value,prior)];
+    let next=select(pos<=18446744073709551614,pos,0)+1;
+    return [action,select(action==1,next,pos),select(action==1,value,prior)];
+}
+
+// A completed lookup reports missing (1) or found (2).
+fn lookup_reply(found:U64) -> U64
+    witness(found=1) requires found<=1
+    ensures result==1+found
+{
+    return 1+found;
 }
 
 // Unicode White_Space outside ASCII. The ASCII classes belong to kind.

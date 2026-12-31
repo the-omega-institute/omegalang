@@ -9611,9 +9611,9 @@ fn decimal_circuits_compose_at_the_last_digit_and_preserve_zero_pairs() {
             let n = c.is_ascii_digit().then(|| u128::from(prefix) * 10 + u128::from(c - b'0'))
                 .and_then(|n| u64::try_from(n).ok());
             let next = u64::from(n.is_some());
-            let args = [vec![0, 1, prefix], parts].concat();
+            let args = [vec![4, 5, prefix], parts].concat();
             assert_eq!(token.observe(&args).unwrap(),
-                (true, vec![next, next, n.unwrap_or(prefix)]));
+                (true, vec![next, 4 + next, n.unwrap_or(prefix)]));
         }
     }
     for value in [0, 9, 10, 99, 100, 10001, u64::MAX as u128, u128::MAX] {

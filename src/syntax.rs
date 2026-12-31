@@ -94,10 +94,10 @@ pub(crate) fn predicate_end(nodes: &[Node], start: usize, guard: bool) -> Result
         r.is_some() && !bind ==> first <= r.unwrap() < limit && r.unwrap() + 1 == slot,
 ))]
 pub fn symbol_slot(slot: usize, first: usize, limit: usize, bind: bool) -> Option<usize> {
-    let (_, [id]) = generated_expr::omega_symbol([
+    let (_, [id,target]) = generated_expr::omega_symbol([
         slot as u64, first as u64, limit as u64, if bind {1} else {0},
     ]);
-    if id == 0 { None } else { Some((id - 1) as usize) }
+    if id == 0 { None } else { Some(target as usize) }
 }
 
 #[cfg(verus_keep_ghost)]
@@ -4906,14 +4906,14 @@ impl<'a> Cursor<'a> {
                         assert(code == 40);
                         assert(loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_some() == hit);
                     }
-                    if hit { 2 } else { 1 }
+                    lookup_reply(hit)
                 }
                 _ => {
                     if token.is_some() {
                         number = number_argument(raw.as_bytes(), binding);
                         #[cfg(verus_keep_ghost)]
                         proof! { assert(loop_at(body@,post@,i as int,name.spec_bytes(),binding) == number); }
-                        if number.is_some() { 2 } else { 1 }
+                        lookup_reply(number.is_some())
                     } else {
                         #[cfg(verus_keep_ghost)]
                         proof! { assert(loop_at(body@,post@,i as int,name.spec_bytes(),binding).is_none()); }
@@ -5084,11 +5084,11 @@ impl<'v> Visible<'v> {
             match action {
                 8 => {
                     let key = match self.local { Some((k, _)) => Some(k.as_bytes()), None => None };
-                    request[3] = (same_name(name.as_bytes(),key) as u64)+1;
+                    request[3] = lookup_reply(same_name(name.as_bytes(),key));
                 },
                 9 => {
                     outer = self.outer.get(name);
-                    request[4] = (outer.is_some() as u64)+1;
+                    request[4] = lookup_reply(outer.is_some());
                 },
                 _ => {
                     let value = match slot {
@@ -5254,15 +5254,22 @@ fn index_plan(q: [u64;17]) -> [u64;4] {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == match action {
-        13 => (15usize,3usize,8usize),
-        12 => (5usize,6usize,0usize),
-        14 => (16usize,0usize,0usize),
-        _ => (0usize,0usize,0usize),
+        13 => [15usize,3,8,9,10],
+        12 => [5usize,6,0,0,0],
+        14 => [16usize,0,0,0,0],
+        _ => [0usize,0,0,0,0],
     },
 ))]
-fn index_fields(action: u64) -> (usize,usize,usize) {
-    let [first,second,shape] = generated_word::omega_index_reply([action]).1;
-    (first as usize,second as usize,shape as usize)
+fn index_fields(action: u64) -> [usize;5] {
+    let [first,second,reg,bits,count] = generated_word::omega_index_reply([action]).1;
+    [first as usize,second as usize,reg as usize,bits as usize,count as usize]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if found { 2u64 } else { 1u64 },
+))]
+fn lookup_reply(found: bool) -> u64 {
+    generated_tokens::omega_lookup_reply([found as u64]).1[0]
 }
 
 impl<'a> Cursor<'a> {
@@ -5319,28 +5326,28 @@ impl<'a> Cursor<'a> {
         let [action,i,width,span] = index_plan(probe.request);
         match action {
             13 => {
-                let (first,second,shape) = index_fields(13);
+                let [first,second,reg,bits,count] = index_fields(13);
                 let token = requested_operand(ts,span as usize);
                 let raw = match token { Some(token) => token.raw, None => "" };
                 probe.request[first] = operand_mark(token);
                 let (kind, found, _) = names.resolve(raw,0,true,bound_spelling(raw,lane));
                 probe.request[second] = kind;
                 if let Some(value) = found {
-                    probe.request[shape] = value.reg as u64;
-                    probe.request[shape+1] = value.bits as u64;
-                    probe.request[shape+2] = value.lanes.len() as u64;
+                    probe.request[reg] = value.reg as u64;
+                    probe.request[bits] = value.bits as u64;
+                    probe.request[count] = value.lanes.len() as u64;
                 }
                 probe.found = found;
             }
             12 => {
-                let (first,second,_) = index_fields(12);
+                let [first,second,_,_,_] = index_fields(12);
                 let token = requested_operand(ts,span as usize).unwrap();
                 let number = number_argument(token.raw.as_bytes(),binding);
-                probe.request[first] = number.is_some() as u64 + 1;
+                probe.request[first] = lookup_reply(number.is_some());
                 probe.request[second] = number.unwrap_or(0);
             }
             14 => {
-                let (first,_,_) = index_fields(14);
+                let [first,_,_,_,_] = index_fields(14);
                 let tail = requested_operand(ts,span as usize);
                 probe.close = match tail { Some(token) => token.raw, None => "" };
                 probe.request[first] = operand_mark(tail);
@@ -13759,10 +13766,10 @@ impl Pair<'_> {
 ))]
 pub(crate) fn decimal_event(pos: usize, size: usize, prefix: u64, c: u8) -> (u64,usize,u64) {
     let [path, n, digit, last] = generated_tokens::omega_digit_inputs([prefix,c as u64]).1;
-    let [action, advance, value] = generated_tokens::omega_decimal_token([
+    let [action, next, value] = generated_tokens::omega_decimal_token([
         pos as u64, size as u64, prefix, path, n, digit, last,
     ]).1;
-    (action, pos + advance as usize, value)
+    (action, next as usize, value)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -14267,9 +14274,8 @@ verus! {
         {
             let ps = params.push(ty);
             let ns = names.push(name);
-            reveal(Symbols::<_>::formal_rows);
-            assert(ps.len() == params.len() + 1);
             assert(self.formal_rows(ns,ps,false)) by {
+                reveal(Symbols::<_>::formal_rows);
                 assert forall|i:int| 0 <= i < ps.len() implies {
                     &&& input_type(#[trigger] ps[i])
                     &&& self.keys@[i]@ == ns[i].spec_bytes()
@@ -14283,9 +14289,6 @@ verus! {
                         assert(input_row(params,i,prior.values@[i],false));
                     } else {
                         assert(i == params.len());
-                        assert(ps[i] == ty && ns[i] == name);
-                        assert(self.keys@[i] == self.keys@.last());
-                        assert(self.values@[i] == self.values@.last());
                         assert(self.keys@[i]@ == name.spec_bytes());
                         assert(self.values@[i].lanes.len() == 0);
                     }
@@ -14776,7 +14779,6 @@ impl<'a> Cursor<'a> {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn read_signature_row(&mut self, types: &Symbols<Type>, table: &mut Symbols<Value>,
         binding: Option<(&[u8],u64)>, used: bool, prior: u64,
         names: &mut Vec<&'a str>, params: &mut Vec<Type>,

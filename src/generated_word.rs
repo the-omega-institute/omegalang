@@ -340,10 +340,12 @@ pub fn omega_inspection(x: [u64; 1]) -> (bool, [u64; 3]) {
                 let t11 = if (1u64 as int) <= (t10 as int) { 15u64 as int } else { t6 as int };
                 let t12 = if (1u64 as int) <= (t10 as int) { 3u64 as int } else { t7 as int };
                 let t13 = if (1u64 as int) <= (t10 as int) { 8u64 as int } else { t8 as int };
-                r.1[0] == t11 && r.1[1] == t12 && r.1[2] == t13
+                let t14 = if (1u64 as int) <= (t10 as int) { 9u64 as int } else { t8 as int };
+                let t15 = if (1u64 as int) <= (t10 as int) { 10u64 as int } else { t8 as int };
+                r.1[0] == t11 && r.1[1] == t12 && r.1[2] == t13 && r.1[3] == t14 && r.1[4] == t15
             },
 ))]
-pub fn omega_index_reply(x: [u64; 1]) -> (bool, [u64; 3]) {
+pub fn omega_index_reply(x: [u64; 1]) -> (bool, [u64; 5]) {
     let t0 = if 14u64 <= x[0] { 1u64 } else { 0u64 };
     let t1 = if x[0] <= 14u64 { t0 } else { 0u64 };
     let t2 = if 1u64 <= t1 { 16u64 } else { 0u64 };
@@ -358,7 +360,9 @@ pub fn omega_index_reply(x: [u64; 1]) -> (bool, [u64; 3]) {
     let t11 = if 1u64 <= t10 { 15u64 } else { t6 };
     let t12 = if 1u64 <= t10 { 3u64 } else { t7 };
     let t13 = if 1u64 <= t10 { 8u64 } else { t8 };
-    (true, [t11, t12, t13])
+    let t14 = if 1u64 <= t10 { 9u64 } else { t8 };
+    let t15 = if 1u64 <= t10 { 10u64 } else { t8 };
+    (true, [t11, t12, t13, t14, t15])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

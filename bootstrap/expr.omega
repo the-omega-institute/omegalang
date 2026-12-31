@@ -138,17 +138,19 @@ fn sub_zero(tag:U64,ta:U64,a:U64,tb:U64,b:U64) -> U64
 
 // One-based symbol slots. Zero means absent or denied.
 // Lookup sees the interval (first, limit]. Binding must be globally fresh.
-fn symbol(slot:U64, first:U64, limit:U64, bind:U64) -> U64
+fn symbol(slot:U64, first:U64, limit:U64, bind:U64) -> Reg[2]
     witness(slot=3,first=2,limit=4,bind=0)
     requires bind<=1
-    ensures result==select(bind<=0,
+    ensures result[0]==select(bind<=0,
         select(limit<=4096,select(slot<=first,0,select(slot<=limit,slot,0)),0),
         select(first<=4096,select(slot<=0,select(limit<=4095,select(limit<=4095,limit,0)+1,0),0),0))
+        && result[1]==select(result[0]<=1,1,result[0])-1
 {
     let visible=select(limit<=4096,select(slot<=first,0,select(slot<=limit,slot,0)),0);
     let next=select(limit<=4095,limit,0)+1;
     let fresh=select(first<=4096,select(slot<=0,select(limit<=4095,next,0),0),0);
-    return select(bind<=0,visible,fresh);
+    let id=select(bind<=0,visible,fresh);
+    return [id,select(id<=1,1,id)-1];
 }
 
 // Tags 0..2 are binary, low and high addition. Tags 3..5 are the
