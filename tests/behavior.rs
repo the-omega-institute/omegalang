@@ -18201,11 +18201,16 @@ fn layout_stream_keeps_opaque_fields_and_rejects_nonbytes() {
 
 #[test]
 fn os01_reverse_walk_preserves_shared_inputs_and_consumes_every_site() {
-    use column::{REBUILD, replacement_modes};
+    use column::{REBUILD, replacement_demand, replacement_modes};
     // Wire 11 keeps the first private negation alive. The second is unused.
     let gates = [(3, 3), (3, 5), (6, 6), (4, 4), (4, 8), (9, 9), (5, 10)];
     let a = [7, 3, 5, 6, 7];
     let b = [10, 4, 8, 9, 10];
+    assert_eq!(replacement_demand(5,12,&[],&[]),Some(vec![REBUILD;12]));
+    assert!(replacement_demand(5,12,&[a,b],&[0]).is_none());
+    assert!(replacement_demand(5,12,&[a,b],&[12]).is_none());
+    let public = replacement_demand(5,12,&[a,b],&[5,11,5]).unwrap();
+    assert_eq!([public[5],public[6],public[11]],[REBUILD,0,REBUILD]);
     let mut demand = vec![REBUILD; 12];
     for z in [5, 6, 8, 9] {
         demand[z] = 0;

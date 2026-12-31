@@ -1500,6 +1500,10 @@ generated cursor chooses each candidate in the reverse fallback sweep.
 The [gate cursor](bootstrap/column.omega) supplies the instruction offset
 and destination slot for logic, compact borrow and bit plans. Generated
 cursors also walk the wiring ranges, word bits and public outputs.
+For [NAND substitution](bootstrap/rewrite.omega) the generated rules
+classify public roots and original inputs, visit the gate dependencies
+backward and rebuild surviving wires in order. L0 checks the images
+before publication.
 
 At a leaf of a nested selection, an unresolved call obligation can still
 depend on the comparison inputs. The compiler follows the comparison wires
