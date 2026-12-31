@@ -69,8 +69,8 @@ fn term(a: Atom) -> String {
     expand(omega_smt_atom, kind, &[&decimal(value.into())])
 }
 
-// verus-boundary 0e7cf958085c909eb3de4835dc78f239e753a5c32b8a262989d968788c2bbc2a Read ordered SSA arguments and expand the selected bit-vector definition and failure.
-fn define(i: usize, node: Node, pred: bool, text: &mut String, failures: &mut Vec<String>) {
+// verus-boundary 9064e403269481dd86725df7538fc7ceb4f39c89ef7179d12dc1d69eaebf3fc3 Read ordered SSA arguments and expand the selected bit-vector definition and failure.
+fn define(i: usize, node: Node, pred: bool, row: u64, text: &mut String, failures: &mut Vec<String>) {
     let (args, [form, count, wide, failure]) = column::smt_node(node, pred);
     let (wrap, first, second) = column::smt_fields(wide, failure);
     let mut terms = Vec::with_capacity(count as usize);
@@ -87,14 +87,14 @@ fn define(i: usize, node: Node, pred: bool, text: &mut String, failures: &mut Ve
         expand(omega_smt_expr, form, &fields)
     };
     let name = term(Atom::Temp(i));
-    text.push_str(&expand(omega_smt_line, 2, &[&name, &expr]));
+    text.push_str(&expand(omega_smt_line, row, &[&name, &expr]));
     if failure != 0 {
         let pair = [name.as_str(), fields[0], fields[1]];
         failures.push(expand(omega_smt_clause, failure, &[pair[first],pair[second]]));
     }
 }
 
-// verus-boundary 8ff81ac7af54b07c017889b707c962c7405a5b32c83e678597659b135c4af97f Traverse the selected query sections, collecting terms in SSA order.
+// verus-boundary f8f7d621bb470f9970b0ff1e8e695db2b5380c3acc40b08b33eb76c3cb0238f5 Traverse the selected query sections, collecting terms in SSA order.
 fn query(f: &Function, bug: bool) -> String {
     let mut text = String::new();
     let mut failures = Vec::new();
@@ -107,30 +107,30 @@ fn query(f: &Function, bug: bool) -> String {
         let (start, end) = column::query_range(f, phase);
         let mut cursor = start;
         while let Some((op, i, next)) = column::query_row(phase, cursor, start, end) {
+            let (row,pred) = column::query_frame(op);
             match op {
-                1 => text.push_str(&expand(omega_smt_line, 1, &[&term(Atom::Param(i))])),
-                2 | 5 => define(i, f.nodes[i], op == 2, &mut text, &mut failures),
+                1 => text.push_str(&expand(omega_smt_line, row, &[&term(Atom::Param(i))])),
+                2 | 5 => define(i, f.nodes[i], pred, row, &mut text, &mut failures),
                 3 => {
                     let (a, b) = f.requires[i];
-                    text.push_str(&expand(omega_smt_clause, op, &[&term(a), &term(b)]));
+                    text.push_str(&expand(omega_smt_clause, row, &[&term(a), &term(b)]));
                 }
                 4 => {
                     let (a, b) = f.guard[i];
-                    guard = expand(omega_smt_clause, op, &[&guard, &term(a), &term(b)]);
+                    guard = expand(omega_smt_clause, row, &[&guard, &term(a), &term(b)]);
                 }
                 6..=8 => {
-                    let (a, b) = match op {
+                    let (a, b) = match row {
                         6 => f.checks[i].0,
                         7 => f.post[i],
                         _ => f.otherwise[i],
                     };
-                    failures.push(expand(omega_smt_clause, op, &[&term(a), &term(b)]));
+                    failures.push(expand(omega_smt_clause, row, &[&term(a), &term(b)]));
                 }
-                9 => text.push_str(&expand(omega_smt_line, 4, &[&failures.join(" ")])),
-                10 => text.push_str(&expand(omega_smt_line, 5, &[])),
-                11 => text.push_str(&expand(omega_smt_line, 0, &[])),
-                12 => guard = expand(omega_smt_line, 6, &[]),
-                13 => text.push_str(&expand(omega_smt_line, 3, &[&guard])),
+                9 => text.push_str(&expand(omega_smt_line, row, &[&failures.join(" ")])),
+                10 | 11 => text.push_str(&expand(omega_smt_line, row, &[])),
+                12 => guard = expand(omega_smt_line, row, &[]),
+                13 => text.push_str(&expand(omega_smt_line, row, &[&guard])),
                 _ => unreachable!(),
             }
             cursor = next;
@@ -139,7 +139,7 @@ fn query(f: &Function, bug: bool) -> String {
     text
 }
 
-// verus-boundary 6b5815f81684c9c953775aef3d36629506afdee46bf2fe6c0b592e025a582f74 Match generated model delimiters and store exactly one checked word per input.
+// verus-boundary 710690aefb362dd2235931829c768d1d00837f2b4956a76ffe8df9c07ce7f79d Match generated model delimiters and store exactly one checked word per input.
 fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
     let bad = "SOLVER_MODEL: malformed or incomplete output";
     let tokens = [1, 2, 3, 4, 5, 6, 7].map(|k| expand(omega_model_text, k, &[]));
@@ -150,11 +150,8 @@ fn model(reply: Reply, inputs: usize) -> Result<Option<Vec<u64>>> {
     loop {
         let line = lines.next().unwrap_or_default();
         let field = line.strip_prefix(&tokens[5]);
-        let token = if field.is_some() {
-            6
-        } else {
-            tokens[..5].iter().position(|s| s == line).map_or(0, |i| i as u64 + 1)
-        };
+        let exact = tokens[..5].iter().position(|s| s == line);
+        let token = column::model_mark(field.is_some(), exact);
         let more = lines.peek().is_some();
         match column::model_line(state, token, reply.status == Some(0), more, filled == inputs) {
             next @ (1 | 2) => state = next,

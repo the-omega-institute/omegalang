@@ -336,6 +336,28 @@ pub fn omega_lookup_reply(x: [u64; 1]) -> (bool, [u64; 1]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 4u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[2] as int) + (1u64 as int);
+                let t1 = if (1u64 as int) <= (x[1] as int) { t0 as int } else { 0u64 as int };
+                let t2 = if (x[1] as int) <= (1u64 as int) { t1 as int } else { 0u64 as int };
+                let t3 = if (1u64 as int) <= (x[0] as int) { 6u64 as int } else { t2 as int };
+                let t4 = if (x[0] as int) <= (1u64 as int) { t3 as int } else { t2 as int };
+                r.1[0] == t4
+            },
+))]
+pub fn omega_model_mark(x: [u64; 3]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1u64 && x[1] <= 1u64 && x[2] <= 4u64);
+    let t0 = x[2].checked_add(1u64).unwrap();
+    let t1 = if 1u64 <= x[1] { t0 } else { 0u64 };
+    let t2 = if x[1] <= 1u64 { t1 } else { 0u64 };
+    let t3 = if 1u64 <= x[0] { 6u64 } else { t2 };
+    let t4 = if x[0] <= 1u64 { t3 } else { t2 };
+    (true, [t4])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires x[0] <= 4294967295u64,
     ensures r.0 == (true),
             r.0 ==> {

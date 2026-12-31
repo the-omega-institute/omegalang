@@ -5809,6 +5809,29 @@ pub(crate) fn query_row(phase: u64, slot: usize, start: usize, end: usize)
     if op == 0 { None } else { Some((op,index as usize,next as usize)) }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires op <= 13,
+    ensures r.1 == (op == 2),
+        r.0 == match op {
+            5 => 2u64, 9 => 4, 10 => 5, 11 => 0, 12 => 6, 13 => 3, _ => op,
+        },
+))]
+pub(crate) fn query_frame(op: u64) -> (u64,bool) {
+    let [row,predicate] = generated::omega_query_frame([op]).1;
+    (row,predicate == 1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires match exact { Some(i) => i < 5, None => true },
+    ensures r <= 6, r == if field { 6int } else {
+        match exact { Some(i) => i + 1, None => 0 }
+    },
+))]
+pub(crate) fn model_mark(field: bool, exact: Option<usize>) -> u64 {
+    let args = [field as u64, exact.is_some() as u64, exact.unwrap_or(0) as u64];
+    super::syntax::lexer::generated_tokens::omega_model_mark(args).1[0]
+}
+
 // Failure 1 selects [result, x] and 2 selects [x, y] for bvult.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires !pred || matches!(node, Node::Limb { op: Op::Sub, high: true, .. }),

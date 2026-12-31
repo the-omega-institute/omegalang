@@ -257,3 +257,14 @@ fn root_shift(at:U64,end:U64,wire:U64,stop:U64) -> U64
     return select(end<=at,at,select(stop<=wire,at,next));
 }
 
+// The query instruction selects the template and the predicate flag.
+fn query_frame(op:U64) -> Reg[2]
+    witness(op=5) requires op<=13
+    ensures result==[select(op<=8,select(op==5,2,op),
+        select(op==9,4,select(op==10,5,select(op==11,0,select(op==12,6,3))))),
+        select(op==2,1,0)]
+{
+    let tail=select(op==11,0,select(op==12,6,3));
+    let row=select(op==9,4,select(op==10,5,tail));
+    return [select(op<=8,select(op==5,2,op),row),select(op==2,1,0)];
+}
