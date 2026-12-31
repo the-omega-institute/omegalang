@@ -8752,6 +8752,37 @@ fn expression_returns_the_same_sources_through_parentheses_and_register_close() 
 }
 
 #[test]
+fn expression_control_routes_actual_fetch_and_reduction_replies() {
+    use column::expression_control;
+    let rules = front::parse(include_str!("../bootstrap/control.omega")).unwrap();
+    assert_eq!(native::render(&rules, true), include_str!("../src/generated_control.rs"));
+    for code in 0..=20 {
+        let initial = match code {
+            20 => [1,1],
+            1 => [3,0],
+            _ => [2,2],
+        };
+        assert_eq!(expression_control(0,code),initial);
+        let fetch = match code {
+            0 | 1 => 4,
+            7 => 5,
+            2 => 6,
+            _ => 0,
+        };
+        let reduced = match code {
+            0 => 7,
+            1 | 4 => 4,
+            2 | 3 => 6,
+            5 => 8,
+            6 => 9,
+            _ => 0,
+        };
+        assert_eq!(expression_control(1,code),[fetch,0]);
+        assert_eq!(expression_control(2,code),[reduced,0]);
+    }
+}
+
+#[test]
 fn expression_reduction_owns_only_its_separators() {
     use column::{Cursor, Child::*, Op};
     for text in ["+", "-", ")", "<=", "==", ",", "=>", "(", "select", "1", "B", "[", "]", ";", ""] {

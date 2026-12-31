@@ -378,6 +378,9 @@ a group, bind a register lane or advance a `select`. Both comparison
 operands must be scalar. The selection consumes both arms in source order.
 Each level finishes its pending addition or subtraction before reading the
 next operator. Thus `20-(7-3)-2` yields 14 and `20-7-3-2` yields 8.
+The linked [expression schedule](bootstrap/control.omega) selects whether to
+fetch an operand, run a reduction, return a value or lower a request. On a
+fold restart, Rust copies between the two cursor slots selected by Omega.
 [unwind](bootstrap/terminal.omega) decides whether to return to the parent
 from the last token consumed by this step. Computing `7-3` consumes no
 token. Only the following step consumes `)` and returns 4 to the outer
