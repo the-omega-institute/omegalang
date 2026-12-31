@@ -5268,7 +5268,7 @@ fn index_fields(action: u64) -> [usize;5] {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == if found { 2u64 } else { 1u64 },
 ))]
-fn lookup_reply(found: bool) -> u64 {
+pub(crate) fn lookup_reply(found: bool) -> u64 {
     generated_tokens::omega_lookup_reply([found as u64]).1[0]
 }
 

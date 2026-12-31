@@ -6613,7 +6613,7 @@ impl TraceStep {
         let (_, [request, arity]) = generated_rewrite::omega_trace_read([self.record, plan_arity, 0]);
         if request == 0 { return Err(TraceError::Predicate); }
         let values = concrete_operands(self.args,arity as usize,inputs,temps);
-        let reply = 1 + values.is_some() as u64;
+        let reply = super::syntax::lookup_reply(values.is_some());
         let (_, [request, _]) = generated_rewrite::omega_trace_read([self.record, plan_arity, reply]);
         if request == 2 { return Err(TraceError::Operand); }
         let values = values.unwrap();
@@ -10368,6 +10368,13 @@ pub(crate) fn search_entry(width: usize, prior: usize, child: usize) -> (bool,bo
     (fits == 1, fresh == 1)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if parent { 1u64 } else if !ready { 2u64 } else if conflict { 3u64 } else { 4u64 },
+))]
+pub(crate) fn search_action(parent: bool, ready: bool, conflict: bool) -> u64 {
+    generated_lrat::omega_search_action([parent as u64,ready as u64,conflict as u64]).1[0]
+}
+
 // Each fresh branch consumes one of the 128 assumption slots. Visiting
 // a sibling requires a newly recorded proof row with a strictly larger ID.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10390,18 +10397,17 @@ pub(crate) fn lrat_search<H: LratHost>(host: &mut H, prefix: &[i32],
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((usize::MAX-last,128-stack.assumed.len()));
-        let hints = match pending {
-            Some(hints) => hints,
-            None => match host.propagate(&stack.assumed) {
-                Ok(conflict) => conflict,
-                Err(states) => {
-                    match lrat_next(host,&mut stack,source,bits,&mut priority,&states) {
-                        Ok(next) => source = next,
-                        Err(err) => return Err(err),
-                    }
-                    continue;
-                }
-            },
+        let hints = if search_action(pending.is_some(),false,false) == 1 {
+            pending.unwrap()
+        } else {
+            let reply = host.propagate(&stack.assumed);
+            if search_action(false,true,reply.is_ok()) == 3 {
+                reply.unwrap()
+            } else {
+                let states = reply.unwrap_err();
+                source = lrat_next(host,&mut stack,source,bits,&mut priority,&states)?;
+                continue;
+            }
         };
         let id = lrat_record(host,&stack.assumed,hints,last)?;
         last = id;
@@ -10715,10 +10721,11 @@ pub(crate) fn lrat_proof<H:LratTarget>(host: &mut H, bits: &[u16], order: &[Orde
         phase = next;
         at = cursor;
     }
-    let states = match host.propagate(&[]) {
-        Ok(hints) => return lrat_record(host,&[],hints,0),
-        Err(states) => states,
-    };
+    let reply = host.propagate(&[]);
+    if search_action(false,true,reply.is_ok()) == 3 {
+        return lrat_record(host,&[],reply.unwrap(),0);
+    }
+    let states = reply.unwrap_err();
     let mut roots = Vec::new();
     let mut k = 0usize;
     loop {
