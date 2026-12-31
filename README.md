@@ -2563,8 +2563,9 @@ destination and that the first failure stops the walk with its original error.
 
 The generated [decimal_pair](bootstrap/text.omega) supplies two bytes,
 the number of digits to keep, the sign byte and whether to continue.
-It retains both zeros in `100`, emits `0` for either sign of zero
-left. It retains both zeros in `100`, emits `0` for either sign of zero
+[decimal_place](bootstrap/tokens.omega) chooses the byte positions and
+the start of the valid suffix. The writer retains both zeros in `100`, emits
+`0` for either sign of zero
 and chooses the minus sign in an LRAT literal such as `-637`. MM1 keeps
 its own negative expression `{0 - 637}`. Generated code, width instance
 names, SMT queries, theorem and replay numbers use the same decimal digits.

@@ -21,6 +21,7 @@ pub mod generated_proof_bits;
 pub(crate) mod generated_terminal;
 #[path = "generated_text.rs"]
 pub mod generated_text;
+use super::syntax::lexer::generated_tokens;
 #[path = "generated_expr.rs"]
 pub(crate) mod generated_expr;
 
@@ -2272,11 +2273,6 @@ pub fn decimal(magnitude: u128, negative: bool) -> ([u8; 40], usize) {
             pair / 10, pair % 10, negative as u64,
         ]);
         #[cfg(verus_keep_ghost)]
-        let before = out;
-        out[at - 1] = lo as u8;
-        out[at - 2] = hi as u8;
-        let first = at - count as usize;
-        #[cfg(verus_keep_ghost)]
         proof! {
             reveal_with_fuel(decimal_limit, 3);
             assert(at == 2 ==> n < 10);
@@ -2284,9 +2280,14 @@ pub fn decimal(magnitude: u128, negative: bool) -> ([u8; 40], usize) {
             assert((count == 1) == (n < 10));
             assert((more == 1) == (q > 0));
         }
-        let mut start = first;
+        let [low, high, first, start] =
+            generated_tokens::omega_decimal_place([at as u64, count, (sign != 0) as u64]).1;
+        let (first, start) = (first as usize, start as usize);
+        #[cfg(verus_keep_ghost)]
+        let before = out;
+        out[low as usize] = lo as u8;
+        out[high as usize] = hi as u8;
         if sign != 0 {
-            start -= 1;
             out[start] = sign as u8;
         }
         #[cfg(verus_keep_ghost)]

@@ -195,12 +195,12 @@ fn proof_part(pos:U64,total:U64,w:Reg[24]) -> Reg[7]
 // and the empty slice. Forms 3..5 follow the conversion slot order.
 fn proof_frame(form:U64) -> Reg[6]
     witness(form=4) requires form<=5
-    ensures result==select(form==0,[0,7,2,0,1,0],select(form==1,[3,8,0,3,3,0],
-        select(form==2,[3,4,1,2,3,1],select(form==3,[3,0,1,0,3,0],
-        select(form==4,[3,1,2,0,2,1],[3,2,1,0,3,0])))))
+    ensures result==select(form==0,[0,7,5,0,1,0],select(form==1,[3,8,3,3,3,0],
+        select(form==2,[3,4,4,2,3,1],select(form==3,[3,0,4,0,3,0],
+        select(form==4,[3,1,5,0,2,1],[3,2,4,0,3,0])))))
 {
-    let name=select(form==3,[3,0,1,0,3,0],select(form==4,[3,1,2,0,2,1],[3,2,1,0,3,0]));
-    return select(form==0,[0,7,2,0,1,0],select(form==1,[3,8,0,3,3,0],select(form==2,[3,4,1,2,3,1],name)));
+    let name=select(form==3,[3,0,4,0,3,0],select(form==4,[3,1,5,0,2,1],[3,2,4,0,3,0]));
+    return select(form==0,[0,7,5,0,1,0],select(form==1,[3,8,3,3,3,0],select(form==2,[3,4,4,2,3,1],name)));
 }
 
 // Action, committed count and first unavailable slot relative to this row.

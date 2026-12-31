@@ -105,12 +105,21 @@ fn decimal_token(pos:U64,size:U64,prior:U64,part:Reg[4]) -> Reg[3]
     witness(pos=2,size=3,prior=12,part=[1,12,3,3])
     requires pos<=size && part[0]<=2 && part[1]<=1844674407370955160 && part[2]<=9 && part[3]<=5
     ensures result[0]==select(pos==size,select(size==0,0,2),select(part[0]==0,0,1))
-        && result[1]==select(result[0]==1,1,0)
+        && result[1]==select(result[0]==1,select(pos<=18446744073709551614,pos,0)+1,pos)
         && result[2]==select(result[0]==1,select(part[0]==1,decimal_append(part[1],part[2]),18446744073709551610+part[3]),prior)
 {
     let value=select(part[0]==1,decimal_append(part[1],part[2]),18446744073709551610+part[3]);
     let action=select(pos==size,select(size==0,0,2),select(part[0]==0,0,1));
-    return [action,select(action==1,1,0),select(action==1,value,prior)];
+    let next=select(pos<=18446744073709551614,pos,0)+1;
+    return [action,select(action==1,next,pos),select(action==1,value,prior)];
+}
+
+// A completed lookup reports missing (1) or found (2).
+fn lookup_reply(found:U64) -> U64
+    witness(found=1) requires found<=1
+    ensures result==1+found
+{
+    return 1+found;
 }
 
 // Unicode White_Space outside ASCII. The ASCII classes belong to kind.
@@ -229,4 +238,14 @@ fn token_span(first:U64,after:U64) -> Reg[2]
     let begin=select(first<=127,1,select(first<=191,0,1));
     let end=select(after<=127,1,select(after<=191,0,1));
     return [select(begin==1,end,0),kind(first)];
+}
+
+// Place a decimal group and select the active suffix, before and after a sign.
+fn decimal_place(at:U64,count:U64,sign:U64) -> Reg[4]
+    witness(at=40,count=2,sign=1)
+    requires 2<=at && at<=40 && 1<=count && count<=2 && sign<=1
+    ensures result==[at-1,at-2,at-count,select((at-count)<=0,1,at-count)-sign]
+{
+    let first=at-count;
+    return [at-1,at-2,first,select(first<=0,1,first)-sign];
 }

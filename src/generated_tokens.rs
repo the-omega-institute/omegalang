@@ -285,11 +285,13 @@ pub fn omega_decimal_append(x: [u64; 2]) -> (bool, [u64; 1]) {
                 let t11 = if (x[3] as int) <= (0u64 as int) { t10 as int } else { 1u64 as int };
                 let t12 = if (x[1] as int) <= (x[0] as int) { t9 as int } else { t11 as int };
                 let t13 = if (x[0] as int) <= (x[1] as int) { t12 as int } else { t11 as int };
-                let t14 = if (1u64 as int) <= (t13 as int) { 1u64 as int } else { 0u64 as int };
-                let t15 = if (t13 as int) <= (1u64 as int) { t14 as int } else { 0u64 as int };
-                let t16 = if (1u64 as int) <= (t13 as int) { t7 as int } else { x[2] as int };
-                let t17 = if (t13 as int) <= (1u64 as int) { t16 as int } else { x[2] as int };
-                r.1[0] == t13 && r.1[1] == t15 && r.1[2] == t17
+                let t14 = if (x[0] as int) <= (18446744073709551614u64 as int) { x[0] as int } else { 0u64 as int };
+                let t15 = (t14 as int) + (1u64 as int);
+                let t16 = if (1u64 as int) <= (t13 as int) { t15 as int } else { x[0] as int };
+                let t17 = if (t13 as int) <= (1u64 as int) { t16 as int } else { x[0] as int };
+                let t18 = if (1u64 as int) <= (t13 as int) { t7 as int } else { x[2] as int };
+                let t19 = if (t13 as int) <= (1u64 as int) { t18 as int } else { x[2] as int };
+                r.1[0] == t13 && r.1[1] == t17 && r.1[2] == t19
             },
 ))]
 pub fn omega_decimal_token(x: [u64; 7]) -> (bool, [u64; 3]) {
@@ -308,13 +310,29 @@ pub fn omega_decimal_token(x: [u64; 7]) -> (bool, [u64; 3]) {
     let t11 = if x[3] <= 0u64 { t10 } else { 1u64 };
     let t12 = if x[1] <= x[0] { t9 } else { t11 };
     let t13 = if x[0] <= x[1] { t12 } else { t11 };
-    let t14 = if 1u64 <= t13 { 1u64 } else { 0u64 };
-    let t15 = if t13 <= 1u64 { t14 } else { 0u64 };
-    let t16 = if 1u64 <= t13 { t7 } else { x[2] };
-    let t17 = if t13 <= 1u64 { t16 } else { x[2] };
+    let t14 = if x[0] <= 18446744073709551614u64 { x[0] } else { 0u64 };
+    let t15 = t14.checked_add(1u64).unwrap();
+    let t16 = if 1u64 <= t13 { t15 } else { x[0] };
+    let t17 = if t13 <= 1u64 { t16 } else { x[0] };
+    let t18 = if 1u64 <= t13 { t7 } else { x[2] };
+    let t19 = if t13 <= 1u64 { t18 } else { x[2] };
     assert!(x[4] <= 1844674407370955160u64);
     assert!(x[5] <= 9u64);
-    (true, [t13, t15, t17])
+    (true, [t13, t17, t19])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (1u64 as int) + (x[0] as int);
+                r.1[0] == t0
+            },
+))]
+pub fn omega_lookup_reply(x: [u64; 1]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1u64);
+    let t0 = 1u64.checked_add(x[0]).unwrap();
+    (true, [t0])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1949,5 +1967,27 @@ pub fn omega_token_span(x: [u64; 2]) -> (bool, [u64; 2]) {
     let t32 = if x[0] <= 8u64 { 0u64 } else { t31 };
     assert!(x[0] <= 255u64);
     (true, [t5, t32])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 2u64 <= x[0] && x[0] <= 40u64 && 1u64 <= x[1] && x[1] <= 2u64 && x[2] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = (x[0] as int) - (x[1] as int);
+                let t1 = (x[0] as int) - (1u64 as int);
+                let t2 = (x[0] as int) - (2u64 as int);
+                let t3 = if (t0 as int) <= (0u64 as int) { 1u64 as int } else { t0 as int };
+                let t4 = (t3 as int) - (x[2] as int);
+                r.1[0] == t1 && r.1[1] == t2 && r.1[2] == t0 && r.1[3] == t4
+            },
+))]
+pub fn omega_decimal_place(x: [u64; 3]) -> (bool, [u64; 4]) {
+    assert!(2u64 <= x[0] && x[0] <= 40u64 && 1u64 <= x[1] && x[1] <= 2u64 && x[2] <= 1u64);
+    let t0 = x[0].checked_sub(x[1]).unwrap();
+    let t1 = x[0].checked_sub(1u64).unwrap();
+    let t2 = x[0].checked_sub(2u64).unwrap();
+    let t3 = if t0 <= 0u64 { 1u64 } else { t0 };
+    let t4 = t3.checked_sub(x[2]).unwrap();
+    (true, [t1, t2, t0, t4])
 }
 

@@ -57,16 +57,17 @@ fn units(filter:U64,bad:U64) -> Reg[5]
 
 // Visit false, true, each gate, filter and violation. Tags 0..3
 // select a unit, 4 emits a NAND triple, 5 stops without advancing.
-fn cnf_step(inputs:U64,gates:U64,at:U64) -> Reg[3]
+fn cnf_step(inputs:U64,gates:U64,at:U64) -> Reg[4]
     witness(inputs=1,gates=1,at=2)
     requires inputs<=65533 && gates<=65533 && at<=65537
     ensures result==[select(at<=1,at,select(at<=gates+1,4,
         select(at==gates+2,2,select(at==gates+3,3,5)))),
-        select(at<=gates+3,at+1,at),inputs+at+1]
+        select(at<=gates+3,at+1,at),inputs+at+1,select(at<=1,2,at)-2]
 {
     let tail=select(at==gates+2,2,select(at==gates+3,3,5));
     let tag=select(at<=1,at,select(at<=gates+1,4,tail));
-    return [tag,select(at<=gates+3,at+1,at),inputs+at+1];
+    let slot=select(at<=1,2,at)-2;
+    return [tag,select(at<=gates+3,at+1,at),inputs+at+1,slot];
 }
 
 // Unit queue membership and the exact occurrence-list prefix.
@@ -112,11 +113,13 @@ fn propagate(a:U64,b:U64,c:U64,ids:Reg[3]) -> Reg[2]
 
 // Apply the complete assumption list, then wake its final values in
 // the same order. Phase 2 consumes the growing clause queue.
-fn queue(phase:U64,left:U64) -> Reg[2]
-    witness(phase=1,left=2) requires phase<=2
-    ensures result==[select(left==0,phase+1,phase),select(left==0,1,left)-1]
+fn queue(phase:U64,at:U64,end:U64) -> Reg[3]
+    witness(phase=1,at=1,end=3) requires phase<=2 && at<=end
+    ensures result==select(at==end,[phase+1,0,0],
+        [phase,select(at<=18446744073709551614,at,0)+1,phase+1])
 {
-    return [select(left==0,phase+1,phase),select(left==0,1,left)-1];
+    let next=select(at<=18446744073709551614,at,0)+1;
+    return select(at==end,[phase+1,0,0],[phase,next,phase+1]);
 }
 
 // Zero drops a reason. Learned IDs can skip unindexed child clauses.
@@ -239,16 +242,17 @@ fn root(first:U64,offset:U64,inputs:U64) -> Reg[2]
     return [first-offset+64,inputs+3];
 }
 
-// Fault 1, reflexive goal 2, complementary NAND 3.
-fn learn(mode:U64,conflict:U64,choice:U64) -> U64
-    witness(mode=1,conflict=0,choice=1)
-    requires 1<=mode && mode<=3 && conflict<=1 && choice<=1
-    ensures result==select(mode==2,select(conflict==1,0,3),select(conflict==1,1,
-        select(mode==1,select(choice==1,2,0),0)))
+// A reflexive goal requests its complementary NANDs only on a miss.
+// Only a fault with a choice can start a search after propagation fails.
+fn learn(reflexive:U64,direct:U64,conflict:U64,choice:U64) -> U64
+    witness(reflexive=0,direct=0,conflict=0,choice=1)
+    requires reflexive<=1 && direct<=1 && conflict<=1 && choice<=1
+    ensures result==select(reflexive==1,select(conflict==1,0,3),select(conflict==1,1,
+        select(direct==0,select(choice==1,2,0),0)))
 {
-    let indirect=select(mode==1,select(choice==1,2,0),0);
-    let direct=select(conflict==1,1,indirect);
-    return select(mode==2,select(conflict==1,0,3),direct);
+    let indirect=select(direct==0,select(choice==1,2,0),0);
+    let fault=select(conflict==1,1,indirect);
+    return select(reflexive==1,select(conflict==1,0,3),fault);
 }
 
 // Status, absolute clause ID, then the fields in write order.

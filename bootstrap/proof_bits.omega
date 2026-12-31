@@ -172,6 +172,7 @@ fn bit_slices(closing:U64,cut:U64,split:U64) -> Reg[4]
     return select(closing==0,[0,cut,0,split],[cut,7,split,14]);
 }
 
+
 // A node has two (binary), three (limb) or four (selection) live
 // operands. These numbers encode the operation before key sorting.
 fn opcode(kind:U64,sub:U64,high:U64) -> U64
@@ -200,4 +201,22 @@ fn limb_plan(left:U64,n:U64,bits:U64,tail:U64,sub:U64,phase:U64) -> Reg[6]
     let width=select(phase==0,select(bits<=64,bits,0),select(phase==3,tail,0));
     return [action,select(action==0,phase,phase+1),select(phase==0,low,high),
         width,select(bits<=64,0,select(n<=left,0,1)),select(phase==1,1,select(phase==2,1,0))];
+}
+
+// A plan row supplies the two operand positions and the previous slot.
+fn gate_step(kind:U64,i:U64) -> Reg[7]
+    witness(kind=2,i=3)
+    requires kind<=2 && i<=7
+    ensures result[2]==select(kind==0,2,3)+i+1
+        && result[3]==select(kind==2,2+(i+i)+i,i+i)
+        && result==[select(i<=select(kind==0,3,select(kind==1,4,6)),1,0),i+1,
+            result[2],result[3],result[3]+select(kind==2,1,0),
+            (result[3]+select(kind==2,1,0))+1,select(kind==0,2,3)+i]
+{
+    let end=select(kind==0,3,select(kind==1,4,6));
+    let base=select(kind==0,2,3)+i;
+    let pair=i+i;
+    let offset=select(kind==2,2+pair+i,pair);
+    let left=offset+select(kind==2,1,0);
+    return [select(i<=end,1,0),i+1,base+1,offset,left,left+1,base];
 }

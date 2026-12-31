@@ -976,7 +976,7 @@ fn proof_frame<'a>(out: &mut Vec<u8>, t: &ProofTemplates, form: u64,
     };
     let suffix = &decimal_bytes[at..];
     let sources = [text,tactic,suffix,&[]];
-    let fields = Fields::Parts(&sources,&frame[3..3 + frame[2] as usize]);
+    let fields = Fields::Parts(&sources,&frame[3..frame[2] as usize]);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(ext_equal(fields.values(), match form {
@@ -2251,6 +2251,7 @@ fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 k <= list.len(), rows.len() == n,
+                next_phase == 1 || next_phase == 2,
                 verus_proof_expr!(list@ == p@ || list@ == g@),
                 verus_proof_expr!(order_indexed(rows@,p@,g@)),
             ]);
@@ -2258,7 +2259,11 @@ fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
             verus_builtin::decreases(list.len()-k);
             let Some((index,_,_,next)) = node_step(0,k,list.len(),0) else { break; };
             let pair = list[index];
-            let source = if next_phase == 1 { OrderSource::Premise(pair) } else { OrderSource::Guard(pair) };
+            let source = match generated_word::omega_order_source([next_phase as u64]).1[0] {
+                9 => OrderSource::Premise(pair),
+                10 => OrderSource::Guard(pair),
+                _ => unreachable!(),
+            };
             if let Some((Atom::Param(x),Atom::Param(y))) = order_pair(source,n,0,true,false) {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(list@.contains(pair)); assert(supplied(p@,g@,x,y)); }
@@ -4590,9 +4595,10 @@ pub fn write_terms(op: Op, x: u64, y: u64, carry: u64, n: [u64;2],
                     frame_text(op,a as int,b as int,c as int,child.2 as int,_digit as int,
                         frame.0,frame.1,frame.3 as int);
                 }
+                let Some((slot, _, _, next)) = node_step(0,d,64,0) else { return Err(TermError::Terminal); };
                 write_term_frame(frame, false, expected, actual);
-                stack[d] = frame;
-                d += 1;
+                stack[slot] = frame;
+                d = next;
                 state = child;
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -6772,10 +6778,12 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
     }
     let mut slots = [0,a,b,0,0,0,0];
     let mut last: usize = 2;
+    let mut row = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            2 <= last, last <= 6, op <= 3,
+            2 <= last, last <= 6, row <= 4, op <= 3,
+            verus_proof_expr!(last == row + 2),
             verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
             verus_proof_expr!(gate_prefix(p,slots,last as int,host.levels())),
             verus_proof_expr!(correct(p,op,a,b,host.levels()[a as int],host.levels()[b as int])),
@@ -6785,7 +6793,7 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((6-last,));
-        let Some((i,slot,_)) = gate_step(0,last-2) else {
+        let Some((_,lhs,rhs,slot,next,_)) = gate_step(0,row) else {
             let z = slots[last];
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -6800,8 +6808,8 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
             }
             return Ok(z);
         };
-        let l = p[i];
-        let r = p[i+1];
+        let l = p[lhs];
+        let r = p[rhs];
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(l <= last && r <= last) by {
@@ -6820,6 +6828,7 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
         #[cfg(verus_keep_ghost)]
         let before = slots;
         last = slot;
+        row = next;
         slots[last] = z;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -6832,15 +6841,20 @@ pub(crate) fn emit_gate<H: GateHost>(host: &mut H, op: u8, a: u16, b: u16) -> Re
     requires kind <= 2, i <= 7,
     ensures r.is_some() == (i < (if kind == 0 { 4int } else if kind == 1 { 5 } else { 7 })),
         r.is_some() ==> {
-            let (offset,slot,next) = r.unwrap();
+            let (offset,left,right,slot,next,last) = r.unwrap();
             &&& next == i+1
             &&& slot == i + (if kind == 0 { 3int } else { 4 })
             &&& offset == (if kind == 2 { 2+3*i } else { 2*i })
+            &&& left == offset + (if kind == 2 { 1int } else { 0 })
+            &&& right == left+1
+            &&& last + 1 == slot
         },
 ))]
-fn gate_step(kind: u64, i: usize) -> Option<(usize,usize,usize)> {
-    let [read,next,slot,offset] = generated::omega_gate_step([kind,i as u64]).1;
-    if read == 0 { None } else { Some((offset as usize,slot as usize,next as usize)) }
+fn gate_step(kind: u64, i: usize) -> Option<(usize,usize,usize,usize,usize,usize)> {
+    let [read,next,slot,offset,left,right,last] = generated_proof_bits::omega_gate_step([kind,i as u64]).1;
+    if read == 0 { None } else {
+        Some((offset as usize,left as usize,right as usize,slot as usize,next as usize,last as usize))
+    }
 }
 
 /// A pair may only read input slots or already produced wires.
@@ -7452,7 +7466,7 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((5-i,));
-        let Some((offset,slot,next)) = gate_step(1,i) else {
+        let Some((offset,lhs,rhs,slot,next,_)) = gate_step(1,i) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let t = host.levels();
@@ -7465,7 +7479,7 @@ pub(crate) fn emit_borrow<H: GateHost>(host: &mut H, x: u16, y: u16, input: u16)
         proof! {
             assert(1 <= p[2*i] < 4+i && 1 <= p[2*i+1] < 4+i);
         }
-        let z = host.nand(s[p[offset] as usize],s[p[offset+1] as usize])?;
+        let z = host.nand(s[p[lhs] as usize],s[p[rhs] as usize])?;
         #[cfg(verus_keep_ghost)]
         let before = s;
         s[slot] = z;
@@ -7551,31 +7565,31 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
     -> Result<Option<(u16,u16)>,String>
 {
     let mut slots = [1,x,y,input,1,1,1,1,1,1,1];
-    let mut next: usize = 4;
+    let mut row = 0;
     loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             verus_proof_expr!(host.levels() == old(host).levels() && levels_ok(host.levels())),
-            4 <= next, next <= 11,
+            row <= 7,
             verus_proof_expr!(slots[0] == 1 && slots[1] == x && slots[2] == y && slots[3] == input),
-            verus_proof_expr!(forall|j:int| 4 <= j < next ==>
+            verus_proof_expr!(forall|j:int| 4 <= j < row + 4 ==>
                 #[trigger] filled(*p,slots,j,host.levels())),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((11-next,));
-        let Some((i,slot,after)) = gate_step(2,next-4) else {
+        verus_builtin::decreases((7-row,));
+        let Some((i,lhs,rhs,slot,after,last)) = gate_step(2,row) else {
             if generated::omega_bit_action([4,p[0],p[1],10]).1[0] == 5 { return Ok(None); }
             #[cfg(verus_keep_ghost)]
             proof! { filled_bits(*p,slots,host.levels()); }
             return Ok(Some((slots[p[0] as usize],slots[p[1] as usize])));
         };
-        let l = p[i+1];
-        let r = p[i+2];
-        let (_, [op]) = generated::omega_bit_action([p[i],l,r,(next-1) as u64]);
+        let l = p[lhs];
+        let r = p[rhs];
+        let (_, [op]) = generated::omega_bit_action([p[i],l,r,last as u64]);
         if op == 5 {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(ordered_gates(*p) ==> p[i as int] <= 4 && l < next && r < next);
+                assert(ordered_gates(*p) ==> p[i as int] <= 4 && l < slot && r < slot);
             }
             return Ok(None);
         }
@@ -7587,11 +7601,11 @@ pub(crate) fn emit_bits<H: GateHost>(host: &mut H, p: &BitPlan, x: u16, y: u16, 
         slots[slot] = out;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|j:int| 4 <= j < next+1 implies #[trigger] filled(*p,slots,j,host.levels()) by {
-                if j < next { assert(filled(*p,before,j,host.levels())); }
+            assert forall|j:int| 4 <= j < slot+1 implies #[trigger] filled(*p,slots,j,host.levels()) by {
+                if j < slot { assert(filled(*p,before,j,host.levels())); }
             }
         }
-        next = 4+after;
+        row = after;
     }
 }
 
@@ -9474,13 +9488,14 @@ pub(crate) fn circuit_cnf(inputs: u16, gates: &[(u16,u16)], filter: u16, bad: u1
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((gates.len()+4-at,));
-        let (_, [action,next,z]) = generated_lrat::omega_cnf_step([inputs as u64,gates.len() as u64,at as u64]);
+        let (_, [action,next,z,slot]) =
+            generated_lrat::omega_cnf_step([inputs as u64,gates.len() as u64,at as u64]);
         #[cfg(verus_keep_ghost)]
         let prior: Ghost<Seq<[i32;3]>> = verus_exec_expr!(Ghost(table.clauses@));
         match action {
             5 => return table,
             4 => {
-                let (a,b) = gates[at-2];
+                let (a,b) = gates[slot as usize];
                 table.cnf_nand(a,b,z as u16);
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(cnf_gate(table.clauses@,at-2,inputs as int,gates@[at-2])); }
@@ -9960,12 +9975,12 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires phase <= 2, at <= end,
-    ensures at == end ==> r.0 == phase+1 && r.1 == 0,
-        at < end ==> r.0 == phase && r.1 == at+1,
+    ensures at == end ==> r.0 == phase+1 && r.1 == 0 && r.2 == 0,
+        at < end ==> r.0 == phase && r.1 == at+1 && r.2 == phase+1,
 ))]
-fn lrat_advance(phase: u64, at: usize, end: usize) -> (u64,usize) {
-    let (_, [next,left]) = generated_lrat::omega_queue([phase, (end-at) as u64]);
-    (next, if next == phase { end-left as usize } else { 0 })
+fn lrat_advance(phase: u64, at: usize, end: usize) -> (u64,usize,u64) {
+    let [next,cursor,request] = generated_lrat::omega_queue([phase,at as u64,end as u64]).1;
+    (next,cursor as usize,request)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -10027,11 +10042,11 @@ pub(crate) fn lrat_propagate(clauses: &[[i32;3]], rows: &[[Vec<u32>;2]], units: 
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((2-phase,assumed.len()-cursor));
-        let (next,at) = lrat_advance(phase,cursor,assumed.len());
-        if next == phase {
+        let (next,at,request) = lrat_advance(phase,cursor,assumed.len());
+        if request != 0 {
             let lit = assumed[cursor];
             let i = lrat_variable(lit);
-            if phase == 0 { values[i] = assigned(false,lit); }
+            if request == 1 { values[i] = assigned(false,lit); }
             else { lrat_wake(&mut q,rows,i,values[i][0]); }
         }
         cursor = at;
@@ -10051,8 +10066,8 @@ pub(crate) fn lrat_propagate(clauses: &[[i32;3]], rows: &[[Vec<u32>;2]], units: 
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((verus_proof_expr!(lrat_free(values@)),q.len()-cursor));
-        let (next,at) = lrat_advance(2,cursor,q.len());
-        if next == 3 { return Err(values); }
+        let (_,at,request) = lrat_advance(2,cursor,q.len());
+        if request == 0 { return Err(values); }
         let id = q[cursor] as usize;
         cursor = at;
         let row = clauses[id];
@@ -10458,10 +10473,13 @@ impl<T: Copy> LratStack<T> {
     ))]
     pub(crate) fn lrat_return(&mut self, child: usize) -> LratReturn<T> {
         let depth = self.frames.len();
-        let (prior,saved) = if depth > 0 {
-            let frame = self.frames[depth-1];
-            (frame.first,frame.seen)
-        } else { (0,0) };
+        let (top,prior,saved) = match probe(1,depth,0) {
+            Probe::Listed(i) => {
+                let frame = self.frames[i];
+                (i,frame.first,frame.seen)
+            }
+            _ => (0,0,0),
+        };
         let result = resume(depth,prior,child);
         let action = match result {
             Resume::Invalid => 0, Resume::Done(_) => 1,
@@ -10473,8 +10491,8 @@ impl<T: Copy> LratStack<T> {
         match (step,result) {
             (1,Resume::Done(id)) => LratReturn::Root(id),
             (2,Resume::Negative(first)) => {
-                let frame = self.frames[depth-1];
-                self.frames[depth-1] = LratFrame { first, ..frame };
+                let frame = self.frames[top];
+                self.frames[top] = LratFrame { first, ..frame };
                 self.comparisons.truncate(keep as usize);
                 self.assumed[width as usize] = frame.lit;
                 LratReturn::Sibling(frame.negative)
@@ -10554,7 +10572,7 @@ fn lrat_unit<H:LratTarget>(host: &mut H, lit: i32, choice: Option<Atom>, direct:
     -> Result<(),LratError>
 {
     let hints = host.propagate(&[lit]);
-    let id = match learn(if direct {3} else {1},hints.is_ok(),choice.is_some()) {
+    let id = match learn(false,direct,hints.is_ok(),choice.is_some()) {
         1 => lrat_record(host,&[lit],hints.unwrap(),0)?,
         2 => lrat_search(host,&[lit],LratSource::Choice(choice.unwrap()),&[])?,
         _ => return Ok(()),
@@ -10611,7 +10629,7 @@ fn lrat_rotate(bits: &[u16], stop: usize) -> Vec<u16> {
 ))]
 fn lrat_reflexive<H:LratTarget>(host: &mut H) -> Result<(),LratError> {
     let Some((goal,word)) = host.comparison() else { return Err(LratError::Reason) };
-    if learn(2,host.propagate(&[goal as i32]).is_ok(),false) != 3 { return Ok(()); }
+    if learn(true,false,host.propagate(&[goal as i32]).is_ok(),false) != 3 { return Ok(()); }
     let mut bit = 0;
     loop {
         #[cfg(verus_keep_ghost)]
@@ -10721,12 +10739,11 @@ pub fn root_limits(first: u16, inputs: u16) -> (usize, usize) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 1 <= mode <= 3,
-    ensures r == (if mode == 2 { if conflict { 0int } else { 3 } }
-        else if conflict { 1 } else if mode == 1 && choice { 2 } else { 0 }),
+    ensures r == (if reflexive { if conflict { 0int } else { 3 } }
+        else if conflict { 1 } else if !direct && choice { 2 } else { 0 }),
 ))]
-pub fn learn(mode: u64, conflict: bool, choice: bool) -> u64 {
-    generated_lrat::omega_learn([mode, conflict as u64, choice as u64]).1[0]
+fn learn(reflexive: bool, direct: bool, conflict: bool, choice: bool) -> u64 {
+    generated_lrat::omega_learn([reflexive as u64, direct as u64, conflict as u64, choice as u64]).1[0]
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -11672,20 +11689,20 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires row < 23,
-    ensures r[0] <= 3, ext_equal(r@.subrange(1,1+r[0]),frame_slots(row as int)),
+    ensures 1 <= r[0] <= 4, ext_equal(r@.subrange(1,r[0] as int),frame_slots(row as int)),
         r[4] == frame_decimal_count(row as int),
 ))]
 fn frame_arguments(row: usize) -> [u64;5] {
     let order = generated_rust::omega_arguments([row as u64]).1;
     #[cfg(verus_keep_ghost)]
-    proof! { assert(ext_equal(order@.subrange(1,1+order[0]),frame_slots(row as int))); }
+    proof! { assert(ext_equal(order@.subrange(1,order[0] as int),frame_slots(row as int))); }
     order
 }
 
 // Textual and decimal values follow the same generated source order.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires row < 23, order[0] <= 3,
-        ext_equal(order@.subrange(1,1+order[0]),frame_slots(row as int)),
+    requires row < 23, 1 <= order[0] <= 4,
+        ext_equal(order@.subrange(1,order[0] as int),frame_slots(row as int)),
     ensures r.is_ok() ==> row_text(t@, row as int,
         row_args(row as int, name.spec_bytes(), first@, second@), old(out)@, final(out)@),
         r.is_err() ==> final(out)@ == old(out)@,
@@ -11693,7 +11710,7 @@ fn frame_arguments(row: usize) -> [u64;5] {
 fn write_frame(out: &mut Vec<u8>, t: &RustTemplates, row: usize,
                name: &str, first: &[u8], second: &[u8], order: [u64;5]) -> LayoutResult {
     let sources = [name.as_bytes(), first, second];
-    let args = Fields::Parts(&sources,&order[1..1 + order[0] as usize]);
+    let args = Fields::Parts(&sources,&order[1..order[0] as usize]);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(ext_equal(args.values(),row_args(row as int,name.spec_bytes(),first@,second@)));

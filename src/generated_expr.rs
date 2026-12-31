@@ -565,10 +565,12 @@ pub fn omega_sub_zero(x: [u64; 5]) -> (bool, [u64; 1]) {
                 let t6 = if (x[0] as int) <= (0u64 as int) { t5 as int } else { 0u64 as int };
                 let t7 = if (x[1] as int) <= (4096u64 as int) { t6 as int } else { 0u64 as int };
                 let t8 = if (x[3] as int) <= (0u64 as int) { t2 as int } else { t7 as int };
-                r.1[0] == t8
+                let t9 = if (t8 as int) <= (1u64 as int) { 1u64 as int } else { t8 as int };
+                let t10 = (t9 as int) - (1u64 as int);
+                r.1[0] == t8 && r.1[1] == t10
             },
 ))]
-pub fn omega_symbol(x: [u64; 4]) -> (bool, [u64; 1]) {
+pub fn omega_symbol(x: [u64; 4]) -> (bool, [u64; 2]) {
     assert!(x[3] <= 1u64);
     let t0 = if x[0] <= x[2] { x[0] } else { 0u64 };
     let t1 = if x[0] <= x[1] { 0u64 } else { t0 };
@@ -579,7 +581,9 @@ pub fn omega_symbol(x: [u64; 4]) -> (bool, [u64; 1]) {
     let t6 = if x[0] <= 0u64 { t5 } else { 0u64 };
     let t7 = if x[1] <= 4096u64 { t6 } else { 0u64 };
     let t8 = if x[3] <= 0u64 { t2 } else { t7 };
-    (true, [t8])
+    let t9 = if t8 <= 1u64 { 1u64 } else { t8 };
+    let t10 = t9.checked_sub(1u64).unwrap();
+    (true, [t8, t10])
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
