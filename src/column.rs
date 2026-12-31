@@ -7,6 +7,8 @@ pub mod syntax;
 pub mod backend;
 #[path = "delivery.rs"]
 mod delivery;
+#[path = "generated_control.rs"]
+mod generated_control;
 #[path = "generated_program.rs"]
 mod generated_program;
 pub use self::{backend::*, delivery::*, ir::*, syntax::*};

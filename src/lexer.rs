@@ -1,4 +1,4 @@
-//! Source bytes to ordered tokens. This module only needs the four generated tables below.
+//! Source bytes to ordered tokens. The linked control module commits each scanned span.
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -8,6 +8,7 @@ pub(crate) mod generated_scanner;
 #[path = "generated_vocabulary.rs"]
 pub(crate) mod generated_vocabulary;
 use super::generated_text;
+use super::generated_control;
 #[path = "generated_tokens.rs"]
 pub(crate) mod generated_tokens;
 pub use self::generated_tokens::omega_ascii_run;
@@ -742,6 +743,24 @@ fn scan_input(src: &[u8], pos: usize, phase: u64) -> (u64,[u8;8]) {
     (action,packet)
 }
 
+// Keep the raw span in source coordinates. Reject stale or empty replies
+// before taking a slice or committing a token to the ordered table.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r[0] == if !found { 0int } else if admit && prior <= start < end <= size
+        && used < 4096 && depth <= 64 { 1 } else { 2 },
+        r[1] == if found { start } else { prior },
+        r[2] == if r[0] == 1 { end } else { prior },
+        r[3] == if r[0] == 1 { depth } else { 0 },
+))]
+pub(crate) fn token_delivery(found: bool, admit: bool, prior: usize, start: usize,
+    end: usize, size: usize, used: usize, depth: u64) -> [u64;4]
+{
+    generated_control::omega_token([
+        found as u64, admit as u64, prior as u64, start as u64, end as u64,
+        size as u64, used as u64, depth,
+    ]).1
+}
+
 // A pending word ends before its delimiter. The next scan starts at
 // that byte, and the opening quote remains the origin in text phases.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -957,35 +976,44 @@ pub fn lex<'a>(src: &'a str, words: &Vocabulary) -> Result<Vec<Token<'a>>, ScanE
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((src.len() - pos,));
-        let t = match scan_one(src.as_bytes(), pos, tokens.len(), depth, 0) {
-            Err(e) => return Err(e),
-            Ok(None) => {
+        let scanned = scan_one(src.as_bytes(), pos, tokens.len(), depth, 0)?;
+        let (start, end, level, admit, kind) = match &scanned {
+            Some(t) => {
+                let (admit, kind) = token_span(src, t.start, t.end);
+                (t.start, t.end, t.depth, admit, kind)
+            },
+            None => (pos, pos, 0, false, 0),
+        };
+        let [action, first, last, next_depth] = token_delivery(scanned.is_some(), admit, pos,
+            start, end, src.len(), tokens.len(), level);
+        let t = match (action, scanned) {
+            (0, None) => {
                 #[cfg(verus_keep_ghost)]
                 proof! { reveal_with_fuel(in_order, 2); }
                 return Ok(tokens);
-            }
-            Ok(Some(t)) => t,
+            },
+            (1, Some(t)) => t,
+            _ => return Err(ScanError::Span(first as usize)),
         };
-        let (admit, kind) = token_span(src, t.start, t.end);
-        if !admit { return Err(ScanError::Span(t.start)); }
-        let (prefix, _) = src.split_at(t.end);
+        let (start, end) = (first as usize, last as usize);
+        let (prefix, _) = src.split_at(end);
         #[cfg(verus_keep_ghost)]
         proof! {
             vstd::utf8::encode_utf8_valid_utf8(src@);
-            split_boundary(src.spec_bytes(),t.start as int,t.end as int);
+            split_boundary(src.spec_bytes(),start as int,end as int);
         }
-        let (_, raw) = prefix.split_at(t.start);
+        let (_, raw) = prefix.split_at(start);
         let bytes = raw.as_bytes();
         let [operand, body, header] = words.recognize(bytes);
         #[cfg(verus_keep_ghost)]
         proof! {
-            vstd::assert_seqs_equal!(bytes@, src.spec_bytes().subrange(t.start as int,t.end as int));
+            vstd::assert_seqs_equal!(bytes@, src.spec_bytes().subrange(start as int,end as int));
             reveal_with_fuel(in_order, 2);
-            assert(in_order(tokens@, src.spec_bytes(), t.start as int, words));
+            assert(in_order(tokens@, src.spec_bytes(), start as int, words));
         }
         let item = Token { raw, decoded: t.decoded, operand, body, kind, header };
-        push_token(&mut tokens, item, src, t.start, t.end, words);
-        pos = t.end;
-        depth = t.depth;
+        push_token(&mut tokens, item, src, start, end, words);
+        pos = end;
+        depth = next_depth;
     }
 }

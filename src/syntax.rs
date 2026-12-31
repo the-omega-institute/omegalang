@@ -2,6 +2,7 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 use super::generated_program;
+use super::generated_control;
 use super::delivery::generated_delivery;
 use super::ir::*;
 #[path = "generated_decl.rs"]
@@ -12,8 +13,6 @@ pub(crate) mod generated_statement;
 pub(super) mod generated_procedure;
 #[path = "generated_layout.rs"]
 mod generated_layout;
-#[path = "generated_control.rs"]
-mod generated_control;
 #[path = "lexer.rs"]
 pub mod lexer;
 pub use self::lexer::*;

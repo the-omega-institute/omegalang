@@ -226,7 +226,7 @@ pub fn driver(functions: &[Function]) -> String {
     file(functions, RustFile::Driver)
 }
 
-// verus-boundary aabc65adb633be278b9a4b7c288173d0ba794e954433f847180dfce3c49451b3 Apply the checked range cursor to sampled arguments and follow predicate borrow links.
+// verus-boundary 1d80ae34f92a2c04afdfd3b46459a3862f572583ece69d55bd5f3592b94c8726 Apply the checked range cursor to sampled arguments and follow predicate borrow links.
 fn constrain(f: &Function, guards: usize, inputs: &[Interval], args: &mut [u64]) {
     let (mut left, mut phase, mut changed) = (f.inputs, 0, false);
     while let Some((next, remaining, carry, edges)) =
@@ -244,25 +244,24 @@ fn constrain(f: &Function, guards: usize, inputs: &[Interval], args: &mut [u64])
                     args[i] = new;
                 }
                 2 => {
-                    let mut next = a;
-                    while let Atom::Temp(i) = next {
-                        let Node::Limb { x, y, carry, .. } = f.nodes[i] else { break };
+                    let Atom::Temp(mut index) = a else { unreachable!() };
+                    loop {
+                        let Some((x, y, write_y, write_x, older)) =
+                            column::sample_borrow(f.nodes[index], index) else { break };
                         let (left, right, descend) = column::sample_word(
                             read(x, args, &[]), read(y, args, &[]),
                             input_range(x, inputs).hi, input_range(y, inputs).lo,
                         );
-                        if let Atom::Param(j) = y {
+                        if let Some(j) = write_y {
                             changed |= args[j] != right;
                             args[j] = right;
                         }
-                        if let Atom::Param(j) = x {
+                        if let Some(j) = write_x {
                             changed |= args[j] != left;
                             args[j] = left;
                         }
-                        if !descend {
-                            break;
-                        }
-                        next = carry;
+                        let Some(next) = column::sample_borrow_next(descend, older) else { break };
+                        index = next;
                     }
                 }
                 _ => {}
@@ -277,34 +276,44 @@ pub fn sampler(f: &Function) -> impl Fn(usize, &mut u64) -> Result<Vec<u64>> + '
     move |k, seed| sample(f, &inputs, k, seed)
 }
 
-// verus-boundary 9e0358116c263d508c70f543f4d323b5659c98896e8ad3dd55130f7631c94fc8 Advance the fixed stream, reuse the input buffer and independently evaluate the required predicates.
+// verus-boundary 7fac67455305cbd50e7bead6b91125af786f31c65113a589785f3a569dae03cd Advance the fixed stream, reuse the input buffer and independently evaluate the required predicates.
 fn sample(f: &Function, inputs: &[Interval], k: usize, seed: &mut u64) -> Result<Vec<u64>> {
     let (mode, mut guards) = column::sample_plan(k, f.guard.len());
-    if mode == 0 {
-        return Ok(f.witness.clone());
-    }
     let mut args = Vec::with_capacity(f.inputs);
-    // Only a failed guarded attempt redraws this row from its starting
-    // state. The caller's stream advances exactly once per input lane.
     let mut saved = *seed;
-    let mut state = seed;
+    let mut streams = [seed, &mut saved];
+    let mut stream = 0;
+    let mut slot = 0;
+    let mut reply = 3;
     loop {
-        args.clear();
-        for &Interval { lo: l, hi: h } in inputs {
-            let (random, point) = column::sample_pick(mode, l, h)
-                .ok_or("VACUOUS_PRECONDITION: conflicting bounds")?;
-            *state ^= *state << 13;
-            *state ^= *state >> 7;
-            *state ^= *state << 17;
-            args.push(if random { crate::limits::choose(l, h, *state) } else { point });
-        }
-        constrain(f, guards, inputs, &mut args);
-        let valid = failed_bound(&f.requires, &args, &predicates(f, &args)).is_none();
-        match column::sample_result(valid, guards) {
-            1 => return Ok(args),
+        let [action, at, next, count, source] = column::draw_step(
+            mode, slot, inputs.len(), reply, guards, stream,
+        );
+        guards = count as usize;
+        stream = source;
+        match action {
+            0 => return Ok(f.witness.clone()),
+            1 => {
+                let Interval { lo, hi } = inputs[at as usize];
+                let (random, point) = column::sample_pick(mode, lo, hi)
+                    .ok_or("VACUOUS_PRECONDITION: conflicting bounds")?;
+                let state = &mut *streams[stream as usize];
+                *state ^= *state << 13;
+                *state ^= *state >> 7;
+                *state ^= *state << 17;
+                args.push(if random { crate::limits::choose(lo, hi, *state) } else { point });
+                slot = next as usize;
+            }
             2 => {
-                guards = 0;
-                state = &mut saved;
+                constrain(f, guards, inputs, &mut args);
+                let valid = failed_bound(&f.requires, &args, &predicates(f, &args)).is_none();
+                reply = column::sample_result(valid, guards);
+            }
+            3 => return Ok(args),
+            4 => {
+                args.clear();
+                slot = next as usize;
+                reply = 3;
             }
             _ => return Err("PROOF_GAP: sampling failed".into()),
         }

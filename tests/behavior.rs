@@ -5975,6 +5975,54 @@ fn scout_model_names_are_exact_and_order_independent() {
 }
 
 #[test]
+fn smt_schedule_preserves_absolute_definition_ids_and_empty_guard() {
+    assert_eq!(column::model_word(&[b'1';64]), Some(u64::MAX));
+    assert_eq!(column::model_word(&[b'0';64]), Some(0));
+    for i in 0..64 {
+        let mut bits = [b'0';64];
+        bits[i] = b'1';
+        assert_eq!(column::model_word(&bits), Some(1u64 << (63-i)));
+        bits[i] = b'2';
+        assert_eq!(column::model_word(&bits), None);
+    }
+    use column::{query_range, query_row, smt_steps};
+    use front::{Atom::*, Function, Node, Op};
+    let mut f = Function {
+        inputs: 2,
+        predicate_len: 1,
+        nodes: vec![
+            Node::Limb { op: Op::Sub, x: Param(0), y: Param(1), carry: Const(0), high: true },
+            Node::Binary(Op::Add, Param(0), Param(1)),
+            Node::Binary(Op::Sub, Temp(1), Param(1)),
+        ],
+        requires: vec![(Temp(0),Const(0))],
+        post: vec![(Temp(2),Param(0))],
+        ..Default::default()
+    };
+    let visit = |f: &Function, bug| {
+        let mut rows = Vec::new();
+        for phase in smt_steps(bug) {
+            let (start,end) = query_range(f, phase);
+            let mut cursor = start;
+            while let Some((op,i,next)) = query_row(phase,cursor,start,end) {
+                assert_eq!(next, cursor+1);
+                rows.push((op,i));
+                cursor = next;
+            }
+        }
+        rows
+    };
+    assert_eq!(visit(&f,false), [(11,0),(1,0),(1,1),(2,0),(3,0),(10,0)]);
+    assert_eq!(visit(&f,true), [(11,0),(1,0),(1,1),(2,0),(3,0),(12,0),(13,0),
+        (5,1),(5,2),(7,0),(9,0),(10,0)]);
+    f.guard = vec![(Param(1),Param(0)),(Const(1),Param(0))];
+    f.checks = vec![((Temp(1),Const(9)),column::Origin::Width)];
+    f.otherwise = vec![(Param(1),Const(0))];
+    assert_eq!(visit(&f,true), [(11,0),(1,0),(1,1),(2,0),(3,0),
+        (12,0),(4,0),(4,1),(13,0),(5,1),(5,2),(6,0),(7,0),(8,0),(9,0),(10,0)]);
+}
+
+#[test]
 fn scout_violation_query_preserves_widths_operand_order_and_both_exits() {
     use front::{Atom::*, Function, Node::*, Op::*};
     let limb = |op, x, y, carry, high| Limb { op, x, y, carry, high };
@@ -12741,6 +12789,42 @@ fn sampling_propagates_endpoints_and_refuses_impossible_rows() {
         assert_eq!(sample(k, &mut seed).unwrap_err(),
             "PROOF_GAP: sampling failed");
     }
+}
+
+#[test]
+fn token_delivery_keeps_only_complete_spans_and_advances_once() {
+    use column::token_delivery;
+    assert_eq!(token_delivery(false, false, 7, 0, 0, 8, 4096, 64), [0,7,7,0]);
+    assert_eq!(token_delivery(true, true, 7, 8, 10, 11, 4095, 64), [1,8,10,64]);
+    for (admit, start, end, used, depth) in [
+        (false, 8,10,0,1), (true, 6,10,0,1), (true, 8,8,0,1),
+        (true, 8,7,0,1), (true, 8,12,0,1), (true, 8,10,4096,1), (true, 8,10,0,65),
+    ] {
+        assert_eq!(token_delivery(true, admit, 7, start, end, 11, used, depth),
+            [2,start as u64,7,0]);
+    }
+}
+
+#[test]
+fn sampling_uses_generated_slots_and_restarts_only_the_replay_stream() {
+    use column::{draw_step, sample_borrow, sample_borrow_next};
+    use front::{Atom::*,Node,Op};
+    assert_eq!(draw_step(0,0,3,3,2,0), [0,0,0,0,0]);
+    assert_eq!(draw_step(5,1,3,3,2,0), [1,1,2,2,0]);
+    assert_eq!(draw_step(5,3,3,3,2,0), [2,3,3,2,0]);
+    assert_eq!(draw_step(5,3,3,2,2,0), [4,0,0,0,1]);
+    assert_eq!(draw_step(5,0,3,3,0,1), [1,0,1,0,1]);
+    assert_eq!(draw_step(5,3,3,1,0,1), [3,3,3,0,1]);
+    assert_eq!(draw_step(5,3,3,0,0,1), [5,3,3,0,1]);
+    let limb = |x,y,carry| Node::Limb { op:Op::Sub, x, y, carry, high:true };
+    assert_eq!(sample_borrow(limb(Param(2),Const(7),Temp(4)),5),
+        Some((Param(2),Const(7),None,Some(2),Some(4))));
+    assert_eq!(sample_borrow(limb(Const(7),Param(2),Temp(5)),5),
+        Some((Const(7),Param(2),Some(2),None,None)));
+    assert_eq!(sample_borrow(Node::Binary(Op::Add,Param(0),Param(1)),5),None);
+    assert_eq!(sample_borrow_next(false,Some(4)),None);
+    assert_eq!(sample_borrow_next(true,Some(4)),Some(4));
+    assert_eq!(sample_borrow_next(true,None),None);
 }
 
 #[test]
