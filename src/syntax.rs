@@ -5252,6 +5252,19 @@ fn index_plan(q: [u64;17]) -> [u64;4] {
     generated_operand::omega_index(q).1
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match action {
+        13 => (15usize,3usize,8usize),
+        12 => (5usize,6usize,0usize),
+        14 => (16usize,0usize,0usize),
+        _ => (0usize,0usize,0usize),
+    },
+))]
+fn index_fields(action: u64) -> (usize,usize,usize) {
+    let [first,second,shape] = generated_word::omega_index_reply([action]).1;
+    (first as usize,second as usize,shape as usize)
+}
+
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires marked_types(*old(self)), names.valid(),
@@ -5306,28 +5319,31 @@ impl<'a> Cursor<'a> {
         let [action,i,width,span] = index_plan(probe.request);
         match action {
             13 => {
+                let (first,second,shape) = index_fields(13);
                 let token = requested_operand(ts,span as usize);
                 let raw = match token { Some(token) => token.raw, None => "" };
-                probe.request[15] = operand_mark(token);
+                probe.request[first] = operand_mark(token);
                 let (kind, found, _) = names.resolve(raw,0,true,bound_spelling(raw,lane));
-                probe.request[3] = kind;
+                probe.request[second] = kind;
                 if let Some(value) = found {
-                    probe.request[8] = value.reg as u64;
-                    probe.request[9] = value.bits as u64;
-                    probe.request[10] = value.lanes.len() as u64;
+                    probe.request[shape] = value.reg as u64;
+                    probe.request[shape+1] = value.bits as u64;
+                    probe.request[shape+2] = value.lanes.len() as u64;
                 }
                 probe.found = found;
             }
             12 => {
+                let (first,second,_) = index_fields(12);
                 let token = requested_operand(ts,span as usize).unwrap();
                 let number = number_argument(token.raw.as_bytes(),binding);
-                probe.request[5] = number.is_some() as u64 + 1;
-                probe.request[6] = number.unwrap_or(0);
+                probe.request[first] = number.is_some() as u64 + 1;
+                probe.request[second] = number.unwrap_or(0);
             }
             14 => {
+                let (first,_,_) = index_fields(14);
                 let tail = requested_operand(ts,span as usize);
                 probe.close = match tail { Some(token) => token.raw, None => "" };
-                probe.request[16] = operand_mark(tail);
+                probe.request[first] = operand_mark(tail);
             }
             1 | 3 => {
                 let result = if action == 1 {

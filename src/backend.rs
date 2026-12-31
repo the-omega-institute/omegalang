@@ -2251,6 +2251,7 @@ fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
             #[cfg(verus_keep_ghost)]
             verus_builtin::invariant([
                 k <= list.len(), rows.len() == n,
+                next_phase == 1 || next_phase == 2,
                 verus_proof_expr!(list@ == p@ || list@ == g@),
                 verus_proof_expr!(order_indexed(rows@,p@,g@)),
             ]);
@@ -2258,7 +2259,11 @@ fn order_index(n: usize, p: &[Edge], g: &[Edge]) -> Vec<OrderRow> {
             verus_builtin::decreases(list.len()-k);
             let Some((index,_,_,next)) = node_step(0,k,list.len(),0) else { break; };
             let pair = list[index];
-            let source = if next_phase == 1 { OrderSource::Premise(pair) } else { OrderSource::Guard(pair) };
+            let source = match generated_word::omega_order_source([next_phase as u64]).1[0] {
+                9 => OrderSource::Premise(pair),
+                10 => OrderSource::Guard(pair),
+                _ => unreachable!(),
+            };
             if let Some((Atom::Param(x),Atom::Param(y))) = order_pair(source,n,0,true,false) {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(list@.contains(pair)); assert(supplied(p@,g@,x,y)); }
