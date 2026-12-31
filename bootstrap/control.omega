@@ -1,0 +1,19 @@
+module compiler::control;
+
+// Schedule the expression loop. Phase 0 consumes a reduction kind.
+// The next phase takes the fetch reply (1) or unwind reply (2).
+// A reply either resumes the loop or requests lowering before resumption.
+fn evaluate(phase:U64,code:U64) -> Reg[2]
+    witness(phase=2,code=5) requires phase<=2 && code<=20
+    ensures result==select(phase==0,
+        select(code==20,[1,1],select(code==1,[3,0],[2,2])),
+        select(phase==1,select(code<=1,[4,0],select(code==2,[6,0],select(code==7,[5,0],[0,0]))),
+        select(code==0,[7,0],select(code==1,[4,0],select(code<=3,[6,0],
+        select(code==4,[4,0],select(code==5,[8,0],select(code==6,[9,0],[0,0]))))))))
+{
+    let first=select(code==20,[1,1],select(code==1,[3,0],[2,2]));
+    let fetched=select(code<=1,[4,0],select(code==2,[6,0],select(code==7,[5,0],[0,0])));
+    let fold=select(code==4,[4,0],select(code==5,[8,0],select(code==6,[9,0],[0,0])));
+    let reduced=select(code==0,[7,0],select(code==1,[4,0],select(code<=3,[6,0],fold)));
+    return select(phase==0,first,select(phase==1,fetched,reduced));
+}

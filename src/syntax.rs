@@ -12,6 +12,8 @@ pub(crate) mod generated_statement;
 pub(super) mod generated_procedure;
 #[path = "generated_layout.rs"]
 mod generated_layout;
+#[path = "generated_control.rs"]
+mod generated_control;
 #[path = "lexer.rs"]
 pub mod lexer;
 pub use self::lexer::*;
@@ -8117,6 +8119,25 @@ verus! {
     }
 }
 
+// The executor supplies the current instruction and the actual reply.
+// The generated schedule selects the next operation and its reply phase.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires phase <= 2, code <= 20,
+    ensures
+        r[1] == if phase == 0 && code == 20 { 1int }
+            else if phase == 0 && code != 1 { 2 } else { 0 },
+        r[0] == if phase == 0 {
+            if code == 20 { 1int } else if code == 1 { 3 } else { 2 }
+        } else if phase == 1 {
+            match code { 0 | 1 => 4int, 2 => 6, 7 => 5, _ => 0 }
+        } else {
+            match code { 0 => 7int, 1 | 4 => 4, 2 | 3 => 6, 5 => 8, 6 => 9, _ => 0 }
+        },
+))]
+pub(crate) fn expression_control(phase: u64, code: u64) -> [u64;2] {
+    generated_control::omega_evaluate([phase,code]).1
+}
+
 // The first update starts strictly beyond the previous body. Subsequent
 // updates rewind to that exact token, increasing the bounded round number.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -8149,6 +8170,7 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
     let mut stack = expression();
     let mut body = *c;
     let mut started = 0u64;
+    let mut phase = 0u64;
     #[cfg(verus_keep_ghost)]
     proof! { assert(suffix_of(*old(c),*c)); }
     let mut child: Option<Value> = None;
@@ -8175,6 +8197,7 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
             verus_proof_expr!(stack.parents.len() <= path@.len()
                 && stack.parents@ == path@.take(stack.parents.len() as int)),
             body.position <= c.position, c.position + c.tokens.len() <= 4096, started <= 64,
+            phase == 0,
         ]);
         // Without reading or advancing the fold, a reduction either asks for an
         // operand, pops a frame, or finishes the pending operation in this frame.
@@ -8186,95 +8209,101 @@ pub(crate) fn evaluate_expression<'a,'s,H:EvalHost>(c: &mut Cursor<'a>, host: &m
         let reg = match &child { Some(v) => v.reg, None => false };
         let plan = c.reduction(stack.frame.state, reg,
             stack.frame.pending.is_some(), child.is_some());
-        let task = if let Child::Fetch = plan.action {
-            let mut route = 0;
-            let loaded = stack.fetch(c,&base,&scope,width,&mut route,
-                #[cfg(verus_keep_ghost)] source)?;
-            #[cfg(verus_keep_ghost)]
-            {
-                path = verus_exec_expr!(Ghost(stack.parents@));
+        let [instruction,reply] = expression_control(phase,plan.kind);
+        let task = match instruction {
+            1 => {
+                let mut route = 0;
+                let loaded = stack.fetch(c,&base,&scope,width,&mut route,
+                    #[cfg(verus_keep_ghost)] source)?;
+                #[cfg(verus_keep_ghost)]
+                {
+                    path = verus_exec_expr!(Ghost(stack.parents@));
+                    proof! {
+                        type_suffix(*old(c),before@,*c);
+                        assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
+                    }
+                }
+                let [action,next] = expression_control(reply,route);
+                phase = next;
+                match (action,loaded) {
+                    (4,Fetched::Child(v)) => { child = v; continue; },
+                    (5,Fetched::Start(index,name,bits)) => {
+                        scope.open(index,name,bits);
+                        #[cfg(verus_keep_ghost)]
+                        proof! {
+                            assert(scope.index == index && scope.state == name);
+                            active_width@ = bits;
+                        }
+                        continue;
+                    },
+                    (6,Fetched::Request(query)) => query,
+                    _ => return Err(ReadError::State),
+                }
+            },
+            3 => {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(stack.parents.len() == 0 && stack.saved.len() == 0); }
+                return Ok(child.unwrap());
+            },
+            2 => {
+                #[cfg(verus_keep_ghost)]
+                let frame: Ghost<Frame<'s>> = verus_exec_expr!(Ghost(stack.frame));
+                let mut route = 0;
+                let step = match stack.reduce_child(c,child.take().unwrap(),plan,&mut scope,started,&mut route) {
+                    Ok(step) => step,
+                    Err(e) => return Err(ReadError::Action(e)),
+                };
+                #[cfg(verus_keep_ghost)]
                 proof! {
                     type_suffix(*old(c),before@,*c);
                     assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
                 }
-            }
-            match (route,loaded) {
-                (0 | 1,Fetched::Child(v)) => { child = v; continue; },
-                (7,Fetched::Start(index,name,bits)) => {
-                    scope.open(index,name,bits);
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        assert(scope.index == index && scope.state == name);
-                        active_width@ = bits;
-                    }
-                    continue;
-                },
-                (2,Fetched::Request(query)) => query,
-                _ => unreachable!(),
-            }
-        } else {
-            if let Child::Return = plan.action {
                 #[cfg(verus_keep_ghost)]
-                proof! { assert(stack.parents.len() == 0 && stack.saved.len() == 0); }
-                return Ok(child.unwrap());
-            }
-            #[cfg(verus_keep_ghost)]
-            let frame: Ghost<Frame<'s>> = verus_exec_expr!(Ghost(stack.frame));
-            let mut route = 0;
-            let step = match stack.reduce_child(c,child.take().unwrap(),plan,&mut scope,started,&mut route) {
-                Ok(step) => step,
-                Err(e) => return Err(ReadError::Action(e)),
-            };
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                type_suffix(*old(c),before@,*c);
-                assert(ext_equal(stack.parents@,path@.take(stack.parents.len() as int)));
-            }
-            #[cfg(verus_keep_ghost)]
-            {
-                *source = verus_exec_expr!(Ghost(match &step {
-                    ExprStep::Resume(_) => if frame@.state == 2 { source@ } else {
-                        match frame@.work {
-                            Work::Register(reg) => {
-                                let (_,bits,lanes) = source@.unwrap();
-                                Some((true, if bits == 0 { reg.bits } else { bits },reg.lanes@.push(lanes[0])))
-                            },
-                            _ => None,
-                        }
-                    },
-                    ExprStep::Fold(None,v) => Some((v.reg,v.bits,v.lanes@)),
-                    _ => None,
-                }));
-            }
-            let task = match (route,step) {
-                (0,ExprStep::Read | ExprStep::NextArgument) => continue,
-                (1,ExprStep::Resume(v)) => { child = Some(v); continue; }
-                (2 | 3,ExprStep::Request(request)) => request,
-                (4,ExprStep::Fold(None,v)) => {
-                    #[cfg(verus_keep_ghost)]
-                    proof! { active_width@ = 0; }
-                    child = Some(v);
-                    continue;
+                {
+                    *source = verus_exec_expr!(Ghost(match &step {
+                        ExprStep::Resume(_) => if frame@.state == 2 { source@ } else {
+                            match frame@.work {
+                                Work::Register(reg) => {
+                                    let (_,bits,lanes) = source@.unwrap();
+                                    Some((true, if bits == 0 { reg.bits } else { bits },reg.lanes@.push(lanes[0])))
+                                },
+                                _ => None,
+                            }
+                        },
+                        ExprStep::Fold(None,v) => Some((v.reg,v.bits,v.lanes@)),
+                        _ => None,
+                    }));
                 }
-                (5,ExprStep::Fold(Some(copy),v)) => {
-                    scope.install(copy.round,v,#[cfg(verus_keep_ghost)] started);
-                    let cursors = [*c,body];
-                    if copy.dest == 1 {
-                        body = cursors[copy.source];
-                    } else {
-                        *c = cursors[copy.source];
+                let [action,next] = expression_control(reply,route);
+                phase = next;
+                let task = match (action,step) {
+                    (7,ExprStep::Read | ExprStep::NextArgument) => continue,
+                    (4,ExprStep::Resume(v)) => { child = Some(v); continue; }
+                    (6,ExprStep::Request(request)) => request,
+                    (4,ExprStep::Fold(None,v)) => {
+                        #[cfg(verus_keep_ghost)]
+                        proof! { active_width@ = 0; }
+                        child = Some(v);
+                        continue;
+                    }
+                    (8,ExprStep::Fold(Some(copy),v)) => {
+                        scope.install(copy.round,v,#[cfg(verus_keep_ghost)] started);
+                        let mut cursors = [*c,body];
+                        cursors[copy.dest] = cursors[copy.source];
+                        *c = cursors[0];
+                        body = cursors[1];
                         #[cfg(verus_keep_ghost)]
                         proof! { type_suffix(*old(c),body,body); }
+                        started = copy.next;
+                        continue;
                     }
-                    started = copy.next;
-                    continue;
-                }
-                (6,ExprStep::Fold(Some(_),_)) => return Err(ReadError::State),
-                _ => unreachable!(),
-            };
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(step == ExprStep::Request(task)); }
-            task
+                    _ => return Err(ReadError::State),
+                };
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(step == ExprStep::Request(task)); }
+                task
+            },
+            _ => return Err(ReadError::State),
         };
         let answer = lower_request(task,host,scope.plan()[1] as u16,base.env.mode,
             #[cfg(verus_keep_ghost)]
