@@ -237,3 +237,12 @@ fn root_begin(empty:U64,wire:U64) -> U64
 {
     return select(empty==1,3,select(3<=wire,wire,0));
 }
+
+// Empty and inverted wire intervals never issue a request.
+fn wire_row(at:U64,end:U64) -> Reg[2]
+    witness(at=1,end=3) requires 0<=at
+    ensures result==select(end<=at,[0,at],[1,select(at<=18446744073709551614,at,0)+1])
+{
+    let next=select(at<=18446744073709551614,at,0)+1;
+    return select(end<=at,[0,at],[1,next]);
+}

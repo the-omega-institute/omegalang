@@ -7436,6 +7436,13 @@ fn circuit_obligations_visit_exact_ranges_and_stop_at_the_first_error() {
     let mut full = Trace(Vec::new(), 0);
     column::run_wires(&mut full, &plan).unwrap();
     assert_eq!(full.0, expected);
+    let mut end = Trace(Vec::new(), 0);
+    column::run_wires(&mut end, &[
+        1, u64::MAX, u64::MAX, 2, 3,
+        3, 2, 1, 4, 5,
+        5, u64::MAX-1, u64::MAX, 6, 7,
+    ]).unwrap();
+    assert_eq!(end.0, [(5, u64::MAX-1, 6, 7)]);
     for n in 1..=expected.len() {
         let mut failed = Trace(Vec::new(), n);
         assert_eq!(column::run_wires(&mut failed, &plan).unwrap_err(), "full");

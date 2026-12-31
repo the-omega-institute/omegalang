@@ -1497,6 +1497,10 @@ root when the live list is empty, admit at most 128 assumptions and
 require each writer reply to carry a strictly newer clause ID. The
 generated cursor chooses each candidate in the reverse fallback sweep.
 
+The [gate cursor](bootstrap/column.omega) supplies the instruction offset
+and destination slot for logic, compact borrow and bit plans. Generated
+cursors also walk the wiring ranges, word bits and public outputs.
+
 At a leaf of a nested selection, an unresolved call obligation can still
 depend on the comparison inputs. The compiler follows the comparison wires
 back through the NAND gates and splits open inputs on those paths first.
