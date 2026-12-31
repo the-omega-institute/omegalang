@@ -69,32 +69,41 @@ fn term(a: Atom) -> String {
     expand(omega_smt_atom, kind, &[&decimal(value.into())])
 }
 
-// verus-boundary e7534f1a6c8aa7ab93354749ff73390f03988e546d7a4ea792f59940c86852ca Read ordered SSA arguments and expand the selected bit-vector definition and failure.
+// verus-boundary 0e7cf958085c909eb3de4835dc78f239e753a5c32b8a262989d968788c2bbc2a Read ordered SSA arguments and expand the selected bit-vector definition and failure.
 fn define(i: usize, node: Node, pred: bool, text: &mut String, failures: &mut Vec<String>) {
     let (args, [form, count, wide, failure]) = column::smt_node(node, pred);
-    let terms: Vec<_> = args[..count as usize].iter().copied().map(term).collect();
+    let (wrap, first, second) = column::smt_fields(wide, failure);
+    let mut terms = Vec::with_capacity(count as usize);
+    let mut cursor = 0;
+    while let Some((slot,_,_,next)) = column::node_step(0,cursor,count as usize,0) {
+        terms.push(term(args[slot]));
+        cursor = next;
+    }
     let fields: Vec<_> = terms.iter().map(String::as_str).collect();
-    let expr = if wide == 0 {
-        expand(omega_smt_expr, form, &fields)
-    } else {
+    let expr = if wrap {
         let raw = expand(omega_smt_wide, wide, &fields);
         expand(omega_smt_expr, form, &[&raw])
+    } else {
+        expand(omega_smt_expr, form, &fields)
     };
     let name = term(Atom::Temp(i));
     text.push_str(&expand(omega_smt_line, 2, &[&name, &expr]));
     if failure != 0 {
         let pair = [name.as_str(), fields[0], fields[1]];
-        let start = failure as usize - 1;
-        failures.push(expand(omega_smt_clause, failure, &pair[start..start + 2]));
+        failures.push(expand(omega_smt_clause, failure, &[pair[first],pair[second]]));
     }
 }
 
-// verus-boundary b89342dfe36fa2266920680591210dfee3665255ecd224cbf6bdc6f664497dd6 Traverse the selected query sections, collecting terms in SSA order.
+// verus-boundary 8ff81ac7af54b07c017889b707c962c7405a5b32c83e678597659b135c4af97f Traverse the selected query sections, collecting terms in SSA order.
 fn query(f: &Function, bug: bool) -> String {
     let mut text = String::new();
     let mut failures = Vec::new();
     let mut guard = String::new();
-    for phase in column::smt_steps(bug) {
+    let phases = column::smt_steps(bug);
+    let mut at = 0;
+    while let Some((slot,_,_,next_phase)) = column::node_step(0,at,phases.len(),0) {
+        at = next_phase;
+        let phase = phases[slot];
         let (start, end) = column::query_range(f, phase);
         let mut cursor = start;
         while let Some((op, i, next)) = column::query_row(phase, cursor, start, end) {

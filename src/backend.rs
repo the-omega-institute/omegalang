@@ -5823,6 +5823,16 @@ pub fn smt_node(node: Node, pred: bool) -> ([Atom; 4], [u64; 4]) {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires wide <= 2, failure <= 2,
+    ensures r.0 == (wide != 0), r.1 == (if failure == 2 {1int} else {0}),
+        r.2 == r.1 + 1, r.2 < 3,
+))]
+pub(crate) fn smt_fields(wide: u64, failure: u64) -> (bool,usize,usize) {
+    let [wrap,first,second] = generated_scout::omega_smt_fields([wide,failure]).1;
+    (wrap == 1,first as usize,second as usize)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires state <= 2, token <= 6,
     ensures r == if !ok { 7int }
         else if state == 0 && token == 1 { 1 }
@@ -9051,7 +9061,23 @@ pub(crate) fn proof_chain<H: GateHost>(host: &mut H, debit: bool, a: &[u16;64],
             return Ok(rows);
         };
         let (next,row) = chain_bit(host,index,debit,[a[index],b[index],c[index]],prior,&add,&sub)?;
+        #[cfg(verus_keep_ghost)]
+        let before = rows;
         rows[index] = row;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j:int| 0 <= j < next implies chain_link(host.levels(),debit,
+                [a[j],b[j],c[j]],if j == 0 { [1u16,1,1,1,1,1] } else { rows[j-1] },#[trigger] rows[j]) by {
+                if j < index {
+                    assert(rows[j] == before[j]);
+                    if j > 0 { assert(rows[j-1] == before[j-1]); }
+                } else {
+                    assert(j == index);
+                    assert(rows[j] == row);
+                    if j > 0 { assert(rows[j-1] == prior); }
+                }
+            }
+        }
         prior = row;
         i = next;
     }

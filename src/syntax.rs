@@ -13372,7 +13372,7 @@ fn bind_choice<H: WordHost>(host: &mut H, node: Node, width: u16, actions: [u64;
 {
     let mut word = Atom::Const(0);
     let mut phase = 0;
-    while phase < actions.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
             phase <= 2,
@@ -13384,14 +13384,14 @@ fn bind_choice<H: WordHost>(host: &mut H, node: Node, width: u16, actions: [u64;
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases(2-phase);
-        match actions[phase] {
+        let Some((slot,_,_,next)) = node_step(0,phase,actions.len(),0) else { return Ok(word); };
+        match actions[slot] {
             1 => word = host.bind(node,None)?,
             2 => host.check(word,WordLimit::Bits(width))?,
             _ => unreachable!(),
         }
-        phase += 1;
+        phase = next;
     }
-    Ok(word)
 }
 
 impl Pair<'_> {

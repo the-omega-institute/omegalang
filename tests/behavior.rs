@@ -5996,6 +5996,10 @@ fn scout_model_names_are_exact_and_order_independent() {
 
 #[test]
 fn smt_schedule_preserves_absolute_definition_ids_and_empty_guard() {
+    assert_eq!(column::smt_fields(0,1),(false,0,1));
+    assert_eq!(column::smt_fields(0,2),(false,1,2));
+    assert_eq!(column::smt_fields(1,0),(true,0,1));
+    assert_eq!(column::smt_fields(2,0),(true,0,1));
     assert_eq!(column::model_word(&[b'1';64]), Some(u64::MAX));
     assert_eq!(column::model_word(&[b'0';64]), Some(0));
     for i in 0..64 {
