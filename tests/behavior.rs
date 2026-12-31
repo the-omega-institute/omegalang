@@ -7105,6 +7105,10 @@ fn lrat_search_preserves_known_tests_and_rejects_bad_sources_or_writes() {
     assert_eq!(run(&mut Host { fail: true, ..Default::default() }),Err(Record("write refused".into())));
     assert_eq!(lrat_search(&mut host,&[12],Bits(false,0,0),&[]),Err(Conflict));
     assert_eq!(lrat_search(&mut host,&[12],Bits(false,1,0),&[]),Err(Reason));
+    assert_eq!(lrat_search(&mut host,&[12;128],Bits(false,0,0),&[]),Err(Conflict));
+    assert_eq!(lrat_search(&mut host,&[12;129],Bits(false,0,0),&[]),Err(Width));
+    assert_eq!(column::search_entry(128,usize::MAX-1,usize::MAX),(true,true));
+    assert_eq!(column::search_entry(129,usize::MAX,usize::MAX),(false,false));
 }
 
 #[test]
@@ -10656,6 +10660,9 @@ fn lrat_decisions_match_partial_assignments_and_learned_ids() {
 #[test]
 fn proof_search_falls_back_to_open_inputs_once_the_path_is_exhausted() {
     use column::{probe, Probe::*};
+    assert_eq!(column::root_begin(true,0),3);
+    assert_eq!(column::root_begin(false,2),0);
+    assert_eq!(column::root_begin(false,u16::MAX),u16::MAX);
     assert_eq!(probe(0, 0, 0), Choice);
     for n in [1, 2, 64, 65535] {
         assert_eq!(probe(1, n, 0), Listed(n - 1));
@@ -10667,6 +10674,8 @@ fn proof_search_falls_back_to_open_inputs_once_the_path_is_exhausted() {
     lists[6][0].push(2);
     lists[8] = [vec![3],vec![4]];
     lists[11][1].push(5);
+    assert_eq!(column::open_input(&lists,&[[1,1];12],12,12),None);
+    assert_eq!(column::open_input(&lists,&[[1,1];12],11,12),Some(11));
     for kind in [1, 2] {
         for end in [0, 1, 2, 3] { assert_eq!(probe(kind, 0, end), Empty); }
         let mut values = [[1, 1]; 12];

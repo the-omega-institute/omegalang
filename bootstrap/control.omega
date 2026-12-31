@@ -220,3 +220,20 @@ fn resolution(call:U64,request:U64) -> U64
     let number=select(request==3,1,select(request==4,2,0));
     return select(call==1,lookup,number);
 }
+
+// An assumption prefix fits the search stack. A successful write must
+// supply a fresh reason, including the first write after reason zero.
+fn search_entry(width:U64,prior:U64,child:U64) -> Reg[2]
+    witness(width=128,prior=7,child=8) requires 0<=width
+    ensures result==[select(width<=128,1,0),select(child<=prior,0,1)]
+{
+    return [select(width<=128,1,0),select(child<=prior,0,1)];
+}
+
+// With no live wires the first input is the start of the sweep.
+fn root_begin(empty:U64,wire:U64) -> U64
+    witness(empty=0,wire=7) requires empty<=1
+    ensures result==select(empty==1,3,select(3<=wire,wire,0))
+{
+    return select(empty==1,3,select(3<=wire,wire,0));
+}

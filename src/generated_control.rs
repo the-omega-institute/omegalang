@@ -813,3 +813,36 @@ pub fn omega_resolution(x: [u64; 2]) -> (bool, [u64; 1]) {
     (true, [t11])
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0u64 <= x[0],
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (x[0] as int) <= (128u64 as int) { 1u64 as int } else { 0u64 as int };
+                let t1 = if (x[2] as int) <= (x[1] as int) { 0u64 as int } else { 1u64 as int };
+                r.1[0] == t0 && r.1[1] == t1
+            },
+))]
+pub fn omega_search_entry(x: [u64; 3]) -> (bool, [u64; 2]) {
+    let t0 = if x[0] <= 128u64 { 1u64 } else { 0u64 };
+    let t1 = if x[2] <= x[1] { 0u64 } else { 1u64 };
+    (true, [t0, t1])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires x[0] <= 1u64,
+    ensures r.0 == (true),
+            r.0 ==> {
+                let t0 = if (3u64 as int) <= (x[1] as int) { x[1] as int } else { 0u64 as int };
+                let t1 = if (1u64 as int) <= (x[0] as int) { 3u64 as int } else { t0 as int };
+                let t2 = if (x[0] as int) <= (1u64 as int) { t1 as int } else { t0 as int };
+                r.1[0] == t2
+            },
+))]
+pub fn omega_root_begin(x: [u64; 2]) -> (bool, [u64; 1]) {
+    assert!(x[0] <= 1u64);
+    let t0 = if 3u64 <= x[1] { x[1] } else { 0u64 };
+    let t1 = if 1u64 <= x[0] { 3u64 } else { t0 };
+    let t2 = if x[0] <= 1u64 { t1 } else { t0 };
+    (true, [t2])
+}
+

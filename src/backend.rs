@@ -10029,23 +10029,24 @@ verus! {
     },
 ))]
 pub fn open_input(lists: &[[Vec<u32>; 2]], values: &[[u8; 2]], start: usize, end: usize) -> Option<u16> {
-    let mut i = end;
-    while start < i {
+    let mut done = 0usize;
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([
-            start <= i, i <= end, end <= 65536, end <= lists.len(), end <= values.len(),
+            start <= end, done <= end-start, end <= 65536, end <= lists.len(), end <= values.len(),
             verus_proof_expr!(forall|k: int| start <= k < end ==> (#[trigger] values@[k])[0] <= 2),
-            verus_proof_expr!(forall|k: int| i <= k < end ==> !#[trigger] eligible_input(lists@,values@,k)),
+            verus_proof_expr!(forall|k: int| end-done <= k < end ==> !#[trigger] eligible_input(lists@,values@,k)),
         ]);
         #[cfg(verus_keep_ghost)]
-        verus_builtin::decreases((i,));
-        i -= 1;
+        verus_builtin::decreases((end-start-done,));
+        let Some((slot,next)) = operand_step(end-start,done,Walk::Reverse) else { return None; };
+        let i = start+slot;
         let live = !lists[i][0].is_empty() || !lists[i][1].is_empty();
         if focus(false, live, values[i][0]) {
             return Some(i as u16);
         }
+        done = next;
     }
-    None
 }
 
 #[derive(Debug, PartialEq)]
@@ -10204,6 +10205,16 @@ fn lrat_next<H: LratHost>(host: &H, stack: &mut LratStack<LratSource>,
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == (width <= 128), r.1 == (prior < child),
+))]
+pub(crate) fn search_entry(width: usize, prior: usize, child: usize) -> (bool,bool) {
+    let (_, [fits, fresh]) = generated_control::omega_search_entry([
+        width as u64, prior as u64, child as u64,
+    ]);
+    (fits == 1, fresh == 1)
+}
+
 // Each fresh branch consumes one of the 128 assumption slots. Visiting
 // a sibling requires a newly recorded proof row with a strictly larger ID.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -10212,7 +10223,7 @@ fn lrat_next<H: LratHost>(host: &H, stack: &mut LratStack<LratSource>,
 pub(crate) fn lrat_search<H: LratHost>(host: &mut H, prefix: &[i32],
     mut source: LratSource, bits: &[u16]) -> Result<usize,LratError>
 {
-    if prefix.len() > 128 { return Err(LratError::Width); }
+    if !search_entry(prefix.len(),0,0).0 { return Err(LratError::Width); }
     let mut stack = lrat_start(prefix);
     let mut priority = Vec::new();
     let mut last = 0usize;
@@ -10239,11 +10250,7 @@ pub(crate) fn lrat_search<H: LratHost>(host: &mut H, prefix: &[i32],
                 }
             },
         };
-        let id = match host.record(&stack.assumed,hints) {
-            Ok(id) if id > last => id,
-            Ok(_) => return Err(LratError::Reason),
-            Err(err) => return Err(LratError::Record(err)),
-        };
+        let id = lrat_record(host,&stack.assumed,hints,last)?;
         last = id;
         pending = match stack.lrat_return(id) {
             LratReturn::Root(root) => return Ok(root),
@@ -10406,15 +10413,17 @@ fn lrat_order(b: [u16;3]) -> [i32;3] {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures match r {
-        Ok(id) => id > 0,
+        Ok(id) => id > prior,
         Err(LratError::Reason) | Err(LratError::Record(_)) => true,
         _ => false,
     },
 ))]
-fn lrat_record<H:LratHost>(host: &mut H, assumed: &[i32], hints: Vec<usize>) -> Result<usize,LratError> {
+fn lrat_record<H:LratHost>(host: &mut H, assumed: &[i32], hints: Vec<usize>, prior: usize)
+    -> Result<usize,LratError>
+{
     match host.record(assumed,hints) {
-        Ok(0) => Err(LratError::Reason),
-        Ok(id) => Ok(id),
+        Ok(id) if search_entry(assumed.len(),prior,id).1 => Ok(id),
+        Ok(_) => Err(LratError::Reason),
         Err(err) => Err(LratError::Record(err)),
     }
 }
@@ -10431,7 +10440,7 @@ fn lrat_unit<H:LratTarget>(host: &mut H, lit: i32, choice: Option<Atom>, direct:
 {
     let hints = host.propagate(&[lit]);
     let id = match learn(if direct {3} else {1},hints.is_ok(),choice.is_some()) {
-        1 => lrat_record(host,&[lit],hints.unwrap())?,
+        1 => lrat_record(host,&[lit],hints.unwrap(),0)?,
         2 => lrat_search(host,&[lit],LratSource::Choice(choice.unwrap()),&[])?,
         _ => return Ok(()),
     };
@@ -10471,8 +10480,8 @@ fn lrat_rotate(bits: &[u16], stop: usize) -> Vec<u16> {
         ]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((bits.len()-count,));
-        let wire = if count < bits.len() { bits[count] } else { 0 };
-        let next = root_shift(count,bits.len(),wire,stop);
+        let Some((index,_,_,_)) = node_step(0,count,bits.len(),0) else { break; };
+        let next = root_shift(count,bits.len(),bits[index],stop);
         if next == count { break; }
         count = next;
     }
@@ -10551,27 +10560,36 @@ pub(crate) fn lrat_proof<H:LratTarget>(host: &mut H, bits: &[u16], order: &[Orde
         at = cursor;
     }
     let states = match host.propagate(&[]) {
-        Ok(hints) => return lrat_record(host,&[],hints),
+        Ok(hints) => return lrat_record(host,&[],hints,0),
         Err(states) => states,
     };
     let mut roots = Vec::new();
     let mut k = 0usize;
-    while k < faults.len() {
+    loop {
         #[cfg(verus_keep_ghost)]
         verus_builtin::invariant([k <= faults.len()]);
         #[cfg(verus_keep_ghost)]
         verus_builtin::decreases((faults.len()-k,));
-        let w = faults[k];
+        let Some((index,_,_,next)) = node_step(0,k,faults.len(),0) else { break; };
+        let w = faults[index];
         if w as usize >= states.len() || states[w as usize][0] > 2 { return Err(LratError::Reason); }
         if focus(true,false,states[w as usize][0]) { roots.push(w); }
-        k += 1;
+        k = next;
     }
     let (live,_) = host.inputs(&states,&roots);
-    let first = if live.is_empty() { 3 } else { live[0] };
-    if first < 3 { return Err(LratError::Reason); }
+    let first = root_begin(live.is_empty(),live.first().copied().unwrap_or_default());
+    if first == 0 { return Err(LratError::Reason); }
     let (stop,end) = root_limits(first,inputs);
     let priority = lrat_rotate(&live,stop);
     lrat_search(host,&[],Bits(false,priority.len(),end),&priority)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == if empty { 3int } else if wire >= 3 { wire as int } else { 0 },
+        r == 0 || r >= 3,
+))]
+pub(crate) fn root_begin(empty: bool, wire: u16) -> u16 {
+    generated_control::omega_root_begin([empty as u64,wire as u64]).1[0] as u16
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

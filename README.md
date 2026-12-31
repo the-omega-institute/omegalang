@@ -1492,6 +1492,10 @@ For `x-(y+1)`, an unrelated tag can appear first or be returned unchanged.
 The search starts with the first relevant word, high bit first. It then
 visits other relevant words in descending wire order and can still use
 any remaining open input in the clauses. The full filter stays in force.
+The linked [search rules](bootstrap/control.omega) choose the default
+root when the live list is empty, admit at most 128 assumptions and
+require each writer reply to carry a strictly newer clause ID. The
+generated cursor chooses each candidate in the reverse fallback sweep.
 
 At a leaf of a nested selection, an unresolved call obligation can still
 depend on the comparison inputs. The compiler follows the comparison wires
