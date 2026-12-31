@@ -156,3 +156,22 @@ fn receipt(files:U64,count:U64) -> Reg[4]
     let row=[1,next,files,select(count==2,files+1,0)];
     return select(count==0,[0,files,0,0],select(next<=5,row,[0,files,0,0]));
 }
+
+// One command argument. Slots 1..8 select the corresponding write.
+// Zero rejects an unexpected argument. 9 and 10 distinguish count errors.
+// The state holds the module, finite, replay and source presence bits.
+fn option_step(kind:U64,state:Reg[4],value:U64,parsed:U64,count:U64) -> U64
+    witness(kind=4,state=[1,0,0,1],value=1,parsed=1,count=5000)
+    requires kind<=8 && value<=1 && parsed<=1
+    ensures result==select(kind==1,select(state[0]==0,1,0),
+        select(kind==2,select(state[1]==0,2,0),
+        select(kind==3,select(state[2]==0,select(value==1,3,0),0),
+        select(kind==4,select(parsed==0,9,select(count<=999,10,4)),
+        select(kind<=6,kind,select(state[3]==0,kind,0))))))
+{
+    let replay=select(state[2]==0,select(value==1,3,0),0);
+    let diff=select(parsed==0,9,select(count<=999,10,4));
+    let path=select(kind<=6,kind,select(state[3]==0,kind,0));
+    let rest=select(kind==3,replay,select(kind==4,diff,path));
+    return select(kind==1,select(state[0]==0,1,0),select(kind==2,select(state[1]==0,2,0),rest));
+}

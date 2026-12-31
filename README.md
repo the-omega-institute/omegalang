@@ -1441,6 +1441,13 @@ For a new path, Rust assembles only the planned outputs and publishes the direct
 
 Use one writer and wait for it to exit before reading. In an existing directory a failed rename triggers reverse-order restoration. If restoration also fails, the error identifies the retained staging directory. In-place updates cannot guarantee recovery from process termination or power loss.
 
+The linked [option rule](bootstrap/control.omega) admits one input and at
+most one occurrence of each mode flag. Every `--diff-test` value must be
+at least 1,000. A later valid count replaces the previous count. The shared
+[cursor](bootstrap/ssa.omega) supplies the sample number, replay word
+index, and absolute replay row number. A failure at the first row of the
+second batch reports `replay256`.
+
 ## Ordered inputs
 
 Use `build FILE --finite --replay=rows.json` with a single function. Supply a

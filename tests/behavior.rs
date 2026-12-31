@@ -1857,6 +1857,24 @@ fn read_replay_rejects_invalid_rows_and_incomplete_or_trailing_input() {
 }
 
 #[test]
+fn replay_arity_failure_after_a_complete_batch_keeps_the_original_position() {
+    for (last, message) in [
+        ("[1]", "invalid length 1, expected an array of 2 unsigned words"),
+        ("[1,2,3]", "too many input words"),
+        ("[1,2,\"x\"]", "invalid type: string \"x\", expected u64"),
+    ] {
+        let input = format!("[{}{last}]", "[1,2],".repeat(256));
+        let mut calls = Vec::new();
+        let error = proof::read_replay(input.as_bytes(), 2, |start, rows| {
+            calls.push((start, rows.len()));
+            Ok(())
+        }).unwrap_err();
+        assert_eq!(calls, [(0, 256)]);
+        assert!(error.starts_with(&format!("INVALID_INPUT: replay {message} at line 1 column ")));
+    }
+}
+
+#[test]
 fn read_replay_stops_on_the_original_consumer_error() {
     let input = serde_json::to_vec(&vec![[1, 2]; 257]).unwrap();
     let mut calls = Vec::new();

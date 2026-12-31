@@ -29,7 +29,7 @@ struct Options {
     finite: bool,
     replay: Option<PathBuf>,
 }
-// verus-boundary 901ef84d49996a2f81617b0ea2ec9c5fc019e3ea73287a02e496e8ec8bc4c12f Parse command line flags and paths.
+// verus-boundary 73adf6a3842a2698cc6826024712ff51489d2ac18080259dd7de22ec9d8d93a8 Parse command line flags and paths.
 fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut args = args.into_iter();
     if args.next().as_deref() != Some("build") {
@@ -43,32 +43,32 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut genesis = None;
     let mut replay = None;
     for arg in args {
-        if arg == "--emit-module" && !module {
-            module = true;
-        } else if arg == "--finite" && !finite {
-            finite = true;
-        } else if let Some(v) = arg.strip_prefix("--replay=")
-            && replay.is_none()
-            && !v.is_empty()
-        {
-            replay = Some(PathBuf::from(v));
-        } else if let Some(v) = arg.strip_prefix("--diff-test=") {
-            count = v.parse().map_err(|_| "USAGE: invalid diff count")?;
-            if count < 1000 {
-                return Err("USAGE: minimum 1000 tests".into());
-            }
-        } else if let Some(v) = arg.strip_prefix("--out-dir=") {
-            out = PathBuf::from(v)
-        } else if let Some(v) = arg.strip_prefix("--genesis=") {
-            genesis = Some(PathBuf::from(v))
-        } else if source.is_none() && (arg == "--workspace" || !arg.starts_with('-')) {
-            source = Some(PathBuf::from(if arg == "--workspace" {
-                "workspace.omega"
-            } else {
-                &arg
-            }))
-        } else {
-            return Err(format!("USAGE: unexpected argument {arg}"));
+        let (kind, value) = match arg.as_str() {
+            "--emit-module" => (1, ""),
+            "--finite" => (2, ""),
+            "--workspace" => (7, "workspace.omega"),
+            text if !text.starts_with('-') => (8, text),
+            text => match text.split_once('=') {
+                Some(("--replay", v)) => (3, v),
+                Some(("--diff-test", v)) => (4, v),
+                Some(("--out-dir", v)) => (5, v),
+                Some(("--genesis", v)) => (6, v),
+                _ => (0, ""),
+            },
+        };
+        let parsed = if kind == 4 { value.parse().ok() } else { None };
+        let state = [module, finite, replay.is_some(), source.is_some()];
+        match column::option_step(kind, state, !value.is_empty(), parsed) {
+            1 => module = true,
+            2 => finite = true,
+            3 => replay = Some(PathBuf::from(value)),
+            4 => count = parsed.ok_or("USAGE: invalid diff count")?,
+            5 => out = PathBuf::from(value),
+            6 => genesis = Some(PathBuf::from(value)),
+            7 | 8 => source = Some(PathBuf::from(value)),
+            9 => return Err("USAGE: invalid diff count".into()),
+            10 => return Err("USAGE: minimum 1000 tests".into()),
+            _ => return Err(format!("USAGE: unexpected argument {arg}")),
         }
     }
     Ok(Options {
@@ -181,7 +181,7 @@ fn checked_bundle(
     Ok(b)
 }
 
-// verus-boundary 14349d3672ca23d9f9e2d944726b2489acf36ea01e0c69f49e0104b44f062e8f Compare observations through the live driver, consume checked circuits as requested, and stage replay segments.
+// verus-boundary 6b2a49a4ce19b110278854eadd53fc8c885d0cc2ff4e79ac6ac7bd41b30b37d7 Compare observations through the live driver, consume checked circuits as requested, and stage replay segments.
 fn compare(
     functions: &[column::Compiled],
     n: usize,
@@ -214,7 +214,9 @@ fn compare(
                 }
             }
             native::exchange(drivers, id, case, args, &format!("{taken} {values:?}"))?;
-            case = case.checked_add(1).ok_or("CAPACITY: case index overflow")?;
+            let (_, _, _, next) = column::node_step(0, case, usize::MAX, 0)
+                .ok_or("CAPACITY: case index overflow")?;
+            case = next;
             Ok(taken)
         };
         let mut check_at = 0;
@@ -230,9 +232,11 @@ fn compare(
                         None
                     };
                     let sample = native::sampler(f);
-                    for k in 0..n {
+                    let mut cursor = 0;
+                    while let Some((k, _, _, next)) = column::node_step(0, cursor, n, 0) {
                         let args = sample(k, &mut seed)?;
                         active += usize::from(compare_case(&args, checked)?);
+                        cursor = next;
                     }
                 }
                 column::CheckStage::Replay(slots) => {
@@ -241,8 +245,13 @@ fn compare(
                     let prefix = std::str::from_utf8(omegamm0_core::GENESIS)
                         .map_err(|_| "GENESIS_MISMATCH: invalid UTF-8")?;
                     replayed = proof::read_replay(file, f.inputs, |start, rows| {
-                        for (offset, args) in rows.iter().enumerate() {
-                            compare_case(args, Some(checked)).map_err(|e| format!("{e} (replay{})", start + offset))?;
+                        let end = column::replay_next(start, rows.len())
+                            .ok_or("INVALID_INPUT: invalid replay range")?;
+                        let mut cursor = start;
+                        while let Some((offset, label, _, next)) = column::node_step(start, cursor, end, 0) {
+                            compare_case(&rows[offset], Some(checked))
+                                .map_err(|e| format!("{e} (replay{label})"))?;
+                            cursor = next;
                         }
                         proof::replay(prefix, f, rows, start, |first, pair| {
                             let part = out.join(&OUTPUTS[REPLAY_DIR]).join(emit::decimal(first as u128));
@@ -491,6 +500,32 @@ fn main() {
 #[cfg(test)]
 mod publication {
     use super::*;
+
+    #[test]
+    fn option_order_controls_writes_and_the_first_error() {
+        let parse = |args: &[&str]| options(args.iter().map(|s| s.to_string()));
+        let mode = parse(&[
+            "build", "--finite", "--workspace", "--emit-module", "--replay=rows=a",
+            "--diff-test=1002", "--diff-test=+1000", "--out-dir=first", "--out-dir=last",
+            "--genesis=old", "--genesis=",
+        ]).unwrap();
+        assert_eq!(mode.source, Path::new("workspace.omega"));
+        assert_eq!(mode.out, Path::new("last"));
+        assert_eq!(mode.genesis, Some(PathBuf::new()));
+        assert_eq!(mode.replay, Some(PathBuf::from("rows=a")));
+        assert!(mode.module && mode.finite);
+        assert_eq!(mode.count, 1000);
+
+        for (args, expected) in [
+            (&["build", "--finite", "--finite"][..], "USAGE: unexpected argument --finite"),
+            (&["build", "--replay="], "USAGE: unexpected argument --replay="),
+            (&["build", "one", "--workspace"], "USAGE: unexpected argument --workspace"),
+            (&["build", "--diff-test=999", "--diff-test=5000"], "USAGE: minimum 1000 tests"),
+            (&["build", "--diff-test=18446744073709551616"], "USAGE: invalid diff count"),
+        ] {
+            assert_eq!(parse(args).err().as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn comparison_follows_the_ordered_ssa_definitions() {

@@ -164,6 +164,24 @@ impl SourcePreparation for MemorySink {
     }
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires kind <= 8,
+    ensures r == match kind {
+        1 => if state[0] { 0u64 } else { 1u64 },
+        2 => if state[1] { 0u64 } else { 2u64 },
+        3 => if state[2] || !value { 0u64 } else { 3u64 },
+        4 => if count.is_none() { 9u64 } else if count.unwrap() < 1000 { 10u64 } else { 4u64 },
+        7 | 8 => if state[3] { 0u64 } else { kind },
+        _ => kind,
+    },
+))]
+pub(crate) fn option_step(kind: u64, state: [bool;4], value: bool, count: Option<usize>) -> u64 {
+    generated_control::omega_option_step([
+        kind, state[0] as u64, state[1] as u64, state[2] as u64, state[3] as u64,
+        value as u64, count.is_some() as u64, count.unwrap_or(0) as u64,
+    ]).1[0]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires left <= total,
     ensures r.0 == if total == 0 { 0int } else if total != size { 1 }
         else if left == 0 { 0 } else if present { 2 } else { 3 },
