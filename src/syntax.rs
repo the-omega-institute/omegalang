@@ -7058,6 +7058,18 @@ pub(crate) fn call_request(slot: usize, range: CallRange, path: usize, stage: u6
     (action,index as usize)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires request <= 5,
+    ensures r == if call {
+        match request { 5 => 1u64, 3 => 2, 4 => 3, _ => 0 }
+    } else {
+        match request { 3 => 1u64, 4 => 2, _ => 0 }
+    },
+))]
+pub(crate) fn resolution(call: bool, request: u64) -> u64 {
+    generated_control::omega_resolution([call as u64,request]).1[0]
+}
+
 #[derive(Clone,Copy)]
 pub(crate) struct Scope<'s> {
     pub exports: &'s Exports<'s>,
@@ -7193,11 +7205,9 @@ impl<'a> Scope<'a> {
             match action {
                 5 => {
                     slot = table.slot(name).unwrap_or(0);
-                    stage = 1;
                 },
                 3 => {
                     reply = same_path(self.exports.paths[index],path);
-                    stage = 2;
                 },
                 4 => {
                     let function = &table.values[index];
@@ -7206,12 +7216,12 @@ impl<'a> Scope<'a> {
                     target = Some(function);
                     reply = function.countdown.is_some();
                     fallback = function.fallback.len();
-                    stage = 3;
                 },
                 1 => return Ok((target.unwrap(),Call { phase:action, done:0 })),
                 2 => return Err(CallError::Shape),
                 _ => return Err(CallError::Hidden),
             }
+            stage = resolution(true,action);
         }
     }
 }
@@ -13853,7 +13863,6 @@ fn number_source(s: &[u8], binding: Option<(&[u8], u64)>) -> [u64;2] {
                 let (name,bound) = binding.unwrap();
                 hit = same_name(s,Some(name));
                 value = bound;
-                stage = 1;
             },
             4 => {
                 let number = read_decimal(s);
@@ -13861,10 +13870,10 @@ fn number_source(s: &[u8], binding: Option<(&[u8], u64)>) -> [u64;2] {
                 proof! { if let Some(n) = number { assert(decimal_read(s@,0,n as int)); } }
                 hit = number.is_some();
                 value = number.unwrap_or(0);
-                stage = 2;
             },
             _ => return result,
         }
+        stage = resolution(false,result[0]);
     }
 }
 

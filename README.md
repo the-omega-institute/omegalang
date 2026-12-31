@@ -362,8 +362,9 @@ The [literal rule](bootstrap/statement.omega) requests the left token first.
 Only a valid left operand and a complete shift request the count at offset
 2. Each request carries its next stage. A successful literal returns the
 exact number of tokens to consume. The [number rule](bootstrap/decl.omega)
-returns an exact width binding
-before requesting decimal input. With `B=2`, both operands of `B << B`
+returns an exact width binding before requesting decimal input. The linked
+[resolution rule](bootstrap/control.omega) selects the phase receiving
+each lookup reply, both for numbers and for qualified calls. With `B=2`, both operands of `B << B`
 come from the binding and the expression gives 8. The layout rules reject
 counts above 63 and check the value against the mask for the bits that will
 remain. For example, shifting by 1 accepts values up to `2^63-1`.

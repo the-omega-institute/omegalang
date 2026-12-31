@@ -94,6 +94,8 @@ fn visibility_precedes_callee_shape_for_short_and_qualified_names() {
             stage,reply as u64,fallback as u64];
         assert_eq!(call_request(slot,range,path,stage,reply,fallback), (action,index));
         assert_eq!(circuit.observe(&words).unwrap(), (true,vec![action,index as u64]));
+        let phase = match action { 5 => 1, 3 => 2, 4 => 3, _ => 0 };
+        assert_eq!(column::resolution(true,action), phase);
     };
     let edges = [0, 1, 2, 3, 4095, 4096, 4097, usize::MAX];
     for first in edges {
@@ -8587,6 +8589,9 @@ fn literal_requests_choose_only_the_needed_token_and_number_source() {
         (2, false, false, 0, [0, 0]),
     ] {
         assert_eq!(column::number_request(stage, present, hit, value), expected);
+        assert_eq!(column::resolution(false,expected[0]), match expected[0] {
+            3 => 1, 4 => 2, _ => 0,
+        });
         assert_eq!(number.observe(&[stage, present as u64, hit as u64, value]).unwrap(),
             (true, expected.to_vec()));
     }

@@ -206,3 +206,17 @@ fn chain_pins(debit:U64,p:Reg[6]) -> Reg[6]
 {
     return select(debit==1,[p[0],p[1],p[3],p[4],p[5],0],p);
 }
+
+// A call reads a symbol, a qualified path or the definition itself.
+// A width reads the active binding or a decimal literal. The reply
+// belongs to the selected phase. A terminal answer has no next phase.
+fn resolution(call:U64,request:U64) -> U64
+    witness(call=1,request=4) requires call<=1 && request<=5
+    ensures result==select(call==1,
+        select(request==5,1,select(request==3,2,select(request==4,3,0))),
+        select(request==3,1,select(request==4,2,0)))
+{
+    let lookup=select(request==5,1,select(request==3,2,select(request==4,3,0)));
+    let number=select(request==3,1,select(request==4,2,0));
+    return select(call==1,lookup,number);
+}
